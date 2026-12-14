@@ -1281,6 +1281,9 @@ pub fn fit_multi(
   params : Parameters,
   solver? : FitMethod = FitMethod::LevenbergMarquardt,
   loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
   max_iter? : Int = 500,
 ) -> FitResult raise @numeric.NumericError {
   if datasets.is_empty() {
@@ -1314,7 +1317,17 @@ pub fn fit_multi(
     }
     all_r
   }
-  fit_residuals(res_fn, params, solver~, loss~, max_iter~, y_ref=y_all)
+  fit_residuals(
+    res_fn,
+    params,
+    solver~,
+    loss~,
+    ftol~,
+    xtol~,
+    gtol~,
+    max_iter~,
+    y_ref=y_all,
+  )
 }
 
 ///|
@@ -1328,6 +1341,9 @@ pub fn fit_complex(
   weights? : Array[Double],
   solver? : FitMethod = FitMethod::LevenbergMarquardt,
   loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
   max_iter? : Int = 500,
 ) -> FitResult raise @numeric.NumericError {
   let n = x.length()
@@ -1349,7 +1365,7 @@ pub fn fit_complex(
     }
     out
   }
-  fit_residuals(res_fn, params, solver~, loss~, max_iter~)
+  fit_residuals(res_fn, params, solver~, loss~, ftol~, xtol~, gtol~, max_iter~)
 }
 
 ///|
@@ -1777,9 +1793,10 @@ pub fn fit_array(
     }
     apply_weights(residual_fn(work_full))
   }
-  let opt_res = match solver {
-    TrustRegion =>
-      @optimize.trust_region_reflective(
+  let (opt_x, opt_residuals, opt_jacobian, opt_n_iter, opt_n_fev, opt_converged) = match
+    solver {
+    TrustRegion => {
+      let res = @optimize.trust_region_reflective(
         wrapped,
         x0,
         bounds~,
@@ -1790,8 +1807,10 @@ pub fn fit_array(
         gtol~,
         max_iter~,
       )
-    _ =>
-      @optimize.levenberg_marquardt(
+      (res.x, res.residuals, res.jacobian, res.n_iter, res.n_fev, res.converged)
+    }
+    LevenbergMarquardt => {
+      let res = @optimize.levenberg_marquardt(
         wrapped,
         x0,
         bounds~,
@@ -1802,26 +1821,66 @@ pub fn fit_array(
         gtol~,
         max_iter~,
       )
+      (res.x, res.residuals, res.jacobian, res.n_iter, res.n_fev, res.converged)
+    }
+    NelderMead => {
+      let obj = fn(sub : Array[Double]) -> Double {
+        for j = 0; j < n_vary; j = j + 1 {
+          match lowers[j] {
+            Some(lo) => if sub[j] < lo { return 1.0e300 }
+            None => ()
+          }
+          match uppers[j] {
+            Some(hi) => if sub[j] > hi { return 1.0e300 }
+            None => ()
+          }
+        }
+        let r = wrapped(sub)
+        let mut s = 0.0
+        for ri in r {
+          s += ri * ri
+        }
+        0.5 * s
+      }
+      let res = @optimize.nelder_mead(obj, x0, tol=ftol, max_iter~)
+      let r = wrapped(res.x)
+      let j = @matrix.Matrix::from_rows(@numeric.numerical_jacobian(wrapped, res.x))
+      (res.x, r, j, res.n_iter, res.n_fev, res.converged)
+    }
+    Bfgs => {
+      let obj = fn(sub : Array[Double]) -> Double {
+        let r = wrapped(sub)
+        let mut s = 0.0
+        for ri in r {
+          s += ri * ri
+        }
+        0.5 * s
+      }
+      let res = @optimize.l_bfgs_b(obj, x0, bounds, gtol~, max_iter~)
+      let r = wrapped(res.x)
+      let j = @matrix.Matrix::from_rows(@numeric.numerical_jacobian(wrapped, res.x))
+      (res.x, r, j, res.n_iter, res.n_fev, res.converged)
+    }
   }
   let final_values = base.copy()
   for j = 0; j < n_vary; j = j + 1 {
-    final_values[free_idx[j]] = opt_res.x[j]
+    final_values[free_idx[j]] = opt_x[j]
   }
   let mut chi_sq = 0.0
-  for ri in opt_res.residuals {
+  for ri in opt_residuals {
     chi_sq += ri * ri
   }
-  let n_data = opt_res.residuals.length()
+  let n_data = opt_residuals.length()
   let dof = @cmp.maximum(1, n_data - n_vary)
   let reduced_chi_sq = chi_sq / dof.to_double()
   let std_errors = Array::make(n_total, 0.0)
   let cov_opt : @matrix.Matrix? = match
     compute_cov_from_jacobian(
-      opt_res.jacobian,
+      opt_jacobian,
       reduced_chi_sq,
       n_data,
       n_vary,
-      opt_res.converged,
+      opt_converged,
     ) {
     Some(sub_cov) =>
       try {
@@ -1844,11 +1903,11 @@ pub fn fit_array(
     values: final_values,
     std_errors,
     covariance: cov_opt,
-    residuals: opt_res.residuals,
+    residuals: opt_residuals,
     chi_sq,
     reduced_chi_sq,
-    n_iter: opt_res.n_iter,
-    n_fev: opt_res.n_fev,
-    converged: opt_res.converged,
+    n_iter: opt_n_iter,
+    n_fev: opt_n_fev,
+    converged: opt_converged,
   }
 }

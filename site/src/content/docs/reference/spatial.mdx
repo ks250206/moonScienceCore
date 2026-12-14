@@ -40,3 +40,9 @@ fn spatial_example() -> Unit raise @numeric.NumericError {
 | `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | Dual Voronoi circumcenter vertices and finite ridges. |
 | `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | Exact incremental 3D Convex Hull returning outward-oriented triangular faces, hull vertices, surface area, and enclosed volume. |
 | `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | Bowyer–Watson 3D Delaunay tetrahedralization returning positively oriented tetrahedra. |
+
+---
+
+## 3D LLL Lattice Reduction (`v0.2.0`)
+
+When `BoxSize::Lattice(h)` is supplied to `KdTree::new` or `KdTree::from_flat`, `spatial` automatically applies 3D Lenstra–Lenstra–Lovász (LLL) unimodular basis reduction to `h`, ensuring fast, exact periodic minimum-image searches even on highly skewed triclinic crystal cells.

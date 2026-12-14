@@ -111,13 +111,29 @@ pub fn CubicSpline::new(
   validate_sorted_xs(xs)
   let m = n - 1
   if m == 1 {
-    let slope = (ys[1] - ys[0]) / (xs[1] - xs[0])
-    return {
-      xs: xs.copy(),
-      a: [ys[0]],
-      b: [slope],
-      c: [0.0],
-      d: [0.0],
+    let dx = xs[1] - xs[0]
+    let slope = (ys[1] - ys[0]) / dx
+    match bc {
+      Clamped(d0, dn) => {
+        // Exact cubic Hermite polynomial matching y(x0)=y0, y(x1)=y1, y'(x0)=d0, y'(x1)=dn
+        let c0 = (3.0 * slope - 2.0 * d0 - dn) / dx
+        let d_coeff = (d0 + dn - 2.0 * slope) / (dx * dx)
+        return {
+          xs: xs.copy(),
+          a: [ys[0]],
+          b: [d0],
+          c: [c0],
+          d: [d_coeff],
+        }
+      }
+      _ =>
+        return {
+          xs: xs.copy(),
+          a: [ys[0]],
+          b: [slope],
+          c: [0.0],
+          d: [0.0],
+        }
     }
   }
   let h = Array::makei(m, fn(i) { xs[i + 1] - xs[i] })

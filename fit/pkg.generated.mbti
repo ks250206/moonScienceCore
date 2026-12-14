@@ -31,9 +31,9 @@ pub fn fit(Model, Array[Double], Array[Double], Parameters, weights? : Array[Dou
 
 pub fn fit_array(Array[Parameter], (Array[Double]) -> Array[Double], weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> ArrayFitResult raise @numeric.NumericError
 
-pub fn fit_complex((Array[Double], Map[String, Double]) -> Array[@complex.Complex] raise @numeric.NumericError, Array[Double], Array[@complex.Complex], Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+pub fn fit_complex((Array[Double], Map[String, Double]) -> Array[@complex.Complex] raise @numeric.NumericError, Array[Double], Array[@complex.Complex], Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> FitResult raise @numeric.NumericError
 
-pub fn fit_multi(Array[Dataset], Parameters, solver? : FitMethod, loss? : @optimize.LossFunction, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+pub fn fit_multi(Array[Dataset], Parameters, solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> FitResult raise @numeric.NumericError
 
 pub fn fit_residuals((Map[String, Double]) -> Array[Double] raise @numeric.NumericError, Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32, y_ref? : Array[Double]) -> FitResult raise @numeric.NumericError
 

@@ -71,3 +71,18 @@ fn linalg_example() -> Unit raise @numeric.NumericError {
 | --- | --- |
 | `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas 法（時間 $O(N)$、メモリ $O(N)$）。3 次スプラインや 1 次元陰解法 PDE で利用。 |
 | `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | 帯対称 $L D L^T$ 分解（時間 $O(N)$）。`signal` の Whittaker 平滑化および ALS / arPLS / airPLS ベースライン補正の基盤。 |
+
+---
+
+## 複素線形代数（`v0.2.0`）
+
+| 関数 | 分解・問題 | 戻り値 |
+| --- | --- | --- |
+| `solve_complex(a, b)` / `solve_complex_matrix(a, b)` | 複素 LU 求解 $A x = b$, $A X = B$ | `Array[@complex.Complex]` / `ComplexMatrix` |
+| `inv_complex(a)` / `det_complex(a)` | 複素逆行列・行列式 | `ComplexMatrix` / `@complex.Complex` |
+| `cholesky_complex(a)` | エルミート正定値 $A = L L^H$ | `ComplexMatrix` |
+| `qr_complex(a)` | 複素 Householder 縮小 QR 分解 $A = Q R$ | `ComplexQrResult { q, r }` |
+| `eigh_complex(a)` | エルミート固有値分解 $A V = V \operatorname{diag}(\lambda)$ | `ComplexEighResult { values, vectors }` |
+| `eigh_complex_generalized(a, b)` | 一般化エルミート固有値問題 $A V = B V \operatorname{diag}(\lambda)$ | `ComplexEighResult` |
+| `svd_complex(a)` | 複素縮小特異値分解 $A = U \operatorname{diag}(s) V^H$ | `ComplexSvdResult { u, s, vh }` |
+| `pinv_complex(a, rcond?)` / `lstsq_complex(a, b, rcond?)` | 複素擬似逆行列・最小ノルム最小二乗解 | `ComplexMatrix` / `Array[@complex.Complex]` |

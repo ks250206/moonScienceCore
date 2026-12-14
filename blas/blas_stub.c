@@ -158,12 +158,31 @@ static int bind_from_handle(moonsci_lib_t h) {
   if (!f_cblas && !f_dgemm) {
     return 0;
   }
+  fn_dgesv_t f_dgesv = (fn_dgesv_t)resolve_sym(h, "dgesv_", "scipy_dgesv_");
+  /* LP64 vs ILP64 ABI safety probe: reject 64-bit-int LAPACK libraries cleanly.
+   * Store every Fortran integer arg in a zero-initialized int64_t so even an ILP64
+   * library reading/writing 64 bits through (int*) sees 1 (little-endian) and never
+   * corrupts adjacent stack variables, while pipiv[1] & ipiv_hi detect 64-bit writes. */
+  if (f_dgesv != NULL) {
+    int64_t pn = 1, pnrhs = 1, plda = 1, pldb = 1, pinfo = 0;
+    int64_t pipiv[2] = { 0, 0x1234567812345678LL };
+    double pa = 2.0, pb = 1.0;
+    f_dgesv((int *)&pn, (int *)&pnrhs, &pa, (int *)&plda,
+            (int *)pipiv, &pb, (int *)&pldb, (int *)&pinfo);
+    int32_t ipiv0 = (int32_t)(pipiv[0] & 0xFFFFFFFFLL);
+    int32_t ipiv0_hi = (int32_t)((uint64_t)pipiv[0] >> 32);
+    int32_t info32 = (int32_t)(pinfo & 0xFFFFFFFFLL);
+    if (info32 != 0 || ipiv0 != 1 || ipiv0_hi != 0 ||
+        pipiv[1] != 0x1234567812345678LL || fabs(pb - 0.5) > 1e-12) {
+      return 0;
+    }
+  }
   /* Intentionally avoid dlclose on a previously bound OpenBLAS handle:
      OpenBLAS thread pools can hang or crash if unloaded before process exit. */
   g_blas.handle = h;
   g_blas.cblas_dgemm = f_cblas;
   g_blas.dgemm = f_dgemm;
-  g_blas.dgesv = (fn_dgesv_t)resolve_sym(h, "dgesv_", "scipy_dgesv_");
+  g_blas.dgesv = f_dgesv;
   g_blas.dpotrf = (fn_dpotrf_t)resolve_sym(h, "dpotrf_", "scipy_dpotrf_");
   g_blas.dgeqrf = (fn_dgeqrf_t)resolve_sym(h, "dgeqrf_", "scipy_dgeqrf_");
   g_blas.dorgqr = (fn_dorgqr_t)resolve_sym(h, "dorgqr_", "scipy_dorgqr_");

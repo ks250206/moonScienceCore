@@ -571,10 +571,14 @@ fn solve_small_sylvester(
   let dim = m * k
   if dim == 1 {
     let denom = a.unsafe_get(0, 0) + b.unsafe_get(0, 0)
+    let rhs_val = c.unsafe_get(0, 0)
     if denom.abs() <= 1.0e-30 {
+      if rhs_val.abs() <= 1.0e-30 {
+        return @matrix.Matrix::from_rows([[0.0]])
+      }
       raise @numeric.SingularMatrix("sqrtm: singular Sylvester equation")
     }
-    return @matrix.Matrix::from_rows([[c.unsafe_get(0, 0) / denom]])
+    return @matrix.Matrix::from_rows([[rhs_val / denom]])
   }
   // Build Kronecker matrix K = I_k \otimes A + B^T \otimes I_m
   // Vectorize X column-major: idx(r, col) = col * m + r
@@ -636,12 +640,13 @@ pub fn sqrtm(
   let blocks = schur_blocks(t)
   let nb = blocks.length()
   let u = @matrix.Matrix::zeros(n, n)
+  let t_norm = t.frobenius_norm()
   // Step 1: Diagonal blocks of quasi-upper-triangular U such that U^2 = T
   for bi = 0; bi < nb; bi = bi + 1 {
     let (p, sz) = blocks[bi]
     if sz == 1 {
       let val = t.unsafe_get(p, p)
-      if val < -1.0e-12 * @cmp.maximum(1.0, t.frobenius_norm()) {
+      if val < -1.0e-12 * t_norm {
         raise @numeric.InvalidInput(
           "sqrtm: negative real eigenvalue \{val}; real principal square root does not exist",
         )

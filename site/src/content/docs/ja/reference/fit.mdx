@@ -113,3 +113,10 @@ params.add(
 - $\chi^2 = \sum r_i^2$、自由度補正 $\chi_\nu^2 = \chi^2 / \nu$、決定係数 $R^2$、$\text{RMSE}$
 - 情報量規準 $\text{AIC} = N \ln(\chi^2 / N) + 2 k$、$\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
 - `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`
+
+---
+
+## v0.2.0 機能強化
+
+- `fit_array` が全 4 種の `FitMethod`（`LevenbergMarquardt`, `TrustRegion`, `NelderMead`, `Bfgs`）を境界制約付きでディスパッチするようになりました。
+- `fit_multi`・`fit_complex` でも収束許容誤差 `ftol?`, `xtol?`, `gtol?` を直接指定できます。

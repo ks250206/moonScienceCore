@@ -1,0 +1,44 @@
+---
+title: graph — 最短路・SCC・MST・線形割当問題（ハンガリアン法）
+description: ks250206/moonScienceCore/graph の API リファレンス。重み付き有向/無向グラフ、Dijkstra、A*、連結成分、Tarjan 強連結成分、Kahn トポロジカルソート、Kruskal 最小全域木、長方形 Jonker-Volgenant / ハンガリアン法。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/graph`
+
+`graph` パッケージは、分子トポロジー・結晶結合ネットワーク・パーコレーション解析・反応ネットワーク・原子サイト対応付けに向けた純 MoonBit 重み付きグラフアルゴリズムと厳密二部マッチングを提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn graph_example() -> Unit raise @numeric.NumericError {
+  // Dijkstra 最短路
+  let g = @graph.Graph::new(4, directed=true)
+  g.add_edge(0, 1, weight=2.0)
+  g.add_edge(1, 2, weight=1.5)
+  g.add_edge(0, 2, weight=5.0)
+  g.add_edge(2, 3, weight=1.0)
+  let sp = @graph.dijkstra(g, 0)
+  println("dist(0->3) = \{sp.distances[3]}, path = \{sp.reconstruct_path(3)}")
+
+  // 線形割当問題（scipy.optimize.linear_sum_assignment 互換）
+  let cost = @matrix.Matrix::from_rows([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0], [3.0, 2.0, 2.0]])
+  let matched = @graph.linear_sum_assignment(cost)
+  println("min cost = \{matched.total_cost}, cols = \{matched.col_ind}")
+}
+```
+
+## リファレンス
+
+| カテゴリ | 関数 / 型 |
+| --- | --- |
+| **グラフ構造** | `Graph::new(n_nodes, directed?)`, `Graph::add_edge(u, v, weight?)`, `Edge`, `WeightedEdge` |
+| **最短経路探索** | `dijkstra(g, source)`（`ShortestPathResult::reconstruct_path`）, `astar(g, source, goal, heuristic)` |
+| **連結性・順序** | `connected_components(g)`, `strongly_connected_components(g)`（Tarjan）, `topological_sort(g)`（Kahn） |
+| **最小全域木** | `minimum_spanning_tree(g)`（Kruskal + Union-Find） |
+| **二部マッチング** | `linear_sum_assignment(cost, maximize?) -> AssignmentResult`（厳密 $O(N^3)$ 長方形 Jonker–Volgenant / ハンガリアン法） |

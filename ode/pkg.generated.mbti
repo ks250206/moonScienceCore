@@ -13,15 +13,39 @@ pub fn bdf_adaptive((Double, Array[Double]) -> Array[Double], Array[Double], Dou
 
 pub fn dop853((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, max_steps? : Int32) -> OdeSolution raise @numeric.NumericError
 
+pub fn radau((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, h_init? : Double, max_steps? : Int32) -> OdeSolution raise @numeric.NumericError
+
 pub fn rk4((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, Double) -> OdeSolution raise @numeric.NumericError
 
 pub fn rk45((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, max_steps? : Int32, event? : (Double, Array[Double]) -> Double, terminal_event? : Bool) -> OdeSolution raise @numeric.NumericError
 
 pub fn rk45_events((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, Array[EventSpec], rtol? : Double, atol? : Double, max_steps? : Int32) -> (OdeSolution, Array[EventHit]) raise @numeric.NumericError
 
+pub fn solve_bvp((Double, Array[Double]) -> Array[Double], (Array[Double], Array[Double]) -> Array[Double], Array[Double], Array[Array[Double]], tol? : Double, max_nodes? : Int32, max_iter? : Int32) -> BvpSolution raise @numeric.NumericError
+
+pub fn solve_dae((Double, Array[Double], Array[Double]) -> Array[Double], Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, h_init? : Double, max_steps? : Int32) -> DaeSolution raise @numeric.NumericError
+
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct BvpSolution {
+  x : Array[Double]
+  y : Array[Array[Double]]
+  max_residual : Double
+  n_iter : Int32
+  success : Bool
+}
+
+#derive(@debug.Debug)
+pub struct DaeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  yp : Array[Array[Double]]
+  n_steps : Int32
+  success : Bool
+}
+
 #derive(@debug.Debug)
 pub struct EventHit {
   event_index : Int32

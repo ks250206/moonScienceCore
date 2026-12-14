@@ -40,3 +40,14 @@ fn pde_example() -> Unit raise @numeric.NumericError {
 | `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | `@sparse.cg` による 2D 非定常後退 Euler 熱・拡散ソルバ。 |
 | `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 純 Dirichlet 境界および Dirichlet + Neumann / Robin（`RobinEdge`）混合境界対応の 2D $P_1$ 三角形 Galerkin FEM。 |
 | `solve_poisson_3d_fem` / `solve_heat_3d_fem` | `TetMesh3D` 上の 3D 1 次 $P_1$ 四面体 Galerkin FEM（4 点 Keast/Gauss 四面体求積、疎 PCG Poisson 解法、および疎 Cholesky 再利用型 後退 Euler 3D 非定常熱拡散）。 |
+
+---
+
+## Phase-Field・非線形拡散・2D 弾性体 FEM（`v0.2.0`）
+
+| 関数 | 方程式・手法 | 戻り値 |
+| --- | --- | --- |
+| `solve_cahn_hilliard_2d(c0, lx, ly, dt, n_steps, mobility?, kappa?, stabilization?)` | 質量厳密保存 Eyre 安定化半陰的フーリエスペクトル Cahn–Hilliard ソルバ | `PhaseFieldResult` |
+| `solve_allen_cahn_2d(phi0, lx, ly, dt, n_steps, mobility?, epsilon?, stabilization?)` | 半陰的フーリエスペクトル Allen–Cahn 粒成長ソルバ | `PhaseFieldResult` |
+| `solve_nonlinear_diffusion_1d(u0, dx, dt, n_steps, diffusivity, left_dirichlet?, right_dirichlet?, picard_iters?)` | 保存型有限体積 Picard 陰解法による非線形 Fick 拡散 $\partial_t u = \partial_x(D(u)\partial_x u)$ | `Array[Double]` |
+| `solve_elasticity_2d_fem(mesh, youngs_modulus, poisson_ratio, dirichlet_bcs, nodal_loads?, body_force?, plane_stress?)` | 2 次元線形等方弾性体 P1 三角形 FEM（平面応力・平面ひずみ・von Mises 応力算出） | `Elasticity2DResult` |

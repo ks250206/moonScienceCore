@@ -1,0 +1,112 @@
+///|
+test "complex solve, inv, det, qr, eigh, svd" {
+  let c = @complex.Complex::new
+  let a = @matrix.ComplexMatrix::from_rows([
+    [c(2.0, 1.0), c(1.0, -1.0), c(0.5, 0.2)],
+    [c(-1.0, 2.0), c(3.0, 0.5), c(1.0, 1.0)],
+    [c(0.0, -1.0), c(2.0, 2.0), c(4.0, -0.5)],
+  ])
+  let b = [c(1.0, 0.0), c(2.0, -1.0), c(-0.5, 3.0)]
+  let x = @linalg.solve_complex(a, b)
+  let ax = a.mat_vec(x)
+  for i = 0; i < 3; i = i + 1 {
+    assert_true((ax[i].re - b[i].re).abs() < 1.0e-12)
+    assert_true((ax[i].im - b[i].im).abs() < 1.0e-12)
+  }
+
+  let ainv = @linalg.inv_complex(a)
+  let prod = a.mat_mul(ainv)
+  let eye3 = @matrix.ComplexMatrix::identity(3)
+  assert_true(prod.sub(eye3).frobenius_norm() < 1.0e-12)
+
+  // Thin QR on tall 4x3 complex matrix
+  let tall = @matrix.ComplexMatrix::from_rows([
+    [c(1.0, 1.0), c(2.0, -1.0), c(0.5, 0.0)],
+    [c(0.0, 2.0), c(1.0, 3.0), c(-1.0, 2.0)],
+    [c(3.0, -1.0), c(0.0, 1.0), c(2.0, -2.0)],
+    [c(-1.0, 0.5), c(2.0, 0.0), c(1.0, 1.5)],
+  ])
+  let qr = @linalg.qr_complex(tall)
+  assert_true(qr.q.mat_mul(qr.r).sub(tall).frobenius_norm() < 1.0e-12)
+  assert_true(qr.q.adjoint().mat_mul(qr.q).sub(eye3).frobenius_norm() < 1.0e-12)
+
+  // Hermitian 4x4 tight-binding / spin Hamiltonian eigendecomposition
+  let h = @matrix.ComplexMatrix::from_rows([
+    [c(2.0, 0.0), c(0.5, -1.2), c(0.0, 0.3), c(-0.4, 0.8)],
+    [c(0.5, 1.2), c(-1.0, 0.0), c(1.1, -0.5), c(0.2, 0.0)],
+    [c(0.0, -0.3), c(1.1, 0.5), c(3.0, 0.0), c(-0.7, -0.9)],
+    [c(-0.4, -0.8), c(0.2, 0.0), c(-0.7, 0.9), c(0.5, 0.0)],
+  ])
+  let eig = @linalg.eigh_complex(h)
+  let eye4 = @matrix.ComplexMatrix::identity(4)
+  // V^H V = I
+  assert_true(eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye4).frobenius_norm() < 1.0e-12)
+  // H * V = V * diag(values)
+  let hv = h.mat_mul(eig.vectors)
+  for col = 0; col < 4; col = col + 1 {
+    let lam = eig.values[col]
+    for row = 0; row < 4; row = row + 1 {
+      let lhs = hv.get(row, col)
+      let vr = eig.vectors.get(row, col)
+      assert_true((lhs.re - lam * vr.re).abs() < 1.0e-11)
+      assert_true((lhs.im - lam * vr.im).abs() < 1.0e-11)
+    }
+  }
+  // Trace preservation: sum(values) == Re(trace(H)) = 4.5
+  let mut sum_ev = 0.0
+  for v in eig.values { sum_ev += v }
+  assert_true((sum_ev - 4.5).abs() < 1.0e-12)
+
+  // Complex SVD on tall 4x3 and wide 3x4 matrices
+  let sv = @linalg.svd_complex(tall)
+  assert_eq(sv.s.length(), 3)
+  assert_true(sv.u.adjoint().mat_mul(sv.u).sub(eye3).frobenius_norm() < 1.0e-12)
+  assert_true(sv.vh.mat_mul(sv.vh.adjoint()).sub(eye3).frobenius_norm() < 1.0e-12)
+  let diag_s = @matrix.ComplexMatrix::zeros(3, 3)
+  for i = 0; i < 3; i = i + 1 {
+    diag_s.unsafe_set_parts(i, i, sv.s[i], 0.0)
+  }
+  let recon = sv.u.mat_mul(diag_s).mat_mul(sv.vh)
+  assert_true(recon.sub(tall).frobenius_norm() < 1.0e-12)
+
+  let wide = tall.adjoint()
+  let svw = @linalg.svd_complex(wide)
+  assert_eq(svw.s.length(), 3)
+  for i = 0; i < 3; i = i + 1 {
+    assert_true((svw.s[i] - sv.s[i]).abs() < 1.0e-12)
+  }
+
+  // Generalized Hermitian eigendecomposition H V = S V diag(w), V^H S V = I
+  let s_ov = @matrix.ComplexMatrix::from_rows([
+    [c(2.0, 0.0), c(0.2, -0.1), c(0.0, 0.0), c(0.1, 0.05)],
+    [c(0.2, 0.1), c(2.5, 0.0), c(-0.15, 0.1), c(0.0, 0.0)],
+    [c(0.0, 0.0), c(-0.15, -0.1), c(1.8, 0.0), c(0.1, -0.1)],
+    [c(0.1, -0.05), c(0.0, 0.0), c(0.1, 0.1), c(2.2, 0.0)],
+  ])
+  let geig = @linalg.eigh_complex_generalized(h, s_ov)
+  assert_true(
+    geig.vectors.adjoint().mat_mul(s_ov).mat_mul(geig.vectors).sub(eye4).frobenius_norm() < 1.0e-11,
+  )
+  let hgv = h.mat_mul(geig.vectors)
+  let sgv = s_ov.mat_mul(geig.vectors)
+  for col = 0; col < 4; col = col + 1 {
+    let lam = geig.values[col]
+    for row = 0; row < 4; row = row + 1 {
+      let lhs = hgv.get(row, col)
+      let rhs = sgv.get(row, col)
+      assert_true((lhs.re - lam * rhs.re).abs() < 1.0e-10)
+      assert_true((lhs.im - lam * rhs.im).abs() < 1.0e-10)
+    }
+  }
+
+  // Complex pinv & lstsq on tall overdetermined system
+  let p_tall = @linalg.pinv_complex(tall)
+  assert_true(p_tall.mat_mul(tall).sub(eye3).frobenius_norm() < 1.0e-11)
+  let x_true = [c(1.0, -0.5), c(-2.0, 1.0), c(0.5, 0.5)]
+  let b_tall = tall.mat_vec(x_true)
+  let x_ls = @linalg.lstsq_complex(tall, b_tall)
+  for i = 0; i < 3; i = i + 1 {
+    assert_true((x_ls[i].re - x_true[i].re).abs() < 1.0e-11)
+    assert_true((x_ls[i].im - x_true[i].im).abs() < 1.0e-11)
+  }
+}

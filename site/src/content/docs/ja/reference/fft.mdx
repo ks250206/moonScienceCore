@@ -49,3 +49,15 @@ $$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\
 | `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | サンプリング間隔 `d` に対応する周波数ビン配列。 |
 | `next_pow2` | `(Int) -> Int` | `n` 以上の最小の 2 のべき乗。 |
 | `hann_window`, `hamming_window`, `blackman_window`, `kaiser_window` | `(Int) -> Array[Double]` / `(Int, Double) -> Array[Double]` | スペクトル解析および FIR フィルタ設計用窓関数（Kaiser 窓は $I_0(\beta\sqrt{1-t^2})/I_0(\beta)$）。 |
+
+---
+
+## 拡張スペクトル変換（`v0.2.0`）
+
+| 関数 | 概要 |
+| --- | --- |
+| `czt(x, m?, w?, a?)` | Bluestein チャープ Z 変換（`scipy.signal.czt` 互換） |
+| `dct(x, ortho?)` / `idct(y, ortho?)` | $O(N \log N)$ Type-II 離散コサイン変換・逆変換（`scipy.fft.dct`/`idct` 互換） |
+| `dst(x, ortho?)` / `idst(y, ortho?)` | $O(N \log N)$ Type-II 離散サイン変換・逆変換（`scipy.fft.dst`/`idst` 互換） |
+| `hilbert(x)` | ヒルベルト変換による解析信号 $x + i\mathcal{H}\{x\}$（`scipy.signal.hilbert` 互換） |
+| `rfft2(x)` / `irfft2(spec, n_cols?)` | 2 次元実数 FFT / 逆 FFT（`numpy.fft.rfft2`/`irfft2` 互換） |

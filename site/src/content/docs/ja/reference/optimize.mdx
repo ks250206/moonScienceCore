@@ -81,3 +81,12 @@ $$\Phi(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)$$
 | `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | 主有効制約法 QP: $\min \frac{1}{2} x^T H x + c^T x$（線形等式・不等式制約付き）。 |
 | `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Powell 減衰ラグランジュ BFGS ヘッシアン、QP 部分問題、$L_1$ メリット関数直線探索による逐次二次計画法（SQP）。 |
 | `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | 多峰性の XRR / EIS / リートベルト精密化などに適した大域的差分進化法。 |
+
+---
+
+## 進化的・多目的最適化（`v0.2.0`）
+
+| 関数 | アルゴリズム・戻り値 |
+| --- | --- |
+| `cma_es(f, x0, sigma0, bounds?, pop_size?, max_gen?, tol?, seed?)` | Hansen の $(\mu/\mu_w, \lambda)$-CMA-ES（rank-1 + rank-$\mu$ 共分散適応・CSA ステップ制御）→ `OptimizeResult` |
+| `nsga2(objectives, lower, upper, pop_size?, n_gen?, crossover_prob?, mutation_prob?, seed?)` | NSGA-II（高速非劣ソート・混雑度距離・SBX 交叉・多項式突然変異）→ `MultiObjResult` |

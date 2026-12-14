@@ -36,3 +36,18 @@ fn roots_example() -> Unit raise @numeric.NumericError {
 | `secant(f, x0, x1, tol?, max_iter?)` | 微分不要の 1 変数割線法。 |
 | `newton_system(f, x0, jac?, tol?, max_iter?)` | Armijo メリット関数バックトラッキング付き多変数減衰 Newton 法。 |
 | `broyden(f, x0, tol?, max_iter?)` | Sherman–Morrison ランク 1 更新による Good Broyden 準ニュートン多変数求根。 |
+
+---
+
+## 多項式演算・複素全根・Chebyshev 近似（`v0.2.0`）
+
+係数は昇べき `[c0, c1, ..., cd]`（$p(x) = \sum_{k=0}^d c_k x^k$）です。
+
+| 関数 | 概要 |
+| --- | --- |
+| `poly_eval`, `poly_eval_complex` | Horner 法による実数・複素数評価 |
+| `poly_deriv(c, order?)`, `poly_integ(c, c0?)` | 多項式微分・不定積分 |
+| `poly_add`, `poly_mul`, `poly_div` | 加算・乗算・ユークリッド除算 `(quotient, remainder)` |
+| `poly_fit(x, y, degree)` | スケーリング済み Vandermonde 最小二乗フィッティング |
+| `poly_roots(coeffs)` | 同伴行列固有値＋Aberth–Ehrlich 3 次収束による全複素根求解 |
+| `chebyshev_fit(f, n, a?, b?)`, `chebyshev_eval(c, x, a?, b?)` | 区間 $[a, b]$ 上のチェビシェフ近似と Clenshaw 評価 |

@@ -1,0 +1,41 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/io"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/tensor",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_npy_complex_matrix(Bytes) -> @matrix.ComplexMatrix raise @numeric.NumericError
+
+pub fn decode_npy_matrix(Bytes) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn decode_npy_tensor(Bytes) -> @tensor.Tensor raise @numeric.NumericError
+
+pub fn encode_npy_complex_matrix(@matrix.ComplexMatrix) -> Bytes
+
+pub fn encode_npy_matrix(@matrix.Matrix) -> Bytes
+
+pub fn encode_npy_tensor(@tensor.Tensor) -> Bytes
+
+pub fn format_csv_matrix(@matrix.Matrix, delimiter? : String, headers? : Array[String]) -> String raise @numeric.NumericError
+
+pub fn parse_csv_matrix(String, delimiter? : Char, skip_rows? : Int32, comment? : Char) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn parse_csv_table(String, delimiter? : Char, comment? : Char) -> CsvTable raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct CsvTable {
+  headers : Array[String]
+  data : @matrix.Matrix
+}
+
+// Type aliases
+
+// Traits

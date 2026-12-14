@@ -11,7 +11,11 @@ import {
   "ks250206/moonScienceCore/integrate",
   "ks250206/moonScienceCore/stats",
   "ks250206/moonScienceCore/optimize",
+  "ks250206/moonScienceCore/roots",
   "ks250206/moonScienceCore/ode",
+  "ks250206/moonScienceCore/graph",
+  "ks250206/moonScienceCore/tensor",
+  "ks250206/moonScienceCore/io",
   "moonbitlang/core/math",
 }
 

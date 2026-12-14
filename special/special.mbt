@@ -834,192 +834,189 @@ pub fn bessel_jn(n : Int, x : Double) -> Double {
 }
 
 ///|
-/// Bessel function of the second kind of order 0: `Y_0(x)` for `x > 0`.
+let euler_gamma_val : Double = 0.57721566490153286060651209
+
+///|
+/// Exact Watson-Hankel contour quadrature for `Y_nu(x) = Im[H_nu^{(1)}(x)]` (`nu` in `{0, 1}`, `x >= 2.5`).
+/// Non-oscillatory Gaussian integrand converges to full IEEE-754 double precision (~1e-15) in ~30 evaluations.
+fn bessel_y_watson(nu : Int, x : Double) -> Double {
+  let h = 0.2
+  let mut acc_re = if nu == 0 { 0.5 } else { 0.0 }
+  let mut acc_im = 0.0
+  let inv_2x = 0.5 / x
+  for k = 1; k <= 40; k = k + 1 {
+    let s = k.to_double() * h
+    let s2 = s * s
+    let w = @math.exp(-s2)
+    if w < 1.0e-18 {
+      break
+    }
+    // z = 1 + i * s^2 / (2x); compute sqrt(z) = a + i*b with a > 0, b > 0
+    let y = s2 * inv_2x
+    let r = (1.0 + y * y).sqrt()
+    let a = (0.5 * (r + 1.0)).sqrt()
+    let b = 0.5 * y / a
+    if nu == 0 {
+      // 1 / sqrt(z) = (a - i*b) / r
+      let inv_r = w / r
+      acc_re += a * inv_r
+      acc_im -= b * inv_r
+    } else {
+      let scale = w * 2.0 * s2
+      acc_re += scale * a
+      acc_im += scale * b
+    }
+  }
+  let pref = (2.0 / (@numeric.PI * x)).sqrt() * (2.0 / @numeric.SQRT_PI) * h
+  let chi = x - (0.5 * nu.to_double() + 0.25) * @numeric.PI
+  let s_chi = @math.sin(chi)
+  let c_chi = @math.cos(chi)
+  pref * (s_chi * acc_re + c_chi * acc_im)
+}
+
+///|
+/// Bessel function of the second kind of order 0: `Y_0(x)` for `x > 0` (full double precision).
 pub fn bessel_y0(x : Double) -> Double raise @numeric.NumericError {
-  if x <= 0.0 {
+  if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_y0: requires x > 0")
   }
-  if x < 8.0 {
-    let y = x * x
-    let ans1 = -2957821389.0 +
-      y * (
-        7062834065.0 +
-        y * (
-          -512359803.6 +
-          y * (10879881.29 + y * (-86327.92757 + y * 228.4622733))
-        )
-      )
-    let ans2 = 40076544269.0 +
-      y * (
-        745249964.8 +
-        y * (7189466.438 + y * (47447.26470 + y * (226.1030244 + y)))
-      )
-    ans1 / ans2 + 0.636619772 * bessel_j0(x) * @math.ln(x)
-  } else {
-    let z = 8.0 / x
-    let y = z * z
-    let xx = x - 0.785398164
-    let ans1 = 1.0 +
-      y * (
-        -0.1098628627e-2 +
-        y * (
-          0.2734510407e-4 +
-          y * (-0.2073370639e-5 + y * 0.2093887211e-6)
-        )
-      )
-    let ans2 = -0.1562499995e-1 +
-      y * (
-        0.1430488765e-3 +
-        y * (
-          -0.6911147651e-5 +
-          y * (0.7621095161e-6 + y * -0.934945152e-7)
-        )
-      )
-    (0.636619772 / x).sqrt() *
-    (@math.sin(xx) * ans1 + z * @math.cos(xx) * ans2)
+  if x >= 2.5 {
+    return bessel_y_watson(0, x)
   }
+  let half_x = 0.5 * x
+  let z = -half_x * half_x
+  let mut term = 1.0
+  let mut h_k = 0.0
+  let mut sum = 0.0
+  for k = 1; k <= 40; k = k + 1 {
+    let fk = k.to_double()
+    term *= z / (fk * fk)
+    h_k += 1.0 / fk
+    let contrib = term * h_k
+    sum += contrib
+    if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) && k > 4 {
+      break
+    }
+  }
+  (2.0 / @numeric.PI) * ((@math.ln(half_x) + euler_gamma_val) * bessel_j0(x) - sum)
 }
 
 ///|
-/// Bessel function of the second kind of order 1: `Y_1(x)` for `x > 0`.
+/// Bessel function of the second kind of order 1: `Y_1(x)` for `x > 0` (full double precision).
 pub fn bessel_y1(x : Double) -> Double raise @numeric.NumericError {
-  if x <= 0.0 {
+  if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_y1: requires x > 0")
   }
-  if x < 8.0 {
-    let y = x * x
-    let ans1 = x *
-      (
-        -0.4900604943e13 +
-        y * (
-          0.1275274390e13 +
-          y * (
-            -0.5153438139e11 +
-            y * (
-              0.7349264551e9 +
-              y * (-0.4237922726e7 + y * 0.8511937935e4)
-            )
-          )
-        )
-      )
-    let ans2 = 0.2499580570e14 +
-      y * (
-        0.4244419664e12 +
-        y * (
-          0.3733650367e10 +
-          y * (
-            0.2245904002e8 +
-            y * (0.1020426050e6 + y * (0.3549632885e3 + y))
-          )
-        )
-      )
-    ans1 / ans2 + 0.636619772 * (bessel_j1(x) * @math.ln(x) - 1.0 / x)
-  } else {
-    let z = 8.0 / x
-    let y = z * z
-    let xx = x - 2.356194491
-    let ans1 = 1.0 +
-      y * (
-        0.183105e-2 +
-        y * (
-          -0.3516396496e-4 +
-          y * (0.2457520174e-5 + y * -0.240337019e-6)
-        )
-      )
-    let ans2 = 0.04687499995 +
-      y * (
-        -0.2002690873e-3 +
-        y * (
-          0.8449199096e-5 +
-          y * (-0.88228987e-6 + y * 0.105787412e-6)
-        )
-      )
-    (0.636619772 / x).sqrt() *
-    (@math.sin(xx) * ans1 + z * @math.cos(xx) * ans2)
+  if x >= 2.5 {
+    return bessel_y_watson(1, x)
   }
+  let half_x = 0.5 * x
+  let z = -half_x * half_x
+  let mut term = 1.0
+  let mut h_k = 0.0
+  let mut sum = 1.0 // k = 0: H_0 + H_1 = 1
+  for k = 1; k <= 40; k = k + 1 {
+    let fk = k.to_double()
+    term *= z / (fk * (fk + 1.0))
+    h_k += 1.0 / fk
+    let contrib = term * (2.0 * h_k + 1.0 / (fk + 1.0))
+    sum += contrib
+    if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) && k > 4 {
+      break
+    }
+  }
+  (2.0 / @numeric.PI) *
+  ((@math.ln(half_x) + euler_gamma_val) * bessel_j1(x) - 1.0 / x - 0.5 * half_x * sum)
 }
 
 ///|
-/// Modified Bessel function of the first kind of order 0: `I_0(x)`.
+/// Modified Bessel function of the first kind of order 0: `I_0(x)` (full double precision).
 pub fn bessel_i0(x : Double) -> Double {
   let ax = x.abs()
-  if ax < 3.75 {
-    let y = (x / 3.75) * (x / 3.75)
-    1.0 +
-    y * (
-      3.5156229 +
-      y * (
-        3.0899424 +
-        y * (1.2067492 + y * (0.2659732 + y * (0.360768e-1 + y * 0.45813e-2)))
-      )
-    )
+  if ax.is_nan() {
+    return ax
+  }
+  if ax == 0.0 {
+    return 1.0
+  }
+  if ax <= 18.0 {
+    let z = 0.25 * ax * ax
+    let mut sum = 1.0
+    let mut term = 1.0
+    for k = 1; k <= 80; k = k + 1 {
+      let fk = k.to_double()
+      term *= z / (fk * fk)
+      sum += term
+      if term <= 1.0e-17 * sum {
+        break
+      }
+    }
+    sum
   } else {
-    let y = 3.75 / ax
-    @math.exp(ax) / ax.sqrt() *
-    (
-      0.39894228 +
-      y * (
-        0.1328592e-1 +
-        y * (
-          0.225319e-2 +
-          y * (
-            -0.157565e-2 +
-            y * (
-              0.916281e-2 +
-              y * (
-                -0.2057706e-1 +
-                y * (0.2635537e-1 + y * (-0.1647633e-1 + y * 0.392377e-2))
-              )
-            )
-          )
-        )
-      )
-    )
+    let eight_x = 8.0 * ax
+    let mut sum = 1.0
+    let mut term = 1.0
+    let mut prev_abs = 1.0e300
+    for k = 1; k <= 28; k = k + 1 {
+      let odd = (2 * k - 1).to_double()
+      term *= odd * odd / (k.to_double() * eight_x)
+      if term > prev_abs {
+        break
+      }
+      prev_abs = term
+      sum += term
+      if term <= 1.0e-17 * sum {
+        break
+      }
+    }
+    let half_e = @math.exp(0.5 * ax)
+    (half_e / (@numeric.TAU * ax).sqrt()) * (half_e * sum)
   }
 }
 
 ///|
-/// Modified Bessel function of the first kind of order 1: `I_1(x)`.
+/// Modified Bessel function of the first kind of order 1: `I_1(x)` (full double precision).
 pub fn bessel_i1(x : Double) -> Double {
   let ax = x.abs()
-  let ans = if ax < 3.75 {
-    let y = (x / 3.75) * (x / 3.75)
-    ax *
-    (
-      0.5 +
-      y * (
-        0.87890594 +
-        y * (
-          0.51498869 +
-          y * (
-            0.15084934 +
-            y * (0.2658733e-1 + y * (0.301532e-2 + y * 0.32411e-3))
-          )
-        )
-      )
-    )
+  if ax.is_nan() {
+    return ax
+  }
+  if ax == 0.0 {
+    return 0.0
+  }
+  let ans = if ax <= 18.0 {
+    let z = 0.25 * ax * ax
+    let mut sum = 1.0
+    let mut term = 1.0
+    for k = 1; k <= 80; k = k + 1 {
+      let fk = k.to_double()
+      term *= z / (fk * (fk + 1.0))
+      sum += term
+      if term <= 1.0e-17 * sum {
+        break
+      }
+    }
+    0.5 * ax * sum
   } else {
-    let y = 3.75 / ax
-    @math.exp(ax) / ax.sqrt() *
-    (
-      0.39894228 +
-      y * (
-        -0.3988024e-1 +
-        y * (
-          -0.362018e-2 +
-          y * (
-            0.163801e-2 +
-            y * (
-              -0.1031555e-1 +
-              y * (
-                0.2282967e-1 +
-                y * (-0.2895312e-1 + y * (0.1787654e-1 - y * 0.420059e-2))
-              )
-            )
-          )
-        )
-      )
-    )
+    let eight_x = 8.0 * ax
+    let mut sum = 1.0
+    let mut term = 1.0
+    let mut prev_abs = 1.0e300
+    for k = 1; k <= 28; k = k + 1 {
+      let odd = (2 * k - 1).to_double()
+      term *= -(4.0 - odd * odd) / (k.to_double() * eight_x)
+      let ta = term.abs()
+      if ta > prev_abs {
+        break
+      }
+      prev_abs = ta
+      sum += term
+      if ta <= 1.0e-17 * sum.abs() {
+        break
+      }
+    }
+    let half_e = @math.exp(0.5 * ax)
+    (half_e / (@numeric.TAU * ax).sqrt()) * (half_e * sum)
   }
   if x < 0.0 { -ans } else { ans }
 }
@@ -1052,83 +1049,153 @@ pub fn bessel_yn(n : Int, x : Double) -> Double raise @numeric.NumericError {
 }
 
 ///|
-/// Modified Bessel function of the second kind of order 0: `K_0(x)` for `x > 0`.
+/// Double-exponential trapezoidal quadrature for `K_nu(x) = int_0^inf exp(-x cosh t) cosh(nu t) dt`
+/// (`x >= 1.0`). Adapts step `h = min(0.08, 0.25 / sqrt(x))` to resolve the `O(1/sqrt(x))` peak
+/// for arbitrarily large `x`, achieving ~1e-15 accuracy across the full double-precision range.
+fn bessel_k_quad(nu : Int, x : Double) -> Double {
+  let h_raw = 0.25 / x.sqrt()
+  let h = if h_raw < 0.08 { h_raw } else { 0.08 }
+  let mut sum = 0.5 // t = 0: exp(0) * cosh(0) = 1, half-weight at endpoint
+  let mut t = h
+  for _k = 1; _k <= 600; _k = _k + 1 {
+    let ct = @math.cosh(t)
+    let arg = x * (ct - 1.0)
+    let factor = if nu == 0 { 1.0 } else { ct }
+    if arg > 700.0 {
+      break
+    }
+    let val = @math.exp(-arg) * factor
+    sum += val
+    if val <= 1.0e-17 * sum {
+      break
+    }
+    t += h
+  }
+  @math.exp(-x) * sum * h
+}
+
+///|
+/// Modified Bessel function of the second kind of order 0: `K_0(x)` for `x > 0` (full double precision).
 pub fn bessel_k0(x : Double) -> Double raise @numeric.NumericError {
-  if x <= 0.0 {
+  if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_k0: requires x > 0")
   }
-  if x <= 2.0 {
-    let y = 0.25 * x * x
-    -@math.ln(0.5 * x) * bessel_i0(x) +
-    (
-      -0.57721566 +
-      y * (
-        0.42278420 +
-        y * (
-          0.23069756 +
-          y * (0.3488590e-1 + y * (0.262698e-2 + y * (0.10750e-3 + y * 0.74e-5)))
-        )
-      )
-    )
+  if x <= 1.5 {
+    let half_x = 0.5 * x
+    let z = half_x * half_x
+    let mut term = 1.0
+    let mut h_k = 0.0
+    let mut sum = 0.0
+    for k = 1; k <= 40; k = k + 1 {
+      let fk = k.to_double()
+      term *= z / (fk * fk)
+      h_k += 1.0 / fk
+      let contrib = term * h_k
+      sum += contrib
+      if contrib <= 1.0e-17 * (1.0 + sum) {
+        break
+      }
+    }
+    -(@math.ln(half_x) + euler_gamma_val) * bessel_i0(x) + sum
   } else {
-    let y = 2.0 / x
-    @math.exp(-x) / x.sqrt() *
-    (
-      1.25331414 +
-      y * (
-        -0.7832358e-1 +
-        y * (
-          0.2189568e-1 +
-          y * (
-            -0.1062446e-1 +
-            y * (0.587872e-2 + y * (-0.251540e-2 + y * 0.53208e-3))
-          )
-        )
-      )
-    )
+    bessel_k_quad(0, x)
   }
 }
 
 ///|
-/// Modified Bessel function of the second kind of order 1: `K_1(x)` for `x > 0`.
+/// Modified Bessel function of the second kind of order 1: `K_1(x)` for `x > 0` (full double precision).
 pub fn bessel_k1(x : Double) -> Double raise @numeric.NumericError {
-  if x <= 0.0 {
+  if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_k1: requires x > 0")
   }
-  if x <= 2.0 {
-    let y = 0.25 * x * x
-    @math.ln(0.5 * x) * bessel_i1(x) +
-    (1.0 / x) *
-    (
-      1.0 +
-      y * (
-        0.15443144 +
-        y * (
-          -0.67278579 +
-          y * (
-            -0.18156897 +
-            y * (-0.1919402e-1 + y * (-0.110404e-2 + y * -0.4686e-4))
-          )
-        )
-      )
-    )
+  if x <= 1.5 {
+    let half_x = 0.5 * x
+    let z = half_x * half_x
+    let mut term = 1.0
+    let mut h_k = 0.0
+    let mut sum = 1.0 - 2.0 * euler_gamma_val
+    for k = 1; k <= 40; k = k + 1 {
+      let fk = k.to_double()
+      term *= z / (fk * (fk + 1.0))
+      h_k += 1.0 / fk
+      let contrib = term * (2.0 * h_k + 1.0 / (fk + 1.0) - 2.0 * euler_gamma_val)
+      sum += contrib
+      if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) {
+        break
+      }
+    }
+    1.0 / x + @math.ln(half_x) * bessel_i1(x) - 0.5 * half_x * sum
   } else {
-    let y = 2.0 / x
-    @math.exp(-x) / x.sqrt() *
-    (
-      1.25331414 +
-      y * (
-        0.23498619 +
-        y * (
-          -0.3655620e-1 +
-          y * (
-            0.1504268e-1 +
-            y * (-0.780353e-2 + y * (0.325614e-2 + y * -0.68245e-3))
-          )
-        )
-      )
-    )
+    bessel_k_quad(1, x)
   }
+}
+
+///|
+/// Modified Bessel function of the first kind of integer order `n`: `I_n(x)` (full double precision).
+/// Uses Miller's stable downward recurrence normalized against `I_0(x)` (exact symmetry `I_{-n}(x) = I_n(x)`).
+pub fn bessel_in(n : Int, x : Double) -> Double {
+  if x.is_nan() {
+    return x
+  }
+  let an = if n < 0 { -n } else { n }
+  if an == 0 {
+    return bessel_i0(x)
+  }
+  if an == 1 {
+    return bessel_i1(x)
+  }
+  let ax = x.abs()
+  if ax == 0.0 {
+    return 0.0
+  }
+  // Miller's downward recurrence: I_{k-1}(x) = (2k / x) * I_k(x) + I_{k+1}(x)
+  // Must start well above max(n, x) so K_k contamination is below machine epsilon!
+  let tox = 2.0 / ax
+  let base = if an.to_double() > ax { an.to_double() } else { ax }
+  let m_start = 2 * (((base + (40.0 * base).sqrt()).to_int() + 18) / 2 + 2)
+  let mut bip = 0.0
+  let mut bi = 1.0
+  let mut ans = 0.0
+  for j = m_start; j >= 1; j = j - 1 {
+    let bim = bip + j.to_double() * tox * bi
+    bip = bi
+    bi = bim
+    if bi.abs() > 1.0e100 {
+      ans *= 1.0e-100
+      bi *= 1.0e-100
+      bip *= 1.0e-100
+    }
+    if j == an {
+      ans = bip
+    }
+  }
+  let res = ans * bessel_i0(ax) / bi
+  if x < 0.0 && an % 2 == 1 { -res } else { res }
+}
+
+///|
+/// Modified Bessel function of the second kind of integer order `n`: `K_n(x)` for `x > 0`
+/// (full double precision via unconditionally stable upward recurrence; `K_{-n}(x) = K_n(x)`).
+pub fn bessel_kn(n : Int, x : Double) -> Double raise @numeric.NumericError {
+  if x <= 0.0 || x.is_nan() {
+    raise @numeric.OutOfRange("bessel_kn: requires x > 0")
+  }
+  let an = if n < 0 { -n } else { n }
+  if an == 0 {
+    return bessel_k0(x)
+  }
+  if an == 1 {
+    return bessel_k1(x)
+  }
+  let tox = 2.0 / x
+  let mut bkm = bessel_k0(x)
+  let mut bk = bessel_k1(x)
+  for j = 1; j < an; j = j + 1 {
+    let bkp = bkm + j.to_double() * tox * bk
+    bkm = bk
+    bk = bkp
+  }
+  bk
 }
 
 ///|

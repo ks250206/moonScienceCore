@@ -84,3 +84,12 @@ via Iteratively Reweighted Least Squares (IRLS) with weights $w_i = \rho'(r_i^2)
 | `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | Primal Active-Set QP: $\min \frac{1}{2} x^T H x + c^T x$ s.t. linear equalities & inequalities. |
 | `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Sequential Quadratic Programming with Powell-damped Lagrangian BFGS Hessian, QP subproblems, and $L_1$ merit line search. |
 | `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | Global derivative-free evolutionary optimizer for multimodal XRR/EIS/Rietveld problems. |
+
+---
+
+## Evolutionary & Multi-Objective Optimization (`v0.2.0`)
+
+| Function | Algorithm & Return Type |
+| --- | --- |
+| `cma_es(f, x0, sigma0, bounds?, pop_size?, max_gen?, tol?, seed?)` | Hansen's $(\mu/\mu_w, \lambda)$-CMA-ES with rank-1 + rank-$\mu$ covariance adaptation & CSA step-size control -> `OptimizeResult` |
+| `nsga2(objectives, lower, upper, pop_size?, n_gen?, crossover_prob?, mutation_prob?, seed?)` | Deb's NSGA-II (fast non-dominated sorting, crowding distance, SBX & polynomial mutation) -> `MultiObjResult` |

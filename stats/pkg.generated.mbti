@@ -8,6 +8,16 @@ import {
 }
 
 // Values
+pub fn beta_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn beta_pdf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn beta_ppf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn binomial_cdf(Int32, Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn binomial_pmf(Int32, Int32, Double) -> Double raise @numeric.NumericError
+
 pub fn chi2_cdf(Double, Double) -> Double raise @numeric.NumericError
 
 pub fn chi2_sf(Double, Double) -> Double raise @numeric.NumericError
@@ -18,13 +28,35 @@ pub fn cov_matrix(@matrix.Matrix, ddof? : Int32) -> @matrix.Matrix raise @numeri
 
 pub fn covariance(Array[Double], Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
 
+pub fn dbscan(Array[Array[Double]], Double, min_samples? : Int32) -> Array[Int32] raise @numeric.NumericError
+
+pub fn elastic_net(@matrix.Matrix, Array[Double], Double, l1_ratio? : Double, fit_intercept? : Bool, tol? : Double, max_iter? : Int32) -> RegularizedRegressionResult raise @numeric.NumericError
+
 pub fn f_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn gamma_cdf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
+pub fn gamma_pdf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
+pub fn gamma_ppf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
+pub fn gmm_fit(Array[Array[Double]], Int32, max_iter? : Int32, tol? : Double, reg_covar? : Double, seed? : UInt64) -> GmmResult raise @numeric.NumericError
 
 pub fn kde_1d(Array[Double], Array[Double], bandwidth? : Double) -> Array[Double] raise @numeric.NumericError
 
+pub fn kmeans(Array[Array[Double]], Int32, max_iter? : Int32, tol? : Double, seed? : UInt64) -> KMeansResult raise @numeric.NumericError
+
 pub fn ks_2samp(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
 
+pub fn lasso(@matrix.Matrix, Array[Double], Double, fit_intercept? : Bool, tol? : Double, max_iter? : Int32) -> RegularizedRegressionResult raise @numeric.NumericError
+
 pub fn linregress(Array[Double], Array[Double]) -> LinRegressResult raise @numeric.NumericError
+
+pub fn lognormal_cdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
+
+pub fn lognormal_pdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
+
+pub fn lognormal_ppf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
 
 pub fn mann_whitney_u(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
 
@@ -44,7 +76,15 @@ pub fn pca(@matrix.Matrix, n_components? : Int32) -> PcaResult raise @numeric.Nu
 
 pub fn pearson_r(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
 
+pub fn pls_regression(@matrix.Matrix, Array[Double], Int32) -> PlsResult raise @numeric.NumericError
+
+pub fn poisson_cdf(Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn poisson_pmf(Int32, Double) -> Double raise @numeric.NumericError
+
 pub fn quantile(Array[Double], Double) -> Double raise @numeric.NumericError
+
+pub fn ridge(@matrix.Matrix, Array[Double], Double, fit_intercept? : Bool) -> RegularizedRegressionResult raise @numeric.NumericError
 
 pub fn spearman_r(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
 
@@ -58,9 +98,39 @@ pub fn ttest_ind(Array[Double], Array[Double]) -> TestResult raise @numeric.Nume
 
 pub fn variance(Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
 
+pub fn weibull_cdf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
+pub fn weibull_pdf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
+pub fn weibull_ppf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
+
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct GmmResult {
+  weights : Array[Double]
+  means : Array[Array[Double]]
+  covariances : Array[@matrix.Matrix]
+  responsibilities : @matrix.Matrix
+  labels : Array[Int32]
+  log_likelihood : Double
+  n_iter : Int32
+  converged : Bool
+}
+pub fn GmmResult::predict(Self, Array[Array[Double]]) -> Array[Int32] raise @numeric.NumericError
+pub fn GmmResult::predict_proba(Self, Array[Array[Double]]) -> @matrix.Matrix raise @numeric.NumericError
+pub fn GmmResult::score_samples(Self, Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct KMeansResult {
+  centroids : Array[Array[Double]]
+  labels : Array[Int32]
+  inertia : Double
+  n_iter : Int32
+}
+pub fn KMeansResult::predict(Self, Array[Array[Double]]) -> Array[Int32] raise @numeric.NumericError
+
 #derive(@debug.Debug)
 pub struct LinRegressResult {
   slope : Double
@@ -90,6 +160,27 @@ pub struct PcaResult {
   mean : Array[Double]
   transformed : @matrix.Matrix
 }
+
+#derive(@debug.Debug)
+pub struct PlsResult {
+  coefficients : Array[Double]
+  intercept : Double
+  x_scores : @matrix.Matrix
+  x_loadings : @matrix.Matrix
+  x_weights : @matrix.Matrix
+  y_loadings : Array[Double]
+  r_squared : Double
+}
+pub fn PlsResult::predict(Self, @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct RegularizedRegressionResult {
+  coefficients : Array[Double]
+  intercept : Double
+  r_squared : Double
+  n_iter : Int32
+}
+pub fn RegularizedRegressionResult::predict(Self, @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct TestResult {

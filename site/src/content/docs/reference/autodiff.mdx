@@ -41,3 +41,14 @@ fn autodiff_example() -> Unit raise @numeric.NumericError {
 | --- | --- |
 | **Forward Mode (`Dual`)** | `Dual { val, der }` (`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`), `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
 | **Reverse Mode (`Tape`)** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |
+
+---
+
+## Matrix-Free & Sparse Automatic Differentiation (`v0.2.0`)
+
+| Function | Description |
+| --- | --- |
+| `jvp(f, x, v)` | Single-pass forward-mode Jacobian–vector product `(f(x), J(x) * v)` |
+| `vjp(f, x, w)` | Single-pass reverse-mode vector–Jacobian product `(f(x), w^T * J(x))` |
+| `graph_color_columns(n_cols, row_pattern)` | Greedy distance-2 column coloring (Curtis–Powell–Reid) returning `(n_colors, colors)` |
+| `sparse_jacobian(f, x, row_pattern)` | Exact sparse Jacobian `(f(x), @sparse.CsrMatrix)` evaluated in `n_colors` forward passes |

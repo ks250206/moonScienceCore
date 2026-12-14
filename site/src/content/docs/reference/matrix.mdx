@@ -72,3 +72,15 @@ pub struct Matrix {
 ### `MatrixView`
 
 Zero-copy read-only view referencing an underlying `FixedArray[Double]` with `(row_offset, col_offset, rows, cols, stride)`. Supports `rows`, `cols`, `get`, nested `subview`, and `to_matrix` materialization.
+
+---
+
+## Complex Matrix (`v0.2.0`)
+
+`ComplexMatrix` stores complex entries in row-major Structure-of-Arrays (`re`, `im`) buffers for zero-boxing inner loops:
+
+| Category | Methods |
+| --- | --- |
+| **Constructors** | `ComplexMatrix::zeros`, `identity`, `from_real`, `from_real_imag`, `from_rows`, `copy` |
+| **Accessors** | `rows`, `cols`, `get`, `set`, `unsafe_get_re`, `unsafe_get_im`, `unsafe_set_parts`, `real_part`, `imag_part` |
+| **Operations** | `add`, `sub`, `scale`, `scale_real`, `conj`, `transpose`, `adjoint` ($A^H$), `mat_mul`, `mat_vec`, `frobenius_norm`, `trace`, `is_hermitian(tol?)` |

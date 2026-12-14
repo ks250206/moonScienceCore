@@ -33,3 +33,14 @@ fn stats_example() -> Unit raise @numeric.NumericError {
 | **確率分布** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
 | **回帰・PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
 | **仮説検定** | `ttest_1samp`, `ttest_ind`（Welch）, `chi2_test`, `mann_whitney_u`, `ks_2samp`（いずれも `TestResult { statistic, p_value, dof }` を返却） |
+
+---
+
+## 拡張確率分布・正則化回帰・PLS・クラスタリング（`v0.2.0`）
+
+| カテゴリ | 関数 / メソッド |
+| --- | --- |
+| **確率分布** | `gamma_pdf`/`cdf`/`ppf`, `beta_pdf`/`cdf`/`ppf`, `weibull_pdf`/`cdf`/`ppf`, `lognormal_pdf`/`cdf`/`ppf`, `poisson_pmf`/`cdf`, `binomial_pmf`/`cdf` |
+| **正則化回帰** | `ridge`, `lasso`, `elastic_net`（`RegularizedRegressionResult::predict`） |
+| **ケモメトリクス（PLS）** | `pls_regression(x, y, n_components)`（NIPALS 法 PLS1、`PlsResult::predict`） |
+| **クラスタリング・混合モデル** | `kmeans`（K-Means++、`KMeansResult::predict`）, `dbscan`（`@spatial.KdTree` による $O(N \log N)$ 近傍探索）, `gmm_fit`（`GmmResult::predict`, `predict_proba`, `score_samples`） |

@@ -40,3 +40,14 @@ fn pde_example() -> Unit raise @numeric.NumericError {
 | `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | 2D time-dependent Backward-Euler heat/diffusion via `@sparse.cg`. |
 | `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 2D linear $P_1$ triangular Galerkin FEM supporting pure Dirichlet or mixed Dirichlet + Neumann/Robin (`RobinEdge`) boundaries. |
 | `solve_poisson_3d_fem` / `solve_heat_3d_fem` | 3D linear $P_1$ tetrahedral Galerkin FEM on `TetMesh3D` (4-point Keast/Gauss tetrahedral quadrature, sparse PCG Poisson, and reusable sparse Cholesky Backward-Euler 3D heat/diffusion). |
+
+---
+
+## Phase-Field, Nonlinear Diffusion & 2D Elasticity FEM (`v0.2.0`)
+
+| Function | Equation / Method | Return Type |
+| --- | --- | --- |
+| `solve_cahn_hilliard_2d(c0, lx, ly, dt, n_steps, mobility?, kappa?, stabilization?)` | Mass-conserving Eyre-stabilized semi-implicit Fourier spectral Cahn–Hilliard $\partial_t c = M\nabla^2(c^3 - c - \kappa\nabla^2 c)$ | `PhaseFieldResult` |
+| `solve_allen_cahn_2d(phi0, lx, ly, dt, n_steps, mobility?, epsilon?, stabilization?)` | Semi-implicit Fourier spectral Allen–Cahn $\partial_t \phi = -L(\phi^3 - \phi - \varepsilon^2\nabla^2 \phi)$ | `PhaseFieldResult` |
+| `solve_nonlinear_diffusion_1d(u0, dx, dt, n_steps, diffusivity, left_dirichlet?, right_dirichlet?, picard_iters?)` | Conservative finite-volume Picard-implicit solver for $\partial_t u = \partial_x(D(u)\partial_x u)$ | `Array[Double]` |
+| `solve_elasticity_2d_fem(mesh, youngs_modulus, poisson_ratio, dirichlet_bcs, nodal_loads?, body_force?, plane_stress?)` | 2D linear isotropic elasticity P1 triangular FEM (plane stress / plane strain) with stresses & von Mises | `Elasticity2DResult` |

@@ -2,6 +2,7 @@
 package "ks250206/moonScienceCore/roots"
 
 import {
+  "ks250206/moonScienceCore/complex",
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
   "moonbitlang/core/debug",
@@ -14,9 +15,31 @@ pub fn brentq((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int
 
 pub fn broyden((Array[Double]) -> Array[Double], Array[Double], tol? : Double, max_iter? : Int32) -> MultiRootResult raise @numeric.NumericError
 
+pub fn chebyshev_eval(Array[Double], Double, a? : Double, b? : Double) -> Double raise @numeric.NumericError
+
+pub fn chebyshev_fit((Double) -> Double, Int32, a? : Double, b? : Double) -> Array[Double] raise @numeric.NumericError
+
 pub fn newton((Double) -> Double, Double, df? : (Double) -> Double, tol? : Double, max_iter? : Int32) -> RootResult
 
 pub fn newton_system((Array[Double]) -> Array[Double], Array[Double], jac? : (Array[Double]) -> @matrix.Matrix, tol? : Double, max_iter? : Int32) -> MultiRootResult raise @numeric.NumericError
+
+pub fn poly_add(Array[Double], Array[Double]) -> Array[Double]
+
+pub fn poly_deriv(Array[Double], order? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn poly_div(Array[Double], Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn poly_eval(Array[Double], Double) -> Double
+
+pub fn poly_eval_complex(Array[Double], @complex.Complex) -> @complex.Complex
+
+pub fn poly_fit(Array[Double], Array[Double], Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn poly_integ(Array[Double], c0? : Double) -> Array[Double]
+
+pub fn poly_mul(Array[Double], Array[Double]) -> Array[Double]
+
+pub fn poly_roots(Array[Double]) -> Array[@complex.Complex] raise @numeric.NumericError
 
 pub fn secant((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult
 

@@ -228,6 +228,75 @@ fn build_kd_range_flat(
 }
 
 ///|
+///|
+/// 3D LLL (Lenstra–Lenstra–Lovász) unimodular lattice basis reduction on column vectors of `Mat3`.
+/// Produces a nearly orthogonal basis spanning the exact same 3D Bravais lattice, ensuring that
+/// the 27-image `(-1, 0, +1)^3` search in `lattice_dist_sq_flat` finds the exact minimum image
+/// even for severely sheared triclinic cells.
+fn lll_reduce_mat3(h : @matrix.Mat3) -> @matrix.Mat3 {
+  let b : Array[@vector.Vec3] = [
+    @vector.Vec3::new(h.m00, h.m10, h.m20),
+    @vector.Vec3::new(h.m01, h.m11, h.m21),
+    @vector.Vec3::new(h.m02, h.m12, h.m22),
+  ]
+  let delta = 0.99
+  let mut iter = 0
+  let mut k = 1
+  while k < 3 && iter < 200 {
+    iter += 1
+    let bstar : Array[@vector.Vec3] = [b[0], b[1], b[2]]
+    let mu : Array[Array[Double]] = [
+      [0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0],
+    ]
+    let norm2 = [0.0, 0.0, 0.0]
+    for i = 0; i < 3; i = i + 1 {
+      let mut v = b[i]
+      for j = 0; j < i; j = j + 1 {
+        if norm2[j] > 1.0e-300 {
+          let m_ij = b[i].dot(bstar[j]) / norm2[j]
+          mu[i][j] = m_ij
+          v = v - bstar[j].scale(m_ij)
+        }
+      }
+      bstar[i] = v
+      norm2[i] = v.norm_sq()
+    }
+    let mut reduced = false
+    for j = k - 1; j >= 0; j = j - 1 {
+      if mu[k][j].abs() > 0.5 {
+        let q = @math.round(mu[k][j])
+        b[k] = b[k] - b[j].scale(q)
+        for r = 0; r < j; r = r + 1 {
+          mu[k][r] -= q * mu[j][r]
+        }
+        mu[k][j] -= q
+        reduced = true
+      }
+    }
+    if reduced {
+      continue
+    }
+    let lhs = norm2[k]
+    let rhs = (delta - mu[k][k - 1] * mu[k][k - 1]) * norm2[k - 1]
+    if lhs >= rhs {
+      k += 1
+    } else {
+      let tmp = b[k]
+      b[k] = b[k - 1]
+      b[k - 1] = tmp
+      k = if k > 1 { k - 1 } else { 1 }
+    }
+  }
+  @matrix.Mat3::new(
+    b[0].x, b[1].x, b[2].x,
+    b[0].y, b[1].y, b[2].y,
+    b[0].z, b[1].z, b[2].z,
+  )
+}
+
+///|
 fn resolve_box_config(
   dim : Int,
   boxsize : BoxSize,
@@ -258,7 +327,9 @@ fn resolve_box_config(
       if dim != 3 {
         raise @numeric.InvalidDimension("KdTree: BoxSize::Lattice requires 3D points")
       }
-      (None, FixedArray::make(0, 0.0), Some(h), Some(h.inv()))
+      let _ = h.inv()
+      let h_red = lll_reduce_mat3(h)
+      (None, FixedArray::make(0, 0.0), Some(h_red), Some(h_red.inv()))
     }
   }
 }

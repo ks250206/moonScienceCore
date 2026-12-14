@@ -20,6 +20,17 @@ pub fn interp1d_linear_array(Array[Double], Array[Double], Array[Double]) -> Arr
 
 // Types and methods
 #derive(@debug.Debug)
+pub struct Akima1DInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+}
+pub fn Akima1DInterpolator::deriv(Self, Double) -> Double
+pub fn Akima1DInterpolator::eval(Self, Double) -> Double
+pub fn Akima1DInterpolator::eval_array(Self, Array[Double]) -> Array[Double]
+pub fn Akima1DInterpolator::new(Array[Double], Array[Double]) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
 pub struct BicubicInterpolator {
   ys : Array[Double]
   row_splines : Array[CubicSpline]
@@ -51,6 +62,12 @@ pub fn CubicSpline::eval_array(Self, Array[Double]) -> Array[Double]
 pub fn CubicSpline::integrate(Self, Double, Double) -> Double
 pub fn CubicSpline::new(Array[Double], Array[Double], bc? : SplineBoundary) -> Self raise @numeric.NumericError
 
+#derive(Eq, @debug.Debug)
+pub(all) enum GridInterpMethod {
+  Linear
+  Cubic
+}
+
 #derive(@debug.Debug)
 pub struct PchipInterpolator {
   xs : Array[Double]
@@ -79,12 +96,37 @@ pub(all) enum RbfKernel {
   Cubic
 }
 
+#derive(@debug.Debug)
+pub struct RegularGridInterpolator {
+  grids : Array[Array[Double]]
+  values : FixedArray[Double]
+  shape : Array[Int32]
+  strides : Array[Int32]
+  kind : GridInterpMethod
+  bounds_error : Bool
+  fill_value : Double
+}
+pub fn RegularGridInterpolator::eval(Self, Array[Double]) -> Double raise @numeric.NumericError
+pub fn RegularGridInterpolator::eval_batch(Self, Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+pub fn RegularGridInterpolator::new(Array[Array[Double]], Array[Double], kind? : GridInterpMethod, bounds_error? : Bool, fill_value? : Double) -> Self raise @numeric.NumericError
+
 #derive(Eq, @debug.Debug)
 pub(all) enum SplineBoundary {
   Natural
   NotAKnot
   Clamped(Double, Double)
 }
+
+#derive(@debug.Debug)
+pub struct UnivariateSpline {
+  spline : CubicSpline
+  lam : Double
+  residual_sum : Double
+}
+pub fn UnivariateSpline::deriv(Self, Double) -> Double
+pub fn UnivariateSpline::eval(Self, Double) -> Double
+pub fn UnivariateSpline::eval_array(Self, Array[Double]) -> Array[Double]
+pub fn UnivariateSpline::new(Array[Double], Array[Double], weights? : Array[Double], lam? : Double, s? : Double) -> Self raise @numeric.NumericError
 
 // Type aliases
 

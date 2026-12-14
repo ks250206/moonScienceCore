@@ -165,21 +165,46 @@ pub fn Complex::ln(self : Complex) -> Complex {
 }
 
 ///|
-/// Principal complex square root using cancellation-free formula.
+/// Principal complex square root using overflow-safe and cancellation-free formula.
 pub fn Complex::sqrt(self : Complex) -> Complex {
-  let r = self.norm()
-  if r == 0.0 {
+  if self.im.is_inf() {
+    let inf = 1.0 / 0.0
+    return { re: inf, im: self.im }
+  }
+  if self.re.is_nan() || self.im.is_nan() {
+    let nan = 0.0 / 0.0
+    return { re: nan, im: nan }
+  }
+  if self.re.is_inf() {
+    let inf = 1.0 / 0.0
+    return if self.re > 0.0 {
+      { re: inf, im: if self.im < 0.0 { -0.0 } else { 0.0 } }
+    } else {
+      { re: 0.0, im: if self.im < 0.0 { -inf } else { inf } }
+    }
+  }
+  let ar = self.re.abs()
+  let ai = self.im.abs()
+  if ar == 0.0 && ai == 0.0 {
     return Complex::zero()
   }
-  if self.re >= 0.0 {
-    let u = ((r + self.re) * 0.5).sqrt()
-    let v = self.im / (2.0 * u)
-    { re: u, im: v }
+  // Rescale by 1/4 before hypot/addition if components are huge to avoid overflow near DBL_MAX
+  let scale_big = ar > 1.0e150 || ai > 1.0e150
+  let (x, y, post) = if scale_big {
+    (self.re * 0.25, self.im * 0.25, 2.0)
   } else {
-    let v_abs = ((r - self.re) * 0.5).sqrt()
-    let v = if self.im < 0.0 { -v_abs } else { v_abs }
-    let u = self.im / (2.0 * v)
-    { re: u, im: v }
+    (self.re, self.im, 1.0)
+  }
+  let r = @math.hypot(x, y)
+  if x >= 0.0 {
+    let u = ((r + x) * 0.5).sqrt()
+    let v = y / (2.0 * u)
+    { re: u * post, im: v * post }
+  } else {
+    let v_abs = ((r - x) * 0.5).sqrt()
+    let v = if y < 0.0 { -v_abs } else { v_abs }
+    let u = y / (2.0 * v)
+    { re: u * post, im: v * post }
   }
 }
 
