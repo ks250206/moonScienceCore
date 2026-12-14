@@ -88,16 +88,19 @@ pub fn czt(
   let inv_a = @complex.Complex::one() / a_val
   let mut a_neg_n = @complex.Complex::one()
   for idx = 0; idx < n; idx = idx + 1 {
-    let chirp = c_pow_real(w_val, 0.5 * (idx * idx).to_double())
+    let fi = idx.to_double()
+    let chirp = c_pow_real(w_val, 0.5 * fi * fi)
     y[idx] = x[idx] * a_neg_n * chirp
     a_neg_n = a_neg_n * inv_a
   }
   // v[k] = w^{-k^2 / 2} for k = 0..m_out-1, and wrap-around v[L - idx] = w^{-idx^2 / 2} for idx = 1..n-1
   for k = 0; k < m_out; k = k + 1 {
-    v[k] = c_pow_real(w_val, -0.5 * (k * k).to_double())
+    let fk = k.to_double()
+    v[k] = c_pow_real(w_val, -0.5 * fk * fk)
   }
   for idx = 1; idx < n; idx = idx + 1 {
-    v[l - idx] = c_pow_real(w_val, -0.5 * (idx * idx).to_double())
+    let fi = idx.to_double()
+    v[l - idx] = c_pow_real(w_val, -0.5 * fi * fi)
   }
   let fy = fft(y)
   let fv = fft(v)
@@ -106,7 +109,8 @@ pub fn czt(
   // X[k] = w^{k^2 / 2} * conv[k]
   let out = Array::make(m_out, @complex.Complex::zero())
   for k = 0; k < m_out; k = k + 1 {
-    let chirp = c_pow_real(w_val, 0.5 * (k * k).to_double())
+    let fk = k.to_double()
+    let chirp = c_pow_real(w_val, 0.5 * fk * fk)
     out[k] = conv[k] * chirp
   }
   ignore(c_pow_int)

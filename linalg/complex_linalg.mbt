@@ -276,6 +276,7 @@ pub fn det_complex(
 ///|
 /// Thin complex Householder QR decomposition `A = Q * R` (`Q: m x k`, `R: k x n`, `k = min(m, n)`),
 /// with `Q^H Q = I_k` and real non-negative diagonal entries in `R`.
+/// Uses `O(m * k)` memory (never allocates an `m x m` identity matrix for tall inputs).
 pub fn qr_complex(
   a : @matrix.ComplexMatrix,
 ) -> ComplexQrResult raise @numeric.NumericError {
@@ -283,92 +284,105 @@ pub fn qr_complex(
   let n = a.cols()
   let k_min = @cmp.minimum(m, n)
   let r_full = a.copy()
-  let q_full = @matrix.ComplexMatrix::identity(m)
-  let u_re = FixedArray::make(m, 0.0)
-  let u_im = FixedArray::make(m, 0.0)
+  // Store Householder vectors (length m - j) and betas in O(m * k_min) memory
+  let h_re : Array[FixedArray[Double]] = []
+  let h_im : Array[FixedArray[Double]] = []
+  let h_beta = Array::make(k_min, 0.0)
   for j = 0; j < k_min; j = j + 1 {
+    let len = m - j
+    let u_re = FixedArray::make(len, 0.0)
+    let u_im = FixedArray::make(len, 0.0)
     let mut norm2 = 0.0
-    for i = j; i < m; i = i + 1 {
-      let xr = r_full.unsafe_get_re(i, j)
-      let xi = r_full.unsafe_get_im(i, j)
+    for i = 0; i < len; i = i + 1 {
+      let xr = r_full.unsafe_get_re(j + i, j)
+      let xi = r_full.unsafe_get_im(j + i, j)
       u_re.unsafe_set(i, xr)
       u_im.unsafe_set(i, xi)
       norm2 += xr * xr + xi * xi
     }
     let norm = norm2.sqrt()
-    if norm == 0.0 {
-      continue
-    }
-    let x0r = u_re.unsafe_get(j)
-    let x0i = u_im.unsafe_get(j)
-    let x0_abs = c_abs(x0r, x0i)
-    let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
-    // u[j] = x0 + phase * norm -> H * x = -phase * norm * e_0
-    u_re.unsafe_set(j, x0r + pr * norm)
-    u_im.unsafe_set(j, x0i + pi * norm)
-    let mut unorm2 = 0.0
-    for i = j; i < m; i = i + 1 {
-      let ur = u_re.unsafe_get(i)
-      let ui = u_im.unsafe_get(i)
-      unorm2 += ur * ur + ui * ui
-    }
-    if unorm2 == 0.0 {
-      continue
-    }
-    let beta = 2.0 / unorm2
-    // Left apply H = I - beta * u * u^H to R[j:m, j:n]
-    for col = j; col < n; col = col + 1 {
-      let mut dr = 0.0
-      let mut di = 0.0
-      for i = j; i < m; i = i + 1 {
-        // conj(u[i]) * R[i, col]
+    if norm > 0.0 {
+      let x0r = u_re.unsafe_get(0)
+      let x0i = u_im.unsafe_get(0)
+      let x0_abs = c_abs(x0r, x0i)
+      let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+      u_re.unsafe_set(0, x0r + pr * norm)
+      u_im.unsafe_set(0, x0i + pi * norm)
+      let mut unorm2 = 0.0
+      for i = 0; i < len; i = i + 1 {
         let ur = u_re.unsafe_get(i)
         let ui = u_im.unsafe_get(i)
-        let rr = r_full.unsafe_get_re(i, col)
-        let ri = r_full.unsafe_get_im(i, col)
-        dr += ur * rr + ui * ri
-        di += ur * ri - ui * rr
+        unorm2 += ur * ur + ui * ui
+      }
+      if unorm2 > 0.0 {
+        let beta = 2.0 / unorm2
+        h_beta[j] = beta
+        // Left apply H = I - beta * u * u^H to R[j:m, j:n]
+        for col = j; col < n; col = col + 1 {
+          let mut dr = 0.0
+          let mut di = 0.0
+          for i = 0; i < len; i = i + 1 {
+            let ur = u_re.unsafe_get(i)
+            let ui = u_im.unsafe_get(i)
+            let rr = r_full.unsafe_get_re(j + i, col)
+            let ri = r_full.unsafe_get_im(j + i, col)
+            dr += ur * rr + ui * ri
+            di += ur * ri - ui * rr
+          }
+          dr *= beta
+          di *= beta
+          for i = 0; i < len; i = i + 1 {
+            let ur = u_re.unsafe_get(i)
+            let ui = u_im.unsafe_get(i)
+            let rr = r_full.unsafe_get_re(j + i, col) - (ur * dr - ui * di)
+            let ri = r_full.unsafe_get_im(j + i, col) - (ur * di + ui * dr)
+            r_full.unsafe_set_parts(j + i, col, rr, ri)
+          }
+        }
+        for i = j + 1; i < m; i = i + 1 {
+          r_full.unsafe_set_parts(i, j, 0.0, 0.0)
+        }
+      }
+    }
+    h_re.push(u_re)
+    h_im.push(u_im)
+  }
+  // Accumulate thin Q (m x k_min) by backward application H_0 * ... * H_{k_min-1} * I_{m x k_min}
+  let q = @matrix.ComplexMatrix::zeros(m, k_min)
+  for j = 0; j < k_min; j = j + 1 {
+    q.unsafe_set_parts(j, j, 1.0, 0.0)
+  }
+  for j = k_min - 1; j >= 0; j = j - 1 {
+    let beta = h_beta[j]
+    if beta == 0.0 {
+      continue
+    }
+    let u_re = h_re[j]
+    let u_im = h_im[j]
+    let len = m - j
+    for col = j; col < k_min; col = col + 1 {
+      let mut dr = 0.0
+      let mut di = 0.0
+      for i = 0; i < len; i = i + 1 {
+        let ur = u_re.unsafe_get(i)
+        let ui = u_im.unsafe_get(i)
+        let qr = q.unsafe_get_re(j + i, col)
+        let qi = q.unsafe_get_im(j + i, col)
+        dr += ur * qr + ui * qi
+        di += ur * qi - ui * qr
       }
       dr *= beta
       di *= beta
-      for i = j; i < m; i = i + 1 {
+      for i = 0; i < len; i = i + 1 {
         let ur = u_re.unsafe_get(i)
         let ui = u_im.unsafe_get(i)
-        let rr = r_full.unsafe_get_re(i, col) - (ur * dr - ui * di)
-        let ri = r_full.unsafe_get_im(i, col) - (ur * di + ui * dr)
-        r_full.unsafe_set_parts(i, col, rr, ri)
-      }
-    }
-    // Clean subdiagonal entries
-    for i = j + 1; i < m; i = i + 1 {
-      r_full.unsafe_set_parts(i, j, 0.0, 0.0)
-    }
-    // Right apply H to Q[:, j:m]: Q <- Q - (Q * u) * (beta * u^H)
-    for row = 0; row < m; row = row + 1 {
-      let mut dr = 0.0
-      let mut di = 0.0
-      for i = j; i < m; i = i + 1 {
-        let qr = q_full.unsafe_get_re(row, i)
-        let qi = q_full.unsafe_get_im(row, i)
-        let ur = u_re.unsafe_get(i)
-        let ui = u_im.unsafe_get(i)
-        dr += qr * ur - qi * ui
-        di += qr * ui + qi * ur
-      }
-      dr *= beta
-      di *= beta
-      for i = j; i < m; i = i + 1 {
-        // (dr + i*di) * conj(u[i]) = (dr*ur + di*ui) + i*(di*ur - dr*ui)
-        let ur = u_re.unsafe_get(i)
-        let ui = u_im.unsafe_get(i)
-        let qr = q_full.unsafe_get_re(row, i) - (dr * ur + di * ui)
-        let qi = q_full.unsafe_get_im(row, i) - (di * ur - dr * ui)
-        q_full.unsafe_set_parts(row, i, qr, qi)
+        let qr = q.unsafe_get_re(j + i, col) - (ur * dr - ui * di)
+        let qi = q.unsafe_get_im(j + i, col) - (ur * di + ui * dr)
+        q.unsafe_set_parts(j + i, col, qr, qi)
       }
     }
   }
-  // Extract thin Q (m x k_min) and R (k_min x n), making R[j, j] real non-negative
-  let q = @matrix.ComplexMatrix::zeros(m, k_min)
+  // Extract R (k_min x n) and normalize diagonal entries of R to real non-negative
   let r = @matrix.ComplexMatrix::zeros(k_min, n)
   for j = 0; j < k_min; j = j + 1 {
     let diag_r = r_full.unsafe_get_re(j, j)
@@ -379,16 +393,14 @@ pub fn qr_complex(
     } else {
       (1.0, 0.0)
     }
-    // Multiply Q[:, j] by p, and R[j, :] by conj(p)
     for i = 0; i < m; i = i + 1 {
-      let qr = q_full.unsafe_get_re(i, j)
-      let qi = q_full.unsafe_get_im(i, j)
+      let qr = q.unsafe_get_re(i, j)
+      let qi = q.unsafe_get_im(i, j)
       q.unsafe_set_parts(i, j, qr * pr - qi * pi, qr * pi + qi * pr)
     }
     for col = j; col < n; col = col + 1 {
       let rr = r_full.unsafe_get_re(j, col)
       let ri = r_full.unsafe_get_im(j, col)
-      // conj(p) * R[j, col]
       r.unsafe_set_parts(j, col, pr * rr + pi * ri, pr * ri - pi * rr)
     }
     r.unsafe_set_parts(j, j, diag_abs, 0.0)
@@ -599,89 +611,74 @@ pub fn svd_complex(
     let res = svd_complex(a.adjoint())
     return { u: res.vh.adjoint(), s: res.s, vh: res.u.adjoint() }
   }
-  // Now m >= n: complex Householder bidiagonalization A = U1 * B * V1^H
+  // Now m >= n: complex Householder bidiagonalization A = U1 * B * V1^H using O(m * n) memory
+  // (never allocates an m x m matrix for tall inputs!)
   let b_mat = a.copy()
-  let u_full = @matrix.ComplexMatrix::identity(m)
   let vh_full = @matrix.ComplexMatrix::identity(n)
-  let u_re = FixedArray::make(m, 0.0)
-  let u_im = FixedArray::make(m, 0.0)
+  let left_re : Array[FixedArray[Double]] = []
+  let left_im : Array[FixedArray[Double]] = []
+  let left_beta = Array::make(n, 0.0)
   let v_re = FixedArray::make(n, 0.0)
   let v_im = FixedArray::make(n, 0.0)
 
   for k = 0; k < n; k = k + 1 {
     // Left Householder reflector on column k, rows k..m-1
+    let len = m - k
+    let u_re = FixedArray::make(len, 0.0)
+    let u_im = FixedArray::make(len, 0.0)
     let mut norm2 = 0.0
-    for i = k; i < m; i = i + 1 {
-      let xr = b_mat.unsafe_get_re(i, k)
-      let xi = b_mat.unsafe_get_im(i, k)
+    for i = 0; i < len; i = i + 1 {
+      let xr = b_mat.unsafe_get_re(k + i, k)
+      let xi = b_mat.unsafe_get_im(k + i, k)
       u_re.unsafe_set(i, xr)
       u_im.unsafe_set(i, xi)
       norm2 += xr * xr + xi * xi
     }
     let norm = norm2.sqrt()
     if norm > 0.0 {
-      let x0r = u_re.unsafe_get(k)
-      let x0i = u_im.unsafe_get(k)
+      let x0r = u_re.unsafe_get(0)
+      let x0i = u_im.unsafe_get(0)
       let x0_abs = c_abs(x0r, x0i)
       let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
-      u_re.unsafe_set(k, x0r + pr * norm)
-      u_im.unsafe_set(k, x0i + pi * norm)
+      u_re.unsafe_set(0, x0r + pr * norm)
+      u_im.unsafe_set(0, x0i + pi * norm)
       let mut unorm2 = 0.0
-      for i = k; i < m; i = i + 1 {
+      for i = 0; i < len; i = i + 1 {
         let ur = u_re.unsafe_get(i)
         let ui = u_im.unsafe_get(i)
         unorm2 += ur * ur + ui * ui
       }
       if unorm2 > 0.0 {
         let beta = 2.0 / unorm2
+        left_beta[k] = beta
         for col = k; col < n; col = col + 1 {
           let mut dr = 0.0
           let mut di = 0.0
-          for i = k; i < m; i = i + 1 {
+          for i = 0; i < len; i = i + 1 {
             let ur = u_re.unsafe_get(i)
             let ui = u_im.unsafe_get(i)
-            let br = b_mat.unsafe_get_re(i, col)
-            let bi = b_mat.unsafe_get_im(i, col)
+            let br = b_mat.unsafe_get_re(k + i, col)
+            let bi = b_mat.unsafe_get_im(k + i, col)
             dr += ur * br + ui * bi
             di += ur * bi - ui * br
           }
           dr *= beta
           di *= beta
-          for i = k; i < m; i = i + 1 {
+          for i = 0; i < len; i = i + 1 {
             let ur = u_re.unsafe_get(i)
             let ui = u_im.unsafe_get(i)
-            let nr = b_mat.unsafe_get_re(i, col) - (ur * dr - ui * di)
-            let ni = b_mat.unsafe_get_im(i, col) - (ur * di + ui * dr)
-            b_mat.unsafe_set_parts(i, col, nr, ni)
+            let nr = b_mat.unsafe_get_re(k + i, col) - (ur * dr - ui * di)
+            let ni = b_mat.unsafe_get_im(k + i, col) - (ur * di + ui * dr)
+            b_mat.unsafe_set_parts(k + i, col, nr, ni)
           }
         }
         for i = k + 1; i < m; i = i + 1 {
           b_mat.unsafe_set_parts(i, k, 0.0, 0.0)
         }
-        // Accumulate U_full <- U_full * H_L
-        for row = 0; row < m; row = row + 1 {
-          let mut dr = 0.0
-          let mut di = 0.0
-          for i = k; i < m; i = i + 1 {
-            let qr = u_full.unsafe_get_re(row, i)
-            let qi = u_full.unsafe_get_im(row, i)
-            let ur = u_re.unsafe_get(i)
-            let ui = u_im.unsafe_get(i)
-            dr += qr * ur - qi * ui
-            di += qr * ui + qi * ur
-          }
-          dr *= beta
-          di *= beta
-          for i = k; i < m; i = i + 1 {
-            let ur = u_re.unsafe_get(i)
-            let ui = u_im.unsafe_get(i)
-            let qr = u_full.unsafe_get_re(row, i) - (dr * ur + di * ui)
-            let qi = u_full.unsafe_get_im(row, i) - (di * ur - dr * ui)
-            u_full.unsafe_set_parts(row, i, qr, qi)
-          }
-        }
       }
     }
+    left_re.push(u_re)
+    left_im.push(u_im)
     // Right Householder reflector on row k, cols k+1..n-1 (zeroing row k right of superdiagonal)
     if k + 2 < n {
       let mut rnorm2 = 0.0
@@ -800,12 +797,45 @@ pub fn svd_complex(
       }
     }
   }
-  // Extract thin U1 (m x n) * D_L and D_R^H * V1^H (n x n)
+  // Accumulate thin U1 (m x n) = H_0 * ... * H_{n-1} * I_{m x n} in O(m * n) memory, then scale by D_L
   let u1 = @matrix.ComplexMatrix::zeros(m, n)
+  for j = 0; j < n; j = j + 1 {
+    u1.unsafe_set_parts(j, j, 1.0, 0.0)
+  }
+  for k = n - 1; k >= 0; k = k - 1 {
+    let beta = left_beta[k]
+    if beta == 0.0 {
+      continue
+    }
+    let u_re = left_re[k]
+    let u_im = left_im[k]
+    let len = m - k
+    for col = k; col < n; col = col + 1 {
+      let mut dr = 0.0
+      let mut di = 0.0
+      for i = 0; i < len; i = i + 1 {
+        let ur = u_re.unsafe_get(i)
+        let ui = u_im.unsafe_get(i)
+        let qr = u1.unsafe_get_re(k + i, col)
+        let qi = u1.unsafe_get_im(k + i, col)
+        dr += ur * qr + ui * qi
+        di += ur * qi - ui * qr
+      }
+      dr *= beta
+      di *= beta
+      for i = 0; i < len; i = i + 1 {
+        let ur = u_re.unsafe_get(i)
+        let ui = u_im.unsafe_get(i)
+        let qr = u1.unsafe_get_re(k + i, col) - (ur * dr - ui * di)
+        let qi = u1.unsafe_get_im(k + i, col) - (ur * di + ui * dr)
+        u1.unsafe_set_parts(k + i, col, qr, qi)
+      }
+    }
+  }
   for i = 0; i < m; i = i + 1 {
     for j = 0; j < n; j = j + 1 {
-      let qr = u_full.unsafe_get_re(i, j)
-      let qi = u_full.unsafe_get_im(i, j)
+      let qr = u1.unsafe_get_re(i, j)
+      let qi = u1.unsafe_get_im(i, j)
       let lr = dl_re.unsafe_get(j)
       let li = dl_im.unsafe_get(j)
       u1.unsafe_set_parts(i, j, qr * lr - qi * li, qr * li + qi * lr)

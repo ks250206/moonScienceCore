@@ -28,4 +28,26 @@ test "fit_array supports NelderMead and Bfgs solvers" {
   )
   assert_true((r_bfgs.values[0] - 2.0).abs() < 1.0e-5)
   assert_true((r_bfgs.values[1] - 1.0).abs() < 1.0e-5)
+
+  // Robust Huber(1.0) loss on outlier residuals [p, p, p - 100]: minimum at p = 0.5 (not 33.33)
+  let out_res = fn(p : Array[Double]) -> Array[Double] {
+    [p[0], p[0], p[0] - 100.0]
+  }
+  let p_hub = [@fit.Parameter::new("p", 5.0)]
+  let r_hub_nm = @fit.fit_array(
+    p_hub,
+    out_res,
+    solver=@fit.FitMethod::NelderMead,
+    loss=@optimize.LossFunction::Huber(1.0),
+    ftol=1.0e-12,
+  )
+  assert_true((r_hub_nm.values[0] - 0.5).abs() < 1.0e-3)
+  let r_hub_bf = @fit.fit_array(
+    p_hub,
+    out_res,
+    solver=@fit.FitMethod::Bfgs,
+    loss=@optimize.LossFunction::Huber(1.0),
+    gtol=1.0e-10,
+  )
+  assert_true((r_hub_bf.values[0] - 0.5).abs() < 1.0e-3)
 }

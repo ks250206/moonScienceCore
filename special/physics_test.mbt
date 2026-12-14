@@ -6,7 +6,7 @@ fn assert_rel_close(
 ) -> Unit {
   let scale = if expected.abs() > 1.0 { expected.abs() } else { 1.0 }
   let err = (actual - expected).abs()
-  if err > tol * scale {
+  if !@numeric.is_finite(actual) || !(err <= tol * scale) {
     abort("expected \{expected}, got \{actual} (err=\{err}, tol=\{tol * scale})")
   }
 }
@@ -103,6 +103,7 @@ test "debye fermi_dirac lambert_w" {
   assert_rel_close(@special.lambert_w0(-0.3), -0.48940222718021492, 1.0e-14)
   assert_rel_close(@special.lambert_w0(0.0), 0.0, 1.0e-15)
   assert_rel_close(@special.lambert_w0(1.0), 0.56714329040978384, 1.0e-14)
+  assert_rel_close(@special.lambert_w0(1.01), 0.5707515713308675, 1.0e-14)
   assert_rel_close(@special.lambert_w0(10.0), 1.7455280027406994, 1.0e-14)
   assert_rel_close(@special.lambert_w0(100.0), 3.3856301402900502, 1.0e-14)
   assert_rel_close(@special.lambert_wm1(-0.35), -1.3497172521922494, 1.0e-14)

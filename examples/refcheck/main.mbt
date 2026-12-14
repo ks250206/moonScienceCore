@@ -114,6 +114,8 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   sb.write_string("    \{q}debye_3_5p0\{q}: \{@special.debye(3, 5.0)},\n")
   sb.write_string("    \{q}fermi_dirac_0p5_10p0\{q}: \{@special.fermi_dirac(0.5, 10.0)},\n")
   sb.write_string("    \{q}fermi_dirac_0p5_m700\{q}: \{@special.fermi_dirac(0.5, -700.0)},\n")
+  sb.write_string("    \{q}lambert_w0_1p0\{q}: \{@special.lambert_w0(1.0)},\n")
+  sb.write_string("    \{q}lambert_w0_1p01\{q}: \{@special.lambert_w0(1.01)},\n")
   sb.write_string("    \{q}lambert_w0_10p0\{q}: \{@special.lambert_w0(10.0)},\n")
   sb.write_string("    \{q}lambert_wm1_m0p2\{q}: \{@special.lambert_wm1(-0.2)}\n")
   sb.write_string("  },\n")

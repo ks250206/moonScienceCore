@@ -384,8 +384,9 @@ pub fn lambert_w0(x : Double) -> Double raise @numeric.NumericError {
   let mut w = if x < -0.25 {
     let p = (2.0 * (@numeric.E * x + 1.0)).sqrt()
     -1.0 + p * (1.0 - p / 3.0 + 11.0 * p * p / 72.0)
-  } else if x < 1.0 {
-    x * (1.0 - x)
+  } else if x < 2.5 {
+    // Smooth, strictly finite initializer across [-0.25, 2.5] including x = 1.0
+    @math.ln(1.0 + x)
   } else {
     let l1 = @math.ln(x)
     let l2 = @math.ln(l1)

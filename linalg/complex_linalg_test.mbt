@@ -109,4 +109,28 @@ test "complex solve, inv, det, qr, eigh, svd" {
     assert_true((x_ls[i].re - x_true[i].re).abs() < 1.0e-11)
     assert_true((x_ls[i].im - x_true[i].im).abs() < 1.0e-11)
   }
+
+  // Tall 1000x2 thin QR and thin SVD verifying O(m*n) accumulation & accuracy
+  let m_tall = 1000
+  let tall_big = @matrix.ComplexMatrix::zeros(m_tall, 2)
+  for i = 0; i < m_tall; i = i + 1 {
+    let t = i.to_double() * 0.01
+    tall_big.unsafe_set_parts(i, 0, @math.cos(t), @math.sin(t))
+    tall_big.unsafe_set_parts(i, 1, @math.sin(2.0 * t), -@math.cos(2.0 * t))
+  }
+  let eye2 = @matrix.ComplexMatrix::identity(2)
+  let qr_big = @linalg.qr_complex(tall_big)
+  assert_eq(qr_big.q.rows(), m_tall)
+  assert_eq(qr_big.q.cols(), 2)
+  assert_true(qr_big.q.adjoint().mat_mul(qr_big.q).sub(eye2).frobenius_norm() < 1.0e-11)
+  assert_true(qr_big.q.mat_mul(qr_big.r).sub(tall_big).frobenius_norm() < 1.0e-10)
+  let sv_big = @linalg.svd_complex(tall_big)
+  assert_eq(sv_big.u.rows(), m_tall)
+  assert_eq(sv_big.u.cols(), 2)
+  assert_eq(sv_big.s.length(), 2)
+  assert_true(sv_big.u.adjoint().mat_mul(sv_big.u).sub(eye2).frobenius_norm() < 1.0e-11)
+  let s_big = @matrix.ComplexMatrix::zeros(2, 2)
+  s_big.unsafe_set_parts(0, 0, sv_big.s[0], 0.0)
+  s_big.unsafe_set_parts(1, 1, sv_big.s[1], 0.0)
+  assert_true(sv_big.u.mat_mul(s_big).mat_mul(sv_big.vh).sub(tall_big).frobenius_norm() < 1.0e-10)
 }

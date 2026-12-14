@@ -722,6 +722,47 @@ fn compute_cov_from_jacobian(
 }
 
 ///|
+/// Evaluates `0.5 * sum_i rho(r_i^2)` matching `@optimize.LossFunction` definitions.
+fn scalar_robust_cost(
+  residuals : Array[Double],
+  loss : @optimize.LossFunction,
+) -> Double {
+  let mut acc = 0.0
+  match loss {
+    Linear =>
+      for r in residuals {
+        acc += r * r
+      }
+    SoftL1(f_scale) => {
+      let c2 = f_scale * f_scale
+      for r in residuals {
+        acc += 2.0 * c2 * ((1.0 + (r * r) / c2).sqrt() - 1.0)
+      }
+    }
+    Huber(delta) => {
+      let d2 = delta * delta
+      for r in residuals {
+        let r2 = r * r
+        acc += if r2 <= d2 { r2 } else { 2.0 * delta * r.abs() - d2 }
+      }
+    }
+    Cauchy(f_scale) => {
+      let c2 = f_scale * f_scale
+      for r in residuals {
+        acc += c2 * @math.ln_1p((r * r) / c2)
+      }
+    }
+    Arctan(f_scale) => {
+      let c2 = f_scale * f_scale
+      for r in residuals {
+        acc += c2 * @math.atan((r * r) / c2)
+      }
+    }
+  }
+  0.5 * acc
+}
+
+///|
 /// Internal residual fitting core supporting optional custom/in-place Jacobian override
 /// and reusing a single parameter environment `Map` across all optimizer evaluations.
 fn fit_residuals_core(
@@ -871,28 +912,28 @@ fn fit_residuals_core(
     }
     NelderMead => {
       let obj = fn(x : Array[Double]) -> Double {
-        let r = wrapped_res(x)
-        let mut s = 0.0
-        for ri in r {
-          s += ri * ri
+        for j = 0; j < n_vary; j = j + 1 {
+          match lowers[j] {
+            Some(lo) => if x[j] < lo { return 1.0e300 }
+            None => ()
+          }
+          match uppers[j] {
+            Some(hi) => if x[j] > hi { return 1.0e300 }
+            None => ()
+          }
         }
-        0.5 * s
+        scalar_robust_cost(wrapped_res(x), loss)
       }
-      let res = @optimize.nelder_mead(obj, x0, max_iter~)
+      let res = @optimize.nelder_mead(obj, x0, tol=ftol, max_iter~)
       let r = wrapped_res(res.x)
       let j = @matrix.Matrix::from_rows(@numeric.numerical_jacobian(wrapped_res, res.x))
       (res.x, r, j, res.n_iter, res.n_fev, res.converged)
     }
     Bfgs => {
       let obj = fn(x : Array[Double]) -> Double {
-        let r = wrapped_res(x)
-        let mut s = 0.0
-        for ri in r {
-          s += ri * ri
-        }
-        0.5 * s
+        scalar_robust_cost(wrapped_res(x), loss)
       }
-      let res = @optimize.l_bfgs_b(obj, x0, bounds, max_iter~)
+      let res = @optimize.l_bfgs_b(obj, x0, bounds, gtol~, max_iter~)
       let r = wrapped_res(res.x)
       let j = @matrix.Matrix::from_rows(@numeric.numerical_jacobian(wrapped_res, res.x))
       (res.x, r, j, res.n_iter, res.n_fev, res.converged)
@@ -1835,12 +1876,7 @@ pub fn fit_array(
             None => ()
           }
         }
-        let r = wrapped(sub)
-        let mut s = 0.0
-        for ri in r {
-          s += ri * ri
-        }
-        0.5 * s
+        scalar_robust_cost(wrapped(sub), loss)
       }
       let res = @optimize.nelder_mead(obj, x0, tol=ftol, max_iter~)
       let r = wrapped(res.x)
@@ -1849,12 +1885,7 @@ pub fn fit_array(
     }
     Bfgs => {
       let obj = fn(sub : Array[Double]) -> Double {
-        let r = wrapped(sub)
-        let mut s = 0.0
-        for ri in r {
-          s += ri * ri
-        }
-        0.5 * s
+        scalar_robust_cost(wrapped(sub), loss)
       }
       let res = @optimize.l_bfgs_b(obj, x0, bounds, gtol~, max_iter~)
       let r = wrapped(res.x)

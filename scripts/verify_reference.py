@@ -159,6 +159,8 @@ def verify_all(data: dict) -> Verifier:
     fd_ref = float((-mp.polylog(1.5, -mp.exp(10.0))).real)
     v.check_scalar("fermi_dirac(0.5, 10.0)", sp["fermi_dirac_0p5_10p0"], fd_ref, rtol=1e-11)
     v.check_scalar("fermi_dirac(0.5, -700)", sp["fermi_dirac_0p5_m700"], math.exp(-700.0), rtol=1e-12, atol=0.0)
+    v.check_scalar("lambert_w0(1.0)", sp["lambert_w0_1p0"], float(special.lambertw(1.0, 0).real), rtol=1e-13)
+    v.check_scalar("lambert_w0(1.01)", sp["lambert_w0_1p01"], float(special.lambertw(1.01, 0).real), rtol=1e-13)
     v.check_scalar("lambert_w0(10.0)", sp["lambert_w0_10p0"], float(special.lambertw(10.0, 0).real), rtol=1e-13)
     v.check_scalar("lambert_wm1(-0.2)", sp["lambert_wm1_m0p2"], float(special.lambertw(-0.2, -1).real), rtol=1e-13)
 
