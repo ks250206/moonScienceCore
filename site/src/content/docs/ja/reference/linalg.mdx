@@ -1,0 +1,73 @@
+---
+title: linalg — LU・Cholesky・QR・SVD・固有値・帯行列ソルバ
+description: ks250206/moonScienceCore/linalg の API リファレンス。部分ピボット LU、Cholesky、Householder QR、Hestenes-Jacobi SVD、対称・一般化固有値、Francis 二重シフト複素固有値、擬似逆行列、最小二乗、行列指数、O(N) 帯行列ソルバ。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/linalg`
+
+`linalg` パッケージは密行列および帯行列の数値線形代数アルゴリズムを Pure MoonBit で実装しています。部分ピボット付き LU 分解、Cholesky 分解、Householder QR 分解、片側 Hestenes–Jacobi SVD、巡回 Jacobi 対称固有値分解・一般化固有値分解、Francis 二重シフト QR による一般実正方行列の複素固有値、Moore–Penrose 擬似逆行列、SVD 最小ノルム最小二乗法、数値ランク・条件数・零空間、行列指数 `expm`、および $O(N)$ 三重対角・対称五重対角ソルバを提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・LAPACK / BLAS FFI 不要 |
+
+## クイックスタート
+
+```moonbit
+fn linalg_example() -> Unit raise @numeric.NumericError {
+  let a = @matrix.Matrix::from_rows([
+    [1.0, 1.0],
+    [1.0, 2.0],
+    [1.0, 3.0],
+    [1.0, 4.0],
+  ])
+  let b = [3.0, 5.0, 7.0, 9.0]
+
+  // SVD による優決定最小二乗法
+  let ls = @linalg.lstsq(a, b) // x ~= [1.0, 2.0], rank = 2
+  let kappa = @linalg.cond(a)
+
+  // 実対称固有値分解 A = V * diag(w) * V^T
+  let sym = @matrix.Matrix::from_rows([
+    [3.0, 1.0, 0.0],
+    [1.0, 3.0, 1.0],
+    [0.0, 1.0, 3.0],
+  ])
+  let eig = @linalg.eigh(sym) // [3 - sqrt(2), 3, 3 + sqrt(2)]
+  println("slope = \{ls.x[1]}, cond = \{kappa}, min eig = \{eig.eigenvalues[0]}")
+}
+```
+
+---
+
+## 行列分解・連立方程式・固有値
+
+| 関数 | 分解 / 問題 | 戻り値型 |
+| --- | --- | --- |
+| `lu(a)` | 部分ピボット付き $P A = L U$ | `LuResult { l, u, perm, sign }` |
+| `lu_solve(fac, b)` / `solve(a, b)` / `solve_vector(a, b)` | 正方連立一次方程式 $A x = b$ | `Array[Double]` / `@vector.Vector` |
+| `solve_matrix(a, b)` | 単一 LU 分解による多右辺 $A X = B$ | `Matrix` |
+| `det(a)` / `inv(a)` | LU による行列式・逆行列 | `Double` / `Matrix` |
+| `cholesky(a)` / `cholesky_solve(fac, b)` | 対称正定値行列の $A = L L^T$ 分解・求解 | `CholeskyResult { l }` / `Array[Double]` |
+| `qr(a)` / `qr_solve(fac, b)` | 縮小 Householder QR 分解 $A = Q R$ | `QrResult { q, r }` / `Array[Double]` |
+| `svd(a, max_sweeps?)` | 縮小 SVD $A = U \operatorname{diag}(s) V^T$（降順 $s_0 \ge s_1 \ge \dots \ge 0$） | `SvdResult { u, s, vt }` |
+| `eigh(a, max_sweeps?)` | 対称固有値 $A = V \operatorname{diag}(\lambda) V^T$（昇順） | `EighResult { eigenvalues, eigenvectors }` |
+| `eigh_generalized(a, b)` | 一般化対称固有値問題 $A v = \lambda B v$（$B$ は SPD、$V$ は $B$ 正規直交） | `EighResult` |
+| `eig_values(a, max_iter?)` | 一般実行列の複素固有値（Hessenberg 化 + Francis 二重シフト QR） | `Array[@complex.Complex]` |
+| `schur(a, max_iter?)` | 標準実 Schur 分解 $A = Z T Z^T$（直交行列 `Z`・準上三角 `T`） | `SchurResult { t, z, eigenvalues }` |
+| `eig(a, max_iter?)` | 一般非対称行列の複素固有値・正規化右固有ベクトル $A v_k = \lambda_k v_k$（実 Schur 後退代入） | `EigResult { eigenvalues, eigenvectors }` |
+| `pinv(a, rcond?)` | Moore–Penrose 擬似逆行列 $A^+ = V \Sigma^+ U^T$ | `Matrix` |
+| `lstsq(a, b, rcond?)` | SVD 最小ノルム最小二乗 $\min_x \lVert Ax - b \rVert_2$ | `LstsqResult { x, residual_norm, rank, singular_values }` |
+| `rank(a, rcond?)` / `cond(a)` | 数値ランク・2 ノルム条件数 $\kappa_2(A) = \sigma_{\max}/\sigma_{\min}$ | `Int` / `Double` |
+| `null_space(a, rcond?)` | 右零空間 $\{x : Ax=0\}$ の正規直交基底 | `Matrix` |
+| `expm(a)` | Higham スケーリング＆二乗 Padé(6,6) 行列指数 $e^A$ | `Matrix` |
+| `sqrtm(a, max_iter?)` | 実 Schur 分解上の Björck–Hammarling 法による主実行列平方根 $X^2 = A$ | `Matrix` |
+
+## $O(N)$ 帯行列ソルバ
+
+| 関数 | アルゴリズム・計算量 |
+| --- | --- |
+| `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas 法（時間 $O(N)$、メモリ $O(N)$）。3 次スプラインや 1 次元陰解法 PDE で利用。 |
+| `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | 帯対称 $L D L^T$ 分解（時間 $O(N)$）。`signal` の Whittaker 平滑化および ALS / arPLS / airPLS ベースライン補正の基盤。 |

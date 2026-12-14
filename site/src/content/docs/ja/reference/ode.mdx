@@ -1,0 +1,47 @@
+---
+title: ode — RK4・RK45（イベント検出）・DOP853・硬い系向け BDF
+description: ks250206/moonScienceCore/ode の API リファレンス。固定刻み RK4、3 次エルミートイベント検出付き適応型 Dormand-Prince RK45、高次 Bulirsch-Stoer DOP853、陰解法 BDF1/BDF2 および適応 BDF。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/ode`
+
+`ode` パッケージは常微分方程式の初期値問題 $\frac{dy}{dt} = f(t, y)$ を非硬い系・超高精度系・硬い（stiff）系のすべてにわたって数値積分します。3 次エルミート補間による高精度ゼロ交差イベント検出（単一・複数・方向指定）にも対応しています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn ode_example() -> Unit raise @numeric.NumericError {
+  // 調和振動子: y[0] がゼロ交差する t = pi/2 でイベント停止
+  let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+  let sol = @ode.rk45(
+    osc,
+    [1.0, 0.0],
+    0.0,
+    @numeric.PI,
+    rtol=1.0e-9,
+    event=fn(_t, y) { y[0] },
+    terminal_event=true,
+  )
+  // 硬い ODE を陰解法 BDF で安定積分
+  let stiff = fn(t : Double, y : Array[Double]) {
+    [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
+  }
+  let s_bdf = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.02)
+  println("event_t = \{sol.event_t}, stiff y(1) = \{s_bdf.y[s_bdf.y.length() - 1][0]}")
+}
+```
+
+## ソルバ一覧
+
+| ソルバ | 手法・適用対象 |
+| --- | --- |
+| `rk4(f, y0, t0, t1, dt)` | 古典的 4 次固定刻み Runge–Kutta 法。 |
+| `rk45` / `rk45_events` | FSAL 付き適応型 Dormand–Prince 5(4) 法。単一イベントおよび複数・方向指定（`EventSpec`）の 3 次エルミートゼロ交差検出に対応。 |
+| `dop853(f, y0, t0, t1, rtol?, atol?, max_steps?)` | 厳密誤差要求（$\sim 10^{-12}$）向けの高次適応 Gragg–Bulirsch–Stoer 外挿法（最大 12 次）。 |
+| `bdf` / `bdf_adaptive` | 固定刻み BDF1/BDF2 および可変刻み・**適応次数 BDF1〜BDF5**（`max_order? = 5`）。厳密可変刻みラグランジュ微分重み・修正 Newton ヤコビアン再利用・差分商 LTE/次数制御により硬い多重スケール系を高効率積分。 |

@@ -1,0 +1,43 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/blas"
+
+import {
+  "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+}
+
+// Values
+pub fn backend_name() -> String
+
+pub fn cholesky(@matrix.Matrix) -> @linalg.CholeskyResult raise @numeric.NumericError
+
+pub fn dgemm(Double, @matrix.Matrix, @matrix.Matrix, Double, @matrix.Matrix) -> Unit raise @numeric.NumericError
+
+pub fn eigh(@matrix.Matrix) -> @linalg.EighResult raise @numeric.NumericError
+
+pub fn has_lapack() -> Bool
+
+pub fn is_available() -> Bool
+
+pub fn is_enabled() -> Bool
+
+pub fn load(String) -> Bool
+
+pub fn mat_mul(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn qr(@matrix.Matrix) -> @linalg.QrResult raise @numeric.NumericError
+
+pub fn set_enabled(Bool) -> Unit
+
+pub fn solve(@matrix.Matrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn svd(@matrix.Matrix) -> @linalg.SvdResult raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

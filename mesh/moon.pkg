@@ -1,0 +1,6 @@
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "ks250206/moonScienceCore/spatial",
+  "moonbitlang/core/math",
+}

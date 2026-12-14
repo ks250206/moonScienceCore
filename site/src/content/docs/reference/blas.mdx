@@ -1,0 +1,90 @@
+---
+title: blas — Optional OpenBLAS / LAPACK & Native/LLVM Acceleration
+description: API reference for ks250206/moonScienceCore/blas covering optional runtime-loaded OpenBLAS/LAPACK acceleration (dgemm, dgesv, dpotrf, dgeqrf, dsyevd, dgesdd), automatic Pure MoonBit fallback, -O3 -march=native builds, and --target llvm.
+---
+
+**Package:** `ks250206/moonScienceCore/blas`
+
+The `blas` package provides **opt-in native BLAS / LAPACK acceleration** for dense matrix multiplication and linear algebra while preserving `moonScienceCore`'s **zero-dependency Pure MoonBit guarantee** across every target (`wasm-gc`, `wasm`, `js`, `native`, and nightly `llvm`).
+
+- **Zero mandatory link dependencies**: on `native` and `llvm`, `blas_stub.c` dynamically loads OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK at runtime via `dlopen` (`LoadLibraryA` on Windows) — no external C headers or `-lopenblas` linker flags are required to build.
+- **Transparent Pure MoonBit fallback**: on `wasm-gc`, `wasm`, `js`, or any native machine without a BLAS library installed (or when `@blas.set_enabled(false)`), every function delegates seamlessly to `@matrix` and `@linalg`.
+- **Optional static linking**: pass `MOONSCI_STATIC_BLAS=1` to `scripts/build_native_opt.sh` (adds `-DMOONSCI_STATIC_BLAS -lopenblas`) for direct static symbol binding without `dlopen`.
+
+## Target & OS Support
+
+| Target | Acceleration | Fallback |
+| --- | --- | --- |
+| `native` | ✅ Dynamic `dlopen` (OpenBLAS / MKL / Accelerate / LAPACK) or static `-lopenblas` | Automatic Pure MoonBit |
+| `llvm` (nightly) | ✅ Same C ABI stub (`targets: ["native", "llvm"]`) | Automatic Pure MoonBit |
+| `wasm-gc` / `wasm` / `js` | — | Automatic Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn blas_example() -> Unit raise @numeric.NumericError {
+  // Optional: explicitly load a shared library (otherwise auto-discovers
+  // MOONSCI_BLAS_LIB, libopenblas.so.0, Apple Accelerate, etc.)
+  // let _ = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+
+  println("Active backend: \{@blas.backend_name()}")
+
+  let a = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 7 + j * 13) % 29).to_double() * 0.1
+  })
+  let b = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 11 + j * 5) % 31).to_double() * 0.1
+  })
+  let c = @blas.mat_mul(a, b) // zero-copy cblas_dgemm / dgemm_
+  let s = @blas.svd(a)        // LAPACK dgesdd_
+  println("C(0,0) = \{c.get(0, 0)}, sigma_max = \{s.s[0]}")
+}
+```
+
+### Selecting a BLAS Library at Runtime
+
+1. **Explicit call**: `@blas.load("/path/to/libopenblas.so.0")`
+2. **Environment variable**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0` (also works with SciPy's bundled LP64 `libscipy_openblas-*.so` — both standard `dgemm_`/`dgesdd_` and `scipy_`-prefixed symbols are resolved automatically).
+3. **Auto-discovery**: probes `libopenblas.so.0`, `libopenblas.so`, `libmkl_rt.so`, `liblapack.so.3` on Linux; `Accelerate.framework` and Homebrew `libopenblas.dylib` on macOS; `libopenblas.dll` on Windows.
+
+> **Tip (`OPENBLAS_NUM_THREADS`):** For small LAPACK calls ($N \le 64$, e.g. `solve`, `svd`, `eigh`), setting `OPENBLAS_NUM_THREADS=1` avoids OpenBLAS thread-pool wakeup latency and cuts call time by ~2× (`solve 64×64`: 15.8 µs vs SciPy 38.9 µs; `eigh 48×48`: 113 µs vs SciPy 146 µs). For larger `mat_mul` ($N \ge 128$), default multi-threading delivers full throughput (`mat_mul 128×128`: 22.5 µs vs NumPy 23.5 µs).
+
+---
+
+## Native Optimization (`-O3 -march=native`) & LLVM Backend (`--target llvm`)
+
+By default, `moon build --target native --release` compiles generated C code with `-O2 -ffp-contract=off` (portable baseline x86-64 without AVX2/AVX-512/FMA auto-vectorization). Two build helpers are included in `scripts/`:
+
+```bash
+# 1. Native SIMD auto-vectorized release build (-O3 -march=native + FMA)
+./scripts/build_native_opt.sh test
+./scripts/build_native_opt.sh bench .
+
+# Keep strict IEEE-754 non-contracted FP rounding (-ffp-contract=off):
+MOONSCI_STRICT_FP=1 ./scripts/build_native_opt.sh test
+
+# Combine with static OpenBLAS linking:
+MOONSCI_STATIC_BLAS=1 ./scripts/build_native_opt.sh build
+
+# 2. MoonBit LLVM backend (requires MoonBit nightly toolchain: `moon upgrade --nightly`)
+./scripts/build_native_opt.sh llvm test
+./scripts/build_native_opt.sh llvm bench .
+```
+
+---
+
+## API Reference
+
+| Symbol | Signature | Description |
+| --- | --- | --- |
+| `load` | `(String) -> Bool` | Dynamically loads a specific BLAS/LAPACK shared library at runtime. |
+| `set_enabled` / `is_enabled` | `(Bool) -> Unit` / `() -> Bool` | Toggles BLAS/LAPACK dispatch on or off (for A/B benchmarking or debugging). |
+| `is_available` / `has_lapack` | `() -> Bool` | Reports whether BLAS and full LAPACK routines are loaded and enabled. |
+| `backend_name` | `() -> String` | Returns `"openblas/lapack"`, `"openblas/blas-only"`, or `"pure-moonbit"`. |
+| `mat_mul` | `(Matrix, Matrix) -> Matrix raise NumericError` | Zero-copy `cblas_dgemm` / `dgemm_` dense matrix product $C = AB$. |
+| `dgemm` | `(Double, Matrix, Matrix, Double, Matrix) -> Unit raise NumericError` | In-place Level-3 GEMM $C \leftarrow \alpha AB + \beta C$. |
+| `solve` | `(Matrix, Array[Double]) -> Array[Double] raise NumericError` | Dense linear solve $Ax = b$ via LAPACK `dgesv_`. |
+| `cholesky` | `(Matrix) -> @linalg.CholeskyResult raise NumericError` | Zero-transpose Cholesky $A = LL^T$ via LAPACK `dpotrf_`. |
+| `qr` | `(Matrix) -> @linalg.QrResult raise NumericError` | Reduced QR factorization $A = QR$ via LAPACK `dgeqrf_` + `dorgqr_`. |
+| `eigh` | `(Matrix) -> @linalg.EighResult raise NumericError` | Divide-and-conquer symmetric eigendecomposition via LAPACK `dsyevd_` (fallback `dsyev_`). |
+| `svd` | `(Matrix) -> @linalg.SvdResult raise NumericError` | Divide-and-conquer thin SVD via LAPACK `dgesdd_` (fallback `dgesvd_`). |

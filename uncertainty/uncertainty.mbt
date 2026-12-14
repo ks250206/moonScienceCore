@@ -1,0 +1,245 @@
+///|
+/// Uncertainty quantification: analytical error propagation (`UFloat` & correlated covariance),
+/// Monte Carlo propagation, non-parametric bootstrap, and Sobol global sensitivity analysis.
+
+///|
+/// Measurement value with 1-sigma standard uncertainty (`nominal +/- std_dev`).
+#derive(Eq, Debug)
+pub(all) struct UFloat {
+  nominal : Double
+  std_dev : Double
+}
+
+///|
+pub fn UFloat::new(nominal : Double, std_dev : Double) -> UFloat {
+  { nominal, std_dev: std_dev.abs() }
+}
+
+///|
+pub fn UFloat::exact(nominal : Double) -> UFloat {
+  { nominal, std_dev: 0.0 }
+}
+
+///|
+/// Independent-variable first-order Gaussian error propagation.
+pub impl Add for UFloat with fn add(self, other) {
+  {
+    nominal: self.nominal + other.nominal,
+    std_dev: @math.hypot(self.std_dev, other.std_dev),
+  }
+}
+
+///|
+pub impl Sub for UFloat with fn sub(self, other) {
+  {
+    nominal: self.nominal - other.nominal,
+    std_dev: @math.hypot(self.std_dev, other.std_dev),
+  }
+}
+
+///|
+pub impl Neg for UFloat with fn neg(self) {
+  { nominal: -self.nominal, std_dev: self.std_dev }
+}
+
+///|
+pub impl Mul for UFloat with fn mul(self, other) {
+  {
+    nominal: self.nominal * other.nominal,
+    std_dev: @math.hypot(
+      other.nominal * self.std_dev,
+      self.nominal * other.std_dev,
+    ),
+  }
+}
+
+///|
+pub impl Div for UFloat with fn div(self, other) {
+  let val = self.nominal / other.nominal
+  let d1 = self.std_dev / other.nominal
+  let d2 = self.nominal * other.std_dev / (other.nominal * other.nominal)
+  { nominal: val, std_dev: @math.hypot(d1, d2) }
+}
+
+///|
+pub fn UFloat::pow(self : UFloat, p : Double) -> UFloat {
+  let val = @math.pow(self.nominal, p)
+  let deriv = p * @math.pow(self.nominal, p - 1.0)
+  { nominal: val, std_dev: (deriv * self.std_dev).abs() }
+}
+
+///|
+pub fn UFloat::sqrt(self : UFloat) -> UFloat {
+  let s = self.nominal.sqrt()
+  { nominal: s, std_dev: self.std_dev / (2.0 * s) }
+}
+
+///|
+pub fn UFloat::exp(self : UFloat) -> UFloat {
+  let e = @math.exp(self.nominal)
+  { nominal: e, std_dev: (e * self.std_dev).abs() }
+}
+
+///|
+pub fn UFloat::ln(self : UFloat) -> UFloat {
+  { nominal: @math.ln(self.nominal), std_dev: (self.std_dev / self.nominal).abs() }
+}
+
+///|
+/// First-order correlated multivariate error propagation: `var(f) = grad^T * cov * grad`.
+pub fn propagate_correlated(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  cov : @matrix.Matrix,
+) -> UFloat raise @numeric.NumericError {
+  let n = means.length()
+  if cov.rows() != n || cov.cols() != n {
+    raise @numeric.InvalidDimension("propagate_correlated: cov must be n x n")
+  }
+  let val = f(means)
+  let g = @numeric.numerical_gradient(f, means)
+  let cg = cov.mat_vec(g)
+  let mut var_f = 0.0
+  for i = 0; i < n; i = i + 1 {
+    var_f += g[i] * cg[i]
+  }
+  { nominal: val, std_dev: (if var_f > 0.0 { var_f } else { 0.0 }).sqrt() }
+}
+
+///|
+/// Summary statistics of an empirical uncertainty distribution.
+#derive(Debug)
+pub struct UncertaintySummary {
+  mean : Double
+  std_dev : Double
+  median : Double
+  ci_low : Double
+  ci_high : Double
+}
+
+///|
+fn summarize_samples(
+  samples : Array[Double],
+) -> UncertaintySummary raise @numeric.NumericError {
+  {
+    mean: @stats.mean(samples),
+    std_dev: @stats.std_dev(samples),
+    median: @stats.median(samples),
+    ci_low: @stats.quantile(samples, 0.025),
+    ci_high: @stats.quantile(samples, 0.975),
+  }
+}
+
+///|
+/// Monte Carlo uncertainty propagation for independent Gaussian inputs `N(means[i], stds[i]^2)`.
+pub fn monte_carlo_propagate(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  stds : Array[Double],
+  n_samples? : Int = 2000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError {
+  let n = means.length()
+  if n != stds.length() || n_samples < 10 {
+    raise @numeric.InvalidInput("monte_carlo_propagate: invalid input sizes")
+  }
+  let rng = @random.Rng::new(seed)
+  let ys = Array::make(n_samples, 0.0)
+  let draw = Array::make(n, 0.0)
+  for s = 0; s < n_samples; s = s + 1 {
+    for i = 0; i < n; i = i + 1 {
+      draw[i] = rng.normal(mean=means[i], std=stds[i])
+    }
+    ys[s] = f(draw)
+  }
+  summarize_samples(ys)
+}
+
+///|
+/// Non-parametric bootstrap distribution of any scalar statistic `stat_fn(sample)`.
+pub fn bootstrap_statistic(
+  data : Array[Double],
+  stat_fn : (Array[Double]) -> Double,
+  n_resamples? : Int = 1000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError {
+  let n = data.length()
+  if n < 2 || n_resamples < 10 {
+    raise @numeric.InvalidInput("bootstrap_statistic: invalid input")
+  }
+  let rng = @random.Rng::new(seed)
+  let stats_out = Array::make(n_resamples, 0.0)
+  let buf = Array::make(n, 0.0)
+  for b = 0; b < n_resamples; b = b + 1 {
+    for i = 0; i < n; i = i + 1 {
+      let idx = rng.int_range(0, n)
+      buf[i] = data[idx]
+    }
+    stats_out[b] = stat_fn(buf)
+  }
+  summarize_samples(stats_out)
+}
+
+///|
+/// First-order (`S_i`) and total-effect (`S_Ti`) Sobol global sensitivity indices.
+#derive(Debug)
+pub struct SobolIndices {
+  first_order : Array[Double]
+  total_order : Array[Double]
+  output_variance : Double
+}
+
+///|
+/// Variance-based Sobol global sensitivity analysis (Saltelli / Jansen estimator) over `[lower, upper]`.
+pub fn sobol_sensitivity(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_base? : Int = 512,
+  seed? : UInt64 = 42UL,
+) -> SobolIndices raise @numeric.NumericError {
+  let d = lower.length()
+  if d == 0 || d != upper.length() || n_base < 16 {
+    raise @numeric.InvalidInput("sobol_sensitivity: invalid dimensions or n_base")
+  }
+  let rng = @random.Rng::new(seed)
+  let a_pts = @random.latin_hypercube(n_base, d, rng)
+  let b_pts = @random.latin_hypercube(n_base, d, rng)
+  let scale = fn(u : Array[Double]) -> Array[Double] {
+    Array::makei(d, fn(j) { lower[j] + u[j] * (upper[j] - lower[j]) })
+  }
+  let ya = Array::makei(n_base, fn(i) { f(scale(a_pts[i])) })
+  let yb = Array::makei(n_base, fn(i) { f(scale(b_pts[i])) })
+  let all_y = ya.copy()
+  for v in yb {
+    all_y.push(v)
+  }
+  let total_var = @stats.variance(all_y, ddof=0)
+  if total_var <= 1.0e-30 {
+    return {
+      first_order: Array::make(d, 0.0),
+      total_order: Array::make(d, 0.0),
+      output_variance: 0.0,
+    }
+  }
+  let s1 = Array::make(d, 0.0)
+  let st = Array::make(d, 0.0)
+  let inv_n = 1.0 / n_base.to_double()
+  for j = 0; j < d; j = j + 1 {
+    let mut sum_s1 = 0.0
+    let mut sum_st = 0.0
+    for i = 0; i < n_base; i = i + 1 {
+      // A_B^(j): row i of A with column j replaced by B[i][j]
+      let ab = a_pts[i].copy()
+      ab[j] = b_pts[i][j]
+      let y_ab = f(scale(ab))
+      // Saltelli first-order and Jansen total-effect estimators
+      sum_s1 += yb[i] * (y_ab - ya[i])
+      let diff = ya[i] - y_ab
+      sum_st += diff * diff
+    }
+    s1[j] = inv_n * sum_s1 / total_var
+    st[j] = 0.5 * inv_n * sum_st / total_var
+  }
+  { first_order: s1, total_order: st, output_variance: total_var }
+}

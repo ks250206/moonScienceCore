@@ -1,0 +1,38 @@
+---
+title: random — Xoshiro256**・確率分布・LHS・Sobol 準乱数列
+description: ks250206/moonScienceCore/random の API リファレンス。決定論的 Xoshiro256** 擬似乱数生成器、連続・離散分布サンプリング、ラテン超方格サンプリング（LHS）、Sobol 低食い違い量列。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/random`
+
+`random` パッケージは再現性の高い科学技術向け乱数・準乱数サンプリングを提供します。SplitMix64 初期化付き **Xoshiro256\*\*** 擬似乱数生成器、Box–Muller 正規分布、Marsaglia–Tsang Gamma / Beta 分布、指数・Poisson・Bernoulli 分布、Fisher–Yates シャッフル、**ラテン超方格サンプリング（LHS）**、および 32-bit Gray コード **Sobol 列**（Joe–Kuo 方向数、最大 10 次元）を実装しています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・全ターゲットでビット完全再現 |
+
+## クイックスタート
+
+```moonbit
+fn random_example() -> Unit raise @numeric.NumericError {
+  let rng = @random.Rng::new(42UL)
+  let samples = rng.normal_array(1000, mean=0.0, std=1.0)
+  let lhs = @random.latin_hypercube(32, 3, rng)
+  let sobol = @random.SobolSeq::new(2)
+  let qmc = sobol.take(512)
+  println("normal = \{samples.length()}, lhs = \{lhs.length()}, sobol = \{qmc.length()}")
+}
+```
+
+## リファレンス
+
+| 型 / 関数 | 説明 |
+| --- | --- |
+| `Rng::new(seed)` | シード付き Xoshiro256\*\* 乱数生成器。 |
+| `uniform`, `uniform_range`, `int_range`, `uniform_array` | 53-bit 仮数部精度の一様乱数生成。 |
+| `normal`, `normal_array`, `exponential`, `gamma`, `beta`, `poisson`, `bernoulli` | 標準的な連続・離散確率分布サンプラ。 |
+| `shuffle` | In-place Fisher–Yates 置換。 |
+| `latin_hypercube(n_samples, dim, rng)` | $[0, 1)^d$ 上の層化ラテン超方格サンプリング（実験計画・ベイズ最適化初期点向け）。 |
+| `SobolSeq::new(dim)` / `next()` / `take(n)` | 低食い違い量 Sobol 準モンテカルロ列（$1 \le d \le 10$）。 |

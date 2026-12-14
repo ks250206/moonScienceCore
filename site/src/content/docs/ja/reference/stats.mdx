@@ -1,0 +1,35 @@
+---
+title: stats — 確率分布・回帰・PCA・KDE・仮説検定
+description: ks250206/moonScienceCore/stats の API リファレンス。記述統計、相関・共分散行列、KDE、正規/t/χ²/F 分布、単回帰・重回帰 OLS、SVD PCA、パラメトリックおよびノンパラメトリック仮説検定。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/stats`
+
+`stats` パッケージは記述統計、相関・共分散行列、ガウスカーネル密度推定（KDE）、連続確率分布（正規・Student-$t$・$\chi^2$・$F$ 分布）、単回帰・多変量重回帰（OLS）、SVD ベースの主成分分析（PCA）、およびパラメトリック / ノンパラメトリック仮説検定を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn stats_example() -> Unit raise @numeric.NumericError {
+  let lr = @stats.linregress([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0])
+  let tt = @stats.ttest_ind([1.0, 1.1, 0.9], [5.0, 5.1, 4.9])
+  let data = @matrix.Matrix::from_rows([[-2.0, -4.0], [0.0, 0.0], [2.0, 4.0]])
+  let p = @stats.pca(data, n_components=2)
+  println("slope = \{lr.slope}, p_val = \{tt.p_value}, PC1 ratio = \{p.explained_variance_ratio[0]}")
+}
+```
+
+## リファレンス
+
+| カテゴリ | 関数 |
+| --- | --- |
+| **記述統計・相関・密度推定** | `mean`, `variance(ddof?)`, `std_dev(ddof?)`, `quantile`, `median`, `covariance`, `pearson_r`, `spearman_r`, `cov_matrix(Matrix)`, `kde_1d` |
+| **確率分布** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
+| **回帰・PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
+| **仮説検定** | `ttest_1samp`, `ttest_ind`（Welch）, `chi2_test`, `mann_whitney_u`, `ks_2samp`（いずれも `TestResult { statistic, p_value, dof }` を返却） |

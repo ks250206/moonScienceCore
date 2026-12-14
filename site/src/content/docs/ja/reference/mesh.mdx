@@ -1,0 +1,34 @@
+---
+title: mesh — 構造格子 Grid1D/Grid2D・非構造三角形メッシュ TriMesh2D
+description: ks250206/moonScienceCore/mesh の API リファレンス。Grid1D、Grid2D、Delaunay 生成・一様 1-to-4 細分化・品質診断・VTK 出力を備えた非構造 2D 三角形メッシュ TriMesh2D。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/mesh`
+
+`mesh` パッケージは `pde` パッケージ向けの 1D/2D 構造格子（`Grid1D`, `Grid2D`）および非構造 2D 三角形メッシュ（`TriMesh2D`）を提供します。境界節点の自動タグ付け、面積計算、Delaunay メッシュ生成、一様 1-to-4 中点細分化、メッシュ品質評価、および ParaView 互換 VTK 出力をサポートします。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn mesh_example() -> Unit raise @numeric.NumericError {
+  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+  let m = @mesh.TriMesh2D::rectangle(0.0, 2.0, 4, 0.0, 1.0, 2)
+  let fine = m.refine_uniform() // 三角形数を 4 倍に細分化（境界タグ自動伝播）
+  println("grid1d = \{g1.len()}, tris = \{m.triangles.length()} -> \{fine.triangles.length()}, area = \{fine.total_area()}")
+}
+```
+
+## リファレンス
+
+| 型 | 主なメソッド |
+| --- | --- |
+| `Grid1D` | `uniform(a, b, n)`, `len`, `dx(i)`, `cell_centers` |
+| `Grid2D` | `uniform(ax, bx, nx, ay, by, ny)`, `nx`, `ny`, `node_index(ix, iy)` |
+| `TriMesh2D` | `rectangle`, `from_points`（Delaunay 生成）, `triangle_area`, `total_area`, `refine_uniform`, `quality()`（`min_angle_deg`, アスペクト比）, `to_vtk(point_scalars?, field_name?)`（ParaView Legacy ASCII 出力） |
+| `TetMesh3D` | `box`（整合 6 四面体 Kuhn 分割）, `from_points`（3D Delaunay + 外境界面自動タグ付け）, `tet_volume`, `total_volume`, `quality()`, `to_vtk`（`VTK_TETRA` セル型 10） |

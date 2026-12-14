@@ -1,0 +1,86 @@
+---
+title: moonScienceCore
+description: moonMatlib の基盤となる Pure MoonBit 科学技術計算ライブラリ（全 Phase 1〜6・26 パッケージ完実装）。
+template: splash
+hero:
+  title: moonScienceCore
+  tagline: Pure MoonBit 科学技術計算基盤（全 26 パッケージ）— 数学的データ型、密/疎線形代数、最適化、FFT、信号処理、補間、数値積分、周期 KD-Tree/空間幾何、統計、自動微分、ベイズ最適化/TPE、ODE/PDE/FEM、汎用テンソルを外部依存ゼロで統合。
+  actions:
+    - text: クイックスタート
+      link: /moonScienceCore/ja/guides/getting-started/
+      icon: right-arrow
+      variant: primary
+    - text: API リファレンス
+      link: /moonScienceCore/ja/reference/linalg/
+      icon: open-book
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/ks250206/moonScienceCore
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Pure MoonBit 計算ショーケース
+
+以下の 2 枚の図は Python や外部描画ツールを一切使わず、`examples/showcase` の Pure MoonBit 計算結果から直接 SVG 出力したものです。
+
+<figure class="figure-card">
+  <img src="/moonScienceCore/figures/spectroscopy_fit.svg" alt="Voigt ダブレット波形分離と複素 EIS Randles ナイキスト線図" />
+  <figcaption><strong>図 1.</strong> 実験解析ショーケース — (a) Faddeeva 関数 <code>wofz</code> による Voigt ダブレット＋線形バックグラウンド合成フィット（拘束式 <code>expr</code> で線幅共有）、(b) <code>@fit.fit_complex</code> による Randles 等価回路 EIS 複素フィット。</figcaption>
+</figure>
+
+<figure class="figure-card">
+  <img src="/moonScienceCore/figures/bayes_spatial_fem.svg" alt="LML 自動最適化ガウス過程回帰と 2D Delaunay/Voronoi/凸包" />
+  <figcaption><strong>図 2.</strong> ベイズ代理モデル・計算幾何ショーケース — (a) 周辺対数尤度自動最適化 <code>GaussianProcess::fit_auto</code> の事後平均と ±2σ 信頼帯、(b) Bowyer–Watson Delaunay 三角分割・双対 Voronoi 図・凸包。</figcaption>
+</figure>
+
+## 全 26 パッケージ構成（Phase 1〜6 完実装）
+
+### Layer 1 — 数学的データ型（6 パッケージ）
+
+<CardGrid>
+  <Card title="numeric・complex・units" icon="setting">
+    統一エラー型 `NumericError`、安定和、中心差分、オーバーフロー安全な `Complex`、SI 次元解析・CODATA 定数・単位変換。
+    [numeric →](/moonScienceCore/ja/reference/numeric/) · [complex →](/moonScienceCore/ja/reference/complex/) · [units →](/moonScienceCore/ja/reference/units/)
+  </Card>
+  <Card title="vector・matrix・geometry" icon="list-format">
+    結晶・回折向け `Vec2`/`Vec3`/`Mat3`、連続メモリ `Vector`/`Matrix`、ゼロコピー `MatrixView`、`Quaternion`（SLERP）、`Transform3D`。
+    [vector →](/moonScienceCore/ja/reference/vector/) · [matrix →](/moonScienceCore/ja/reference/matrix/) · [geometry →](/moonScienceCore/ja/reference/geometry/)
+  </Card>
+</CardGrid>
+
+### Layer 2 — 数値計算アルゴリズム（12 パッケージ）
+
+<CardGrid>
+  <Card title="linalg・sparse" icon="bars">
+    LU/Cholesky/QR/SVD/`eigh`/Francis 複素固有値/`pinv`/`lstsq`/`null_space`/$O(N)$ 帯行列ソルバ、疎行列 COO/CSR/CSC + PCG/BiCGSTAB/GMRES。
+    [linalg →](/moonScienceCore/ja/reference/linalg/) · [sparse →](/moonScienceCore/ja/reference/sparse/)
+  </Card>
+  <Card title="optimize・roots" icon="rocket">
+    ロバスト損失付き LM/TRF・BFGS・L-BFGS-B・Nelder–Mead・Brent・LP・QP・SQP、1次元/多変数求根（Bisect/Brentq/Newton/Broyden）。
+    [optimize →](/moonScienceCore/ja/reference/optimize/) · [roots →](/moonScienceCore/ja/reference/roots/)
+  </Card>
+  <Card title="fft・signal・special" icon="document">
+    任意長 1D/2D/3D FFT &amp; RFFT、Savitzky–Golay、7種ベースライン（ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly）、ピーク検出/FWHM、Butterworth LP/HP/BP、Welch/STFT、Haar/DB4/Ricker/Morlet ウェーブレット、Cody `erf`、Faddeeva/Voigt、Gamma/Beta、Bessel。
+    [fft →](/moonScienceCore/ja/reference/fft/) · [signal →](/moonScienceCore/ja/reference/signal/) · [special →](/moonScienceCore/ja/reference/special/)
+  </Card>
+  <Card title="interpolate・integrate・spatial・stats・random" icon="puzzle">
+    Cubic Spline・単調 PCHIP・2D/RBF 補間、Simpson/Gauss–Legendre/適応型 Gauss–Kronrod、周期 KD-Tree/凸包/Delaunay/Voronoi、確率分布/PCA/仮説検定、Xoshiro256\*\*/LHS/Sobol 列。
+    [interpolate →](/moonScienceCore/ja/reference/interpolate/) · [integrate →](/moonScienceCore/ja/reference/integrate/) · [spatial →](/moonScienceCore/ja/reference/spatial/) · [stats →](/moonScienceCore/ja/reference/stats/) · [random →](/moonScienceCore/ja/reference/random/)
+  </Card>
+</CardGrid>
+
+### Layer 3 & Phase 6 — 高度な科学技術計算・物理シミュレーション・テンソル（8 パッケージ）
+
+<CardGrid>
+  <Card title="fit・autodiff・uncertainty・bayes" icon="approve-check">
+    `lmfit` 風モデル合成フィッティング（複数データセット・複素 EIS・Bootstrap・MCMC）、Forward/Reverse 自動微分、誤差伝播・Sobol 感度解析、ガウス過程・ベイズ最適化・Optuna 風 TPE。
+    [fit →](/moonScienceCore/ja/reference/fit/) · [autodiff →](/moonScienceCore/ja/reference/autodiff/) · [uncertainty →](/moonScienceCore/ja/reference/uncertainty/) · [bayes →](/moonScienceCore/ja/reference/bayes/)
+  </Card>
+  <Card title="ode・mesh・pde・tensor" icon="magnifier">
+    RK4/RK45（イベント検出）/DOP853/陰的 BDF、構造格子・非構造三角形メッシュ、FDM/FVM/2D 三角形 P1 FEM、汎用 N 次元 `Tensor`（ブロードキャスト・バッチ `matmul`・`tensordot`・`einsum`）。
+    [ode →](/moonScienceCore/ja/reference/ode/) · [mesh →](/moonScienceCore/ja/reference/mesh/) · [pde →](/moonScienceCore/ja/reference/pde/) · [tensor →](/moonScienceCore/ja/reference/tensor/)
+  </Card>
+</CardGrid>

@@ -1,0 +1,89 @@
+---
+title: blas — オプション OpenBLAS / LAPACK & ネイティブ/LLVM 最適化
+description: ks250206/moonScienceCore/blas の API リファレンス。動的ロード OpenBLAS/LAPACK 高速化（dgemm・dgesv・dpotrf・dgeqrf・dsyevd・dgesdd）、Pure MoonBit 自動フォールバック、-O3 -march=native ビルド、--target llvm 対応。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/blas`
+
+`blas` パッケージは、`moonScienceCore` の **全ターゲットでの Pure MoonBit ゼロ依存原則** を維持したまま、ネイティブ環境で **OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK** による AVX2・AVX-512・マルチスレッド BLAS/LAPACK 高速化を有効化できるオプトイン層です。
+
+- **ビルド時の外部依存ゼロ**: `native` / `llvm` ターゲットの C スタブ（`blas_stub.c`）は `dlopen`（Windows では `LoadLibraryA`）で実行時に共有ライブラリを解決するため、外部 C ヘッダや `-lopenblas` 必須リンクなしでビルドできます。
+- **透過的な Pure MoonBit フォールバック**: `wasm-gc` / `wasm` / `js` ターゲットや、BLAS 未導入のネイティブ環境、あるいは `@blas.set_enabled(false)` 指定時は、すべて自動的に `@matrix` / `@linalg` の Pure MoonBit 実装へフォールバックします。
+- **静的リンクにも対応**: `MOONSCI_STATIC_BLAS=1` を指定して `scripts/build_native_opt.sh` を実行すると、`-DMOONSCI_STATIC_BLAS -lopenblas` で `dlopen` なしの直接リンクも可能です。
+
+## 対応ターゲット・OS
+
+| ターゲット | 高速化バックエンド | フォールバック |
+| --- | --- | --- |
+| `native` | ✅ 動的 `dlopen`（OpenBLAS / MKL / Accelerate / LAPACK）または静的 `-lopenblas` | 自動 Pure MoonBit |
+| `llvm`（nightly） | ✅ 同一 C ABI スタブ（`targets: ["native", "llvm"]` 対応済み） | 自動 Pure MoonBit |
+| `wasm-gc` / `wasm` / `js` | — | 自動 Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn blas_example() -> Unit raise @numeric.NumericError {
+  // 任意: 共有ライブラリを明示指定（未指定時は MOONSCI_BLAS_LIB や OS 標準パスを自動探索）
+  // let _ = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+
+  println("Active backend: \{@blas.backend_name()}")
+
+  let a = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 7 + j * 13) % 29).to_double() * 0.1
+  })
+  let b = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 11 + j * 5) % 31).to_double() * 0.1
+  })
+  let c = @blas.mat_mul(a, b) // ゼロコピー cblas_dgemm / dgemm_
+  let s = @blas.svd(a)        // LAPACK dgesdd_
+  println("C(0,0) = \{c.get(0, 0)}, sigma_max = \{s.s[0]}")
+}
+```
+
+### 実行時の BLAS ライブラリ解決順序
+
+1. **明示ロード**: `@blas.load("/path/to/libopenblas.so.0")`
+2. **環境変数**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0`（通常の OpenBLAS に加え、SciPy 同梱の LP64 版 `libscipy_openblas-*.so` の `scipy_` プレフィックス付きシンボルも自動認識します）
+3. **OS 標準パス自動探索**: Linux では `libopenblas.so.0` / `libopenblas.so` / `libmkl_rt.so` / `liblapack.so.3`、macOS では `Accelerate.framework` / Homebrew `libopenblas.dylib`、Windows では `libopenblas.dll` を順に探索します。
+
+> **Tips（`OPENBLAS_NUM_THREADS`）:** 小規模行列（$N \le 64$ の `solve`・`svd`・`eigh`）では `OPENBLAS_NUM_THREADS=1` を設定すると OpenBLAS のスレッドプール起動オーバーヘッドを防げ、約 2 倍高速になります（`solve 64×64`: 15.8 µs vs SciPy 38.9 µs、`eigh 48×48`: 113 µs vs SciPy 146 µs）。一方、$N \ge 128$ の `mat_mul` では既定のマルチスレッドが最大スループットを発揮します（`mat_mul 128×128`: 22.5 µs vs NumPy 23.5 µs）。
+
+---
+
+## ネイティブ最適化ビルド（`-O3 -march=native`）と LLVM バックエンド（`--target llvm`）
+
+`moon build --target native --release` の既定 C コンパイルオプションは `-O2 -ffp-contract=off`（汎用 x86-64 向け、AVX2/AVX-512 自動ベクトル化・FMA 無効）です。`scripts/build_native_opt.sh` を使うことで、Pure MoonBit 実装自体の SIMD 自動ベクトル化および MoonBit LLVM バックエンドを簡単に利用できます。
+
+```bash
+# 1. ネイティブ SIMD 自動ベクトル化ビルド（-O3 -march=native + FMA）
+./scripts/build_native_opt.sh test
+./scripts/build_native_opt.sh bench .
+
+# 厳密な IEEE-754 非融合丸め（-ffp-contract=off）を維持したい場合:
+MOONSCI_STRICT_FP=1 ./scripts/build_native_opt.sh test
+
+# 静的 OpenBLAS リンクを併用する場合:
+MOONSCI_STATIC_BLAS=1 ./scripts/build_native_opt.sh build
+
+# 2. MoonBit LLVM バックエンド（nightly ツールチェーン `moon upgrade --nightly` が必要）
+./scripts/build_native_opt.sh llvm test
+./scripts/build_native_opt.sh llvm bench .
+```
+
+---
+
+## API リファレンス
+
+| シンボル | シグネチャ | 説明 |
+| --- | --- | --- |
+| `load` | `(String) -> Bool` | 任意の BLAS/LAPACK 共有ライブラリを実行時ロードします。 |
+| `set_enabled` / `is_enabled` | `(Bool) -> Unit` / `() -> Bool` | BLAS/LAPACK ディスパッチの有効/無効を切り替えます（A/B ベンチやデバッグ用）。 |
+| `is_available` / `has_lapack` | `() -> Bool` | BLAS および主要 LAPACK ルーチンが利用可能かを返します。 |
+| `backend_name` | `() -> String` | `"openblas/lapack"`, `"openblas/blas-only"`, `"pure-moonbit"` のいずれかを返します。 |
+| `mat_mul` | `(Matrix, Matrix) -> Matrix raise NumericError` | ゼロコピー `cblas_dgemm` / `dgemm_` による密行列積 $C = AB$。 |
+| `dgemm` | `(Double, Matrix, Matrix, Double, Matrix) -> Unit raise NumericError` | インプレース Level-3 GEMM $C \leftarrow \alpha AB + \beta C$。 |
+| `solve` | `(Matrix, Array[Double]) -> Array[Double] raise NumericError` | LAPACK `dgesv_` による連立一次方程式 $Ax = b$ の求解。 |
+| `cholesky` | `(Matrix) -> @linalg.CholeskyResult raise NumericError` | 転置ゼロの LAPACK `dpotrf_` による Cholesky 分解 $A = LL^T$。 |
+| `qr` | `(Matrix) -> @linalg.QrResult raise NumericError` | LAPACK `dgeqrf_` + `dorgqr_` による縮小 QR 分解 $A = QR$。 |
+| `eigh` | `(Matrix) -> @linalg.EighResult raise NumericError` | 分割統治 LAPACK `dsyevd_`（フォールバック `dsyev_`）による実対称固有値分解。 |
+| `svd` | `(Matrix) -> @linalg.SvdResult raise NumericError` | 分割統治 LAPACK `dgesdd_`（フォールバック `dgesvd_`）による Thin SVD。 |

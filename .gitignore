@@ -1,0 +1,10 @@
+.DS_Store
+_build/
+_build_native_opt/
+target/
+.mooncakes/
+.moonagent/
+uncovered.log
+site/node_modules/
+site/dist/
+site/.astro/

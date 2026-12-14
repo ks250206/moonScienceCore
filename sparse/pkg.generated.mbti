@@ -1,0 +1,133 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/sparse"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bicgstab(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn bicgstab_ilu(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn cg(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn cg_ic0(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn gmres(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32, tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn gmres_ilu(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32, tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
+
+pub fn ic0(CsrMatrix) -> Ic0Preconditioner raise @numeric.NumericError
+
+pub fn ilu0(CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError
+
+pub fn rcm_ordering(CsrMatrix) -> Array[Int32]
+
+pub fn sparse_cholesky(CsrMatrix, reorder? : Bool) -> SparseCholeskyFactor raise @numeric.NumericError
+
+pub fn sparse_cholesky_solve(CsrMatrix, Array[Double], reorder? : Bool) -> Array[Double] raise @numeric.NumericError
+
+pub fn sparse_lu(CsrMatrix) -> SparseLuFactor raise @numeric.NumericError
+
+pub fn sparse_lu_solve(CsrMatrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct CooMatrix {
+  rows : Int32
+  cols : Int32
+  row_idx : Array[Int32]
+  col_idx : Array[Int32]
+  values : Array[Double]
+}
+pub fn CooMatrix::new(Int32, Int32) -> Self raise @numeric.NumericError
+pub fn CooMatrix::nnz(Self) -> Int32
+pub fn CooMatrix::push(Self, Int32, Int32, Double) -> Unit raise @numeric.NumericError
+pub fn CooMatrix::to_csc(Self) -> CscMatrix
+pub fn CooMatrix::to_csr(Self) -> CsrMatrix
+
+#derive(@debug.Debug)
+pub struct CscMatrix {
+  rows : Int32
+  cols : Int32
+  indptr : Array[Int32]
+  indices : Array[Int32]
+  values : Array[Double]
+}
+pub fn CscMatrix::mat_vec(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct CsrMatrix {
+  rows : Int32
+  cols : Int32
+  indptr : Array[Int32]
+  indices : Array[Int32]
+  values : Array[Double]
+}
+pub fn CsrMatrix::add_scaled(Self, Self, alpha? : Double, beta? : Double) -> Self raise @numeric.NumericError
+pub fn CsrMatrix::diag(Self) -> Array[Double]
+pub fn CsrMatrix::from_dense(@matrix.Matrix, drop_tol? : Double) -> Self
+pub fn CsrMatrix::mat_mul(Self, Self) -> Self raise @numeric.NumericError
+pub fn CsrMatrix::mat_vec(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn CsrMatrix::nnz(Self) -> Int32
+pub fn CsrMatrix::to_csc(Self) -> CscMatrix raise @numeric.NumericError
+pub fn CsrMatrix::to_dense(Self) -> @matrix.Matrix raise @numeric.NumericError
+pub fn CsrMatrix::transpose(Self) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct Ic0Preconditioner {
+  n : Int32
+  l_indptr : FixedArray[Int32]
+  l_indices : FixedArray[Int32]
+  l_values : FixedArray[Double]
+  l_diag : FixedArray[Double]
+  lt_indptr : FixedArray[Int32]
+  lt_indices : FixedArray[Int32]
+  lt_values : FixedArray[Double]
+}
+pub fn Ic0Preconditioner::apply(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct Ilu0Preconditioner {
+  n : Int32
+  indptr : Array[Int32]
+  indices : Array[Int32]
+  lu_vals : Array[Double]
+  diag_pos : Array[Int32]
+}
+pub fn Ilu0Preconditioner::apply(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct IterativeResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct SparseCholeskyFactor {
+  n : Int32
+  perm : Array[Int32]
+  l : CscMatrix
+}
+pub fn SparseCholeskyFactor::solve(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct SparseLuFactor {
+  n : Int32
+  perm : Array[Int32]
+  l : CscMatrix
+  u : CscMatrix
+  u_diag : Array[Double]
+}
+pub fn SparseLuFactor::solve(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+// Type aliases
+
+// Traits

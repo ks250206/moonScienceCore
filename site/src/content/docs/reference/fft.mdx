@@ -1,0 +1,54 @@
+---
+title: fft — Arbitrary-Length 1D/2D/3D FFT & RFFT
+description: API reference for ks250206/moonScienceCore/fft covering Radix-2 Cooley-Tukey, Bluestein Chirp-Z arbitrary-length FFT, RFFT/IRFFT, 2D/3D FFT, frequency bins, and window functions.
+---
+
+**Package:** `ks250206/moonScienceCore/fft`
+
+The `fft` package implements $O(N \log N)$ Discrete Fourier Transforms for **arbitrary lengths $N \ge 1$**: iterative Radix-2 Cooley–Tukey butterflies for powers of 2 and Bluestein's Chirp-Z transform for non-power-of-2 and prime lengths, along with real-input `rfft`/`irfft`, 2D/3D transforms (`fft2`, `fft3`), frequency grids, spectrum shifts, and standard window functions.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn fft_example() -> Unit raise @numeric.NumericError {
+  // Real-valued signal of arbitrary (even prime) length
+  let x = Array::makei(17, fn(i) { @math.sin(0.5 * i.to_double()) })
+  let spec = @fft.rfft(x) // length 17/2 + 1 = 9
+  let rec = @fft.irfft(spec, n=17) // exact roundtrip
+  let freqs = @fft.rfft_freq(17, d=0.01)
+  println("bins = \{spec.length()}, nyquist = \{freqs[freqs.length() - 1]} Hz, rec[0] = \{rec[0]}")
+}
+```
+
+---
+
+## Convention
+
+Forward DFT (unnormalized) and Inverse DFT ($1/N$ normalized) follow the standard SciPy / NumPy convention:
+
+$$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k]\, e^{+2\pi i k n / N}$$
+
+## Functions Reference
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `fft` / `ifft` | `(Array[Complex]) -> Array[Complex]` | 1D forward / inverse FFT for any length $N \ge 0$ (Radix-4 split-array fast path for powers of 2). |
+| `FftPlan` | `FftPlan::new(n)`, `fft_into`, `ifft_into`, `transform_split_in_place` | Precomputed bit-reversal & twiddle plan for zero-recomputation repeated FFTs / STFT / `fft2`. |
+| `fft_in_place` / `ifft_in_place` | `(Array[Complex]) -> Unit raise NumericError` | Zero-allocation in-place FFT/IFFT for power-of-2 buffers. |
+| `rfft` | `(Array[Double]) -> Array[Complex]` | Real-input FFT returning $N/2 + 1$ non-negative bins (half-length $N/2$ complex packed fast path for even powers of 2). |
+| `irfft` | `(Array[Complex], n?) -> Array[Double] raise NumericError` | Hermitian-symmetric inverse real FFT reconstructing length `n` (half-length packed fast path for even powers of 2). |
+| `fft2` / `ifft2` | `(Array[Array[Complex]]) -> ... raise NumericError` | 2D FFT/IFFT for images, SAED patterns, and 2D RSM maps. |
+| `fft3` / `ifft3` | `(Array[Array[Array[Complex]]]) -> ... raise NumericError` | 3D FFT/IFFT for electron density and reciprocal-space volumes. |
+| `fft_shift` / `ifft_shift` | `(Array[T]) -> Array[T]` | Center / uncenter DC frequency bin. |
+| `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | Sample frequency bins for sample spacing `d`. |
+| `next_pow2` | `(Int) -> Int` | Smallest power of 2 $\ge n$. |
+| `hann_window`, `hamming_window`, `blackman_window` | `(Int) -> Array[Double]` | Taper windows for spectral analysis and FIR filter design. |

@@ -1,0 +1,38 @@
+---
+title: roots — Bisect, Brentq, Newton, Broyden
+description: API reference for ks250206/moonScienceCore/roots covering scalar bracketing (bisect, brentq), derivative-based/secant solvers (newton, secant), and multivariate nonlinear systems (newton_system, broyden).
+---
+
+**Package:** `ks250206/moonScienceCore/roots`
+
+The `roots` package solves 1D scalar equations $f(x) = 0$ and multivariate nonlinear systems $F(x) = 0$ in $\mathbb{R}^n$, returning structured convergence diagnostics (`RootResult`, `MultiRootResult`).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn roots_example() -> Unit raise @numeric.NumericError {
+  let r = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
+  let sys = @roots.newton_system(
+    fn(v) { [v[0] * v[0] + v[1] * v[1] - 4.0, v[0] * v[1] - 1.0] },
+    [2.0, 0.5],
+  )
+  println("Dottie root = \{r.root}, system residual = \{sys.residual_norm}")
+}
+```
+
+## Functions Reference
+
+| Function | Method |
+| --- | --- |
+| `bisect(f, a, b, tol?, max_iter?)` | Guaranteed bracketing bisection on $[a, b]$. |
+| `brentq(f, a, b, tol?, max_iter?)` | Brent's inverse quadratic / secant / bisection hybrid (recommended 1D default). |
+| `newton(f, x0, df?, tol?, max_iter?)` | Newton–Raphson with optional analytic derivative `df`. |
+| `secant(f, x0, x1, tol?, max_iter?)` | Derivative-free 1D secant iteration. |
+| `newton_system(f, x0, jac?, tol?, max_iter?)` | Multivariate damped Newton with Armijo merit backtracking. |
+| `broyden(f, x0, tol?, max_iter?)` | Good Broyden Sherman–Morrison quasi-Newton solver for $F(x) = 0$. |

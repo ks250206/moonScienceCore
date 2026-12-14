@@ -1,0 +1,52 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/ode"
+
+import {
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bdf((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, dt? : Double, tol? : Double, max_steps? : Int32) -> OdeSolution raise @numeric.NumericError
+
+pub fn bdf_adaptive((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, h_init? : Double, max_order? : Int32, max_steps? : Int32) -> OdeSolution raise @numeric.NumericError
+
+pub fn dop853((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, max_steps? : Int32) -> OdeSolution raise @numeric.NumericError
+
+pub fn rk4((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, Double) -> OdeSolution raise @numeric.NumericError
+
+pub fn rk45((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, rtol? : Double, atol? : Double, max_steps? : Int32, event? : (Double, Array[Double]) -> Double, terminal_event? : Bool) -> OdeSolution raise @numeric.NumericError
+
+pub fn rk45_events((Double, Array[Double]) -> Array[Double], Array[Double], Double, Double, Array[EventSpec], rtol? : Double, atol? : Double, max_steps? : Int32) -> (OdeSolution, Array[EventHit]) raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct EventHit {
+  event_index : Int32
+  t : Double
+  y : Array[Double]
+}
+
+pub struct EventSpec {
+  func : (Double, Array[Double]) -> Double
+  direction : Int32
+  terminal : Bool
+}
+pub fn EventSpec::new((Double, Array[Double]) -> Double, direction? : Int32, terminal? : Bool) -> Self
+
+#derive(@debug.Debug)
+pub struct OdeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  n_fev : Int32
+  n_steps : Int32
+  event_t : Double?
+  event_y : Array[Double]?
+  success : Bool
+}
+
+// Type aliases
+
+// Traits

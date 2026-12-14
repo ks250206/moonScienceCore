@@ -1,0 +1,105 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/optimize"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bfgs((Array[Double]) -> Double, Array[Double], grad? : (Array[Double]) -> Array[Double], gtol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn brent_minimize((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> (Double, Double, Int32) raise @numeric.NumericError
+
+pub fn differential_evolution((Array[Double]) -> Double, Array[Double], Array[Double], pop_size? : Int32, max_gen? : Int32, f_weight? : Double, crossover? : Double, tol? : Double, seed? : UInt64) -> OptimizeResult raise @numeric.NumericError
+
+pub fn l_bfgs_b((Array[Double]) -> Double, Array[Double], Bounds, grad? : (Array[Double]) -> Array[Double], m? : Int32, gtol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn levenberg_marquardt((Array[Double]) -> Array[Double], Array[Double], jac? : (Array[Double]) -> @matrix.Matrix, bounds? : Bounds, x_scale? : Array[Double], loss? : LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> LeastSquaresResult raise @numeric.NumericError
+
+pub fn linprog(Array[Double], @matrix.Matrix, Array[Double], a_eq? : @matrix.Matrix, b_eq? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn linprog_bounded(Array[Double], @matrix.Matrix, Array[Double], Bounds, a_eq? : @matrix.Matrix, b_eq? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn nelder_mead((Array[Double]) -> Double, Array[Double], tol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn nnls(@matrix.Matrix, Array[Double], free_cols? : Array[Int32], tol? : Double, max_iter? : Int32) -> NnlsResult raise @numeric.NumericError
+
+pub fn quadprog(@matrix.Matrix, Array[Double], a_eq? : @matrix.Matrix, b_eq? : Array[Double], a_ineq? : @matrix.Matrix, b_ineq? : Array[Double], x0? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn sqp((Array[Double]) -> Double, Array[Double], eq_cons? : (Array[Double]) -> Array[Double], ineq_cons? : (Array[Double]) -> Array[Double], grad? : (Array[Double]) -> Array[Double], tol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn trust_region_reflective((Array[Double]) -> Array[Double], Array[Double], jac? : (Array[Double]) -> @matrix.Matrix, bounds? : Bounds, x_scale? : Array[Double], loss? : LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> LeastSquaresResult raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct Bounds {
+  lower : Array[Double?]
+  upper : Array[Double?]
+}
+pub fn Bounds::new(Array[Double?], Array[Double?]) -> Self raise @numeric.NumericError
+pub fn Bounds::unbounded(Int32) -> Self
+
+#derive(@debug.Debug)
+pub struct LeastSquaresResult {
+  x : Array[Double]
+  residuals : Array[Double]
+  cost : Double
+  grad_norm : Double
+  jacobian : @matrix.Matrix
+  n_iter : Int32
+  n_fev : Int32
+  n_jev : Int32
+  converged : Bool
+  status : TerminationReason
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LossFunction {
+  Linear
+  SoftL1(Double)
+  Huber(Double)
+  Cauchy(Double)
+  Arctan(Double)
+}
+
+#derive(@debug.Debug)
+pub struct NnlsResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct OptimizeResult {
+  x : Array[Double]
+  fun : Double
+  grad : Array[Double]
+  grad_norm : Double
+  n_iter : Int32
+  n_fev : Int32
+  converged : Bool
+  status : TerminationReason
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TerminationReason {
+  GradientTolerance
+  StepTolerance
+  FunctionTolerance
+  CostTolerance
+  MaxIterations
+  MaxEvaluations
+  Optimal
+  Infeasible
+  Unbounded
+  NumericalIssue(String)
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,42 @@
+---
+title: pde — FDM, FVM & 2D P1 Triangular FEM
+description: API reference for ks250206/moonScienceCore/pde covering 1D/2D Finite Difference Poisson & Crank-Nicolson Heat, 1D conservative Finite Volume heterogeneous diffusion, and 2D P1 triangular Galerkin FEM.
+---
+
+**Package:** `ks250206/moonScienceCore/pde`
+
+The `pde` package implements three major PDE discretization families over `@mesh` and `@sparse`: **FDM** (1D/2D Poisson, 1D Crank–Nicolson heat/Fickian diffusion), **FVM** (conservative 1D heterogeneous diffusivity $-\frac{d}{dx}(D(x)\frac{du}{dx}) = s(x)$), and **FEM** (2D linear $P_1$ triangular Galerkin FEM).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn pde_example() -> Unit raise @numeric.NumericError {
+  // 2D Poisson -nabla^2 u = f on unstructured triangular mesh via P1 FEM + sparse CG
+  let mesh = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
+  let u = @pde.solve_poisson_2d_fem(
+    mesh,
+    fn(x, y) { 2.0 * y * (1.0 - y) + 2.0 * x * (1.0 - x) },
+    fn(_, _) { 0.0 },
+  )
+  println("FEM nodes solved: \{u.length()}")
+}
+```
+
+## Solvers Reference
+
+| Function | Discretization & Equation |
+| --- | --- |
+| `solve_poisson_1d_fdm(grid, rhs, bc_left, bc_right)` | 1D FDM for $-u'' = f$ with `Dirichlet` or `Neumann` BCs ($O(N)$ tridiagonal). |
+| `solve_heat_1d_crank_nicolson(grid, u0, alpha, dt, n_steps, u_left, u_right)` | Unconditionally stable 2nd-order Crank–Nicolson for $\partial_t u = \alpha \partial_{xx} u$. |
+| `solve_diffusion_1d_fvm(grid, diffusivity, source, u_left, u_right)` | Conservative 1D FVM with harmonic-mean interface diffusivity for $-\frac{d}{dx}(D(x) u') = s(x)$. |
+| `solve_poisson_2d_fdm(grid, rhs_fn, bc_fn, tol?)` | 2D 5-point stencil FDM assembled in CSR and solved via `@sparse.cg`. |
+| `solve_advection_diffusion_1d(grid, velocity, diffusivity, source, u_left, u_right)` | Upwind-stabilized 1D advection–diffusion FDM (oscillation-free at high Péclet numbers). |
+| `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | 2D time-dependent Backward-Euler heat/diffusion via `@sparse.cg`. |
+| `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 2D linear $P_1$ triangular Galerkin FEM supporting pure Dirichlet or mixed Dirichlet + Neumann/Robin (`RobinEdge`) boundaries. |
+| `solve_poisson_3d_fem` / `solve_heat_3d_fem` | 3D linear $P_1$ tetrahedral Galerkin FEM on `TetMesh3D` (4-point Keast/Gauss tetrahedral quadrature, sparse PCG Poisson, and reusable sparse Cholesky Backward-Euler 3D heat/diffusion). |

@@ -1,0 +1,34 @@
+---
+title: integrate — Simpson・Gauss-Legendre・適応型 Gauss-Kronrod 数値積分
+description: ks250206/moonScienceCore/integrate の API リファレンス。複合 Simpson 則、任意次数 Gauss-Legendre 求積、適応型 15 点 Gauss-Kronrod（G7-K15）quad、および 2 次元二重積分 dblquad。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/integrate`
+
+`integrate` パッケージは高精度および適応型の数値積分アルゴリズムを提供します。離散サンプルや解析関数向けの複合 Simpson 則、任意次数の Gauss–Legendre 分点・重み、QUADPACK の中核である適応型 15 点 Gauss–Kronrod 求積（`quad` / G7–K15）、および 2 次元テンソル積求積（`dblquad`）を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn integrate_example() -> Unit raise @numeric.NumericError {
+  // 適応型 Gauss-Kronrod は端点の弱い特異性にも対応
+  let q = @integrate.quad(fn(x) { x.sqrt() }, 0.0, 1.0, epsabs=1.0e-10)
+  let q2 = @integrate.dblquad(fn(x, y) { x * y * y }, 0.0, 1.0, 0.0, 2.0)
+  println("int sqrt(x) = \{q.value} (err <= \{q.abs_error}), dblquad = \{q2}")
+}
+```
+
+## 関数リファレンス
+
+| 関数 | 説明 |
+| --- | --- |
+| `simpson(y, x)` / `simpson_fn(f, a, b, n)` | 非一様格子にも対応する複合 Simpson 則（配列データ / 解析関数）。 |
+| `gauss_legendre_nodes(n)` / `gauss_legendre(f, a, b, n?)` | 任意次数 $n$ 点 Gauss–Legendre 分点・重みの生成と求積。 |
+| `quad(f, a, b, epsabs?, epsrel?, max_subdivisions?)` | 適応型 15 点 Gauss–Kronrod（G7–K15）求積。`QuadResult { value, abs_error, n_eval, n_subdivisions, converged }` を返却。 |
+| `dblquad(f, ax, bx, ay, by, n?)` | 2 次元テンソル積 Gauss–Legendre 二重積分。 |

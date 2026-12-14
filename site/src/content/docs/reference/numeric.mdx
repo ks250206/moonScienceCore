@@ -1,0 +1,112 @@
+---
+title: numeric — Errors, Constants, Stable Sums & Diff
+description: API reference for ks250206/moonScienceCore/numeric covering NumericError, machine tolerances, Kahan/Neumaier summation, log_sum_exp, grid generators, trapezoidal integration, and finite-difference gradients & Jacobians.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+**Package:** `ks250206/moonScienceCore/numeric`
+
+The `numeric` package defines the shared error hierarchy (`NumericError`), IEEE-754 `Double` constants and tolerances, compensated summation primitives, stable log-space reductions, uniform/logarithmic grids, numerical quadrature, and central finite-difference differentiation utilities used across all upper layers.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit, zero C FFI |
+
+## Quick Start
+
+```moonbit
+fn numeric_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, @numeric.PI, 1001)
+  let y = x.map(fn(t) { @math.sin(t) })
+  let area = @numeric.trapz(y, x) // ~= 2.0
+  let dy = @numeric.gradient_1d(y, x) // ~= cos(x)
+  let lse = @numeric.log_sum_exp([1000.0, 1000.0, 1000.0]) // 1000 + ln(3)
+  println("area = \{area}, dy[0] = \{dy[0]}, lse = \{lse}")
+}
+```
+
+---
+
+## Errors
+
+### `NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised |
+| --- | --- |
+| `InvalidDimension` | Matrix/vector shape or array length mismatch, or negative dimensions. |
+| `SingularMatrix` | Zero or near-zero pivot during LU, QR, `Mat3::inv`, or banded solve. |
+| `NotPositiveDefinite` | Non-positive pivot during Cholesky or pentadiagonal $LDL^T$ factorization. |
+| `NonConvergence` | Iterative algorithm exceeded maximum iterations without converging. |
+| `InvalidInput` | Domain-violating parameter (e.g., even Savitzky–Golay window, empty array). |
+| `NumericalInstability` | Loss of precision or overflow detected in an iterative solver. |
+| `BoundsError` | Index out of bounds for `Vector`, `Matrix`, `Mat3`, or `MatrixView`. |
+| `OutOfRange` | Mathematical argument outside valid domain (e.g., `erfinv` outside $[-1, 1]$). |
+
+---
+
+## Constants
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `EPSILON` | `2.220446049250313e-16` | IEEE-754 binary64 machine epsilon $2^{-52}$. |
+| `SQRT_EPS` | `1.4901161193847656e-8` | $\sqrt{\varepsilon}$, default step scale for Jacobians. |
+| `CBRT_EPS` | `6.0554544523933429e-6` | $\varepsilon^{1/3}$, optimal step scale for central differences. |
+| `DEFAULT_RTOL` / `DEFAULT_ATOL` | `1e-9` / `1e-12` | Default relative and absolute tolerances for `approx_eq`. |
+| `PI`, `TAU`, `SQRT_2`, `SQRT_PI`, `LN_2`, `LN_10`, `E` | Standard `Double` | High-precision mathematical constants. |
+
+---
+
+## Functions Reference
+
+### Comparisons & Clamping
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `is_finite` | `(Double) -> Bool` | True iff neither `NaN` nor $\pm\infty$. |
+| `approx_eq` | `(Double, Double, rtol?, atol?) -> Bool` | Checks $|a - b| \le \text{atol} + \text{rtol}\max(|a|, |b|)$. |
+| `all_close` | `(Array[Double], Array[Double], rtol?, atol?) -> Bool` | Element-wise `approx_eq` over two arrays. |
+| `clamp` | `(Double, Double, Double) -> Double` | Clamps $x$ to $[\text{low}, \text{high}]$. |
+| `sign` | `(Double) -> Double` | Returns $-1.0$, $0.0$, or $+1.0$. |
+| `hypot` | `(Double, Double) -> Double` | Overflow-safe $\sqrt{x^2 + y^2}$. |
+
+### Compensated Summation & Grids
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `kahan_sum` | `(Array[Double]) -> Double` | Kahan compensated summation. |
+| `neumaier_sum` | `(Array[Double]) -> Double` | Neumaier improved summation (handles large alternating terms). |
+| `dot_kahan` | `(Array[Double], Array[Double]) -> Double raise NumericError` | Compensated inner product. |
+| `log_sum_exp` | `(Array[Double]) -> Double raise NumericError` | Overflow-safe $\ln\sum_i e^{x_i}$. |
+| `linspace` | `(Double, Double, Int, endpoint?) -> Array[Double] raise NumericError` | $n$ evenly spaced points. |
+| `logspace` | `(Double, Double, Int, base?) -> Array[Double] raise NumericError` | $n$ logarithmically spaced points. |
+| `diff` | `(Array[Double]) -> Array[Double]` | First forward differences $x_{i+1} - x_i$. |
+| `trapz` / `cumtrapz` | `(Array[Double], Array[Double]) -> ... raise NumericError` | Composite & cumulative trapezoidal integration. |
+
+### Numerical Differentiation
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `gradient_1d` | `(Array[Double], Array[Double]) -> Array[Double] raise NumericError` | Second-order derivative on arbitrary (non-uniform) 1D grids. |
+| `central_diff` | `((Double) -> Double, Double, h?) -> Double` | Scalar central finite difference $\frac{f(x+h)-f(x-h)}{2h}$. |
+| `numerical_gradient` | `((Array[Double]) -> Double, Array[Double], rel_step?) -> Array[Double]` | Central-difference gradient $\nabla f(x)$. |
+| `numerical_jacobian` | `((Array[Double]) -> Array[Double], Array[Double], rel_step?) -> Array[Array[Double]]` | Central-difference $m \times n$ Jacobian matrix. |

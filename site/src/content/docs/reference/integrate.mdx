@@ -1,0 +1,34 @@
+---
+title: integrate — Simpson, Gauss-Legendre & Adaptive Quad
+description: API reference for ks250206/moonScienceCore/integrate covering composite Simpson quadrature, arbitrary-order Gauss-Legendre, adaptive 15-point Gauss-Kronrod (G7-K15), and 2D tensor quadrature.
+---
+
+**Package:** `ks250206/moonScienceCore/integrate`
+
+The `integrate` package provides high-order and adaptive numerical quadrature: composite Simpson's rule for sampled or analytic functions, exact arbitrary-order Gauss–Legendre nodes & weights, adaptive 15-point Gauss–Kronrod (`quad`, matching QUADPACK's G7–K15 core), and 2D tensor quadrature (`dblquad`).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn integrate_example() -> Unit raise @numeric.NumericError {
+  // Adaptive Gauss-Kronrod handles weak endpoint singularities accurately
+  let q = @integrate.quad(fn(x) { x.sqrt() }, 0.0, 1.0, epsabs=1.0e-10)
+  let q2 = @integrate.dblquad(fn(x, y) { x * y * y }, 0.0, 1.0, 0.0, 2.0)
+  println("int sqrt(x) = \{q.value} (err <= \{q.abs_error}), dblquad = \{q2}")
+}
+```
+
+## Functions Reference
+
+| Function | Description |
+| --- | --- |
+| `simpson(y, x)` / `simpson_fn(f, a, b, n)` | Composite Simpson quadrature on arbitrary (even non-uniform) grids or analytic functions. |
+| `gauss_legendre_nodes(n)` / `gauss_legendre(f, a, b, n?)` | Arbitrary-order $n$-point Gauss–Legendre nodes, weights, and quadrature. |
+| `quad(f, a, b, epsabs?, epsrel?, max_subdivisions?)` | Adaptive 15-point Gauss–Kronrod (G7–K15) returning `QuadResult { value, abs_error, n_eval, n_subdivisions, converged }`. |
+| `dblquad(f, ax, bx, ay, by, n?)` | 2D tensor-product Gauss–Legendre integration. |

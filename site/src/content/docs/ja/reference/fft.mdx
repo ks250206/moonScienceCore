@@ -1,0 +1,51 @@
+---
+title: fft — 任意長 1D/2D/3D FFT・RFFT・窓関数
+description: ks250206/moonScienceCore/fft の API リファレンス。Radix-2 Cooley-Tukey、Bluestein Chirp-Z 任意長 FFT、RFFT/IRFFT、2D/3D FFT、周波数ビン、Hann/Hamming/Blackman/Kaiser 窓関数。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/fft`
+
+`fft` パッケージは **任意の長さ $N \ge 1$** に対して $O(N \log N)$ の離散フーリエ変換を実装します。2 のべき乗長には反復型 Radix-2 Cooley–Tukey バタフライ、素数を含む非 2 べき長には Bluestein Chirp-Z 変換を自動選択します。実数入力の `rfft`/`irfft`、2D/3D FFT（`fft2`/`fft3`）、周波数配列、シフト操作、および標準窓関数を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn fft_example() -> Unit raise @numeric.NumericError {
+  // 素数長（17点）の実信号に対する RFFT / IRFFT
+  let x = Array::makei(17, fn(i) { @math.sin(0.5 * i.to_double()) })
+  let spec = @fft.rfft(x) // 長さ 17/2 + 1 = 9
+  let rec = @fft.irfft(spec, n=17) // 厳密復元
+  let freqs = @fft.rfft_freq(17, d=0.01)
+  println("bins = \{spec.length()}, nyquist = \{freqs[freqs.length() - 1]} Hz, rec[0] = \{rec[0]}")
+}
+```
+
+---
+
+## 定義規約
+
+順変換（正規化なし）および逆変換（$1/N$ 正規化）は SciPy / NumPy と同じ規約に従います。
+
+$$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k]\, e^{+2\pi i k n / N}$$
+
+## 関数リファレンス
+
+| 関数 | シグネチャ | 説明 |
+| --- | --- | --- |
+| `fft` / `ifft` | `(Array[Complex]) -> Array[Complex]` | 任意長 $N \ge 0$ の 1D 順変換 / 逆変換（2 べき長では Radix-4 分離配列高速パス）。 |
+| `FftPlan` | `FftPlan::new(n)`, `fft_into`, `ifft_into`, `transform_split_in_place` | ビット反転表・回転因子を事前計算する再利用可能プラン（STFT・2D FFT・反復変換向け）。 |
+| `fft_in_place` / `ifft_in_place` | `(Array[Complex]) -> Unit raise NumericError` | 2 のべき乗長バッファ向けのゼロアロケーション in-place FFT / IFFT。 |
+| `rfft` | `(Array[Double]) -> Array[Complex]` | 実信号入力の FFT（非負周波数 $N/2 + 1$ ビンを返却。偶数 2 べき長では $N/2$ 複素パック高速パス）。 |
+| `irfft` | `(Array[Complex], n?) -> Array[Double] raise NumericError` | エルミート対称逆実 FFT で長さ `n` の実信号を復元（偶数 2 べき長では $N/2$ パック高速パス）。 |
+| `fft2` / `ifft2` | `(Array[Array[Complex]]) -> ... raise NumericError` | 画像・SAED パターン・2D RSM マップ向け 2D FFT / IFFT。 |
+| `fft3` / `ifft3` | `(Array[Array[Array[Complex]]]) -> ... raise NumericError` | 電子密度・逆格子空間ボリューム向け 3D FFT / IFFT。 |
+| `fft_shift` / `ifft_shift` | `(Array[T]) -> Array[T]` | DC 成分を中央へシフト / 復元。 |
+| `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | サンプリング間隔 `d` に対応する周波数ビン配列。 |
+| `next_pow2` | `(Int) -> Int` | `n` 以上の最小の 2 のべき乗。 |
+| `hann_window`, `hamming_window`, `blackman_window`, `kaiser_window` | `(Int) -> Array[Double]` / `(Int, Double) -> Array[Double]` | スペクトル解析および FIR フィルタ設計用窓関数（Kaiser 窓は $I_0(\beta\sqrt{1-t^2})/I_0(\beta)$）。 |

@@ -1,0 +1,42 @@
+---
+title: pde — 差分法（FDM）・有限体積法（FVM）・2D P1 有限要素法（FEM）
+description: ks250206/moonScienceCore/pde の API リファレンス。1D/2D FDM Poisson・熱拡散・移流拡散、1D 保存型 FVM 不均一拡散、および 2D P1 三角形 Galerkin FEM（Dirichlet / Neumann / Robin 混合境界）。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/pde`
+
+`pde` パッケージは `@mesh` と `@sparse` の上に 3 大 PDE 離散化手法を統合実装しています。**FDM**（1D/2D Poisson、1D Crank–Nicolson および 2D 後退 Euler 熱/Fick 拡散、風上安定化移流拡散）、**FVM**（不均一拡散係数 $-\frac{d}{dx}(D(x)\frac{du}{dx}) = s(x)$ の保存型離散化）、および **FEM**（2D 1 次 $P_1$ 三角形 Galerkin 有限要素法）を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn pde_example() -> Unit raise @numeric.NumericError {
+  // 非構造三角形メッシュ上の 2D Poisson -nabla^2 u = f を P1 FEM + 疎行列 CG で求解
+  let mesh = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
+  let u = @pde.solve_poisson_2d_fem(
+    mesh,
+    fn(x, y) { 2.0 * y * (1.0 - y) + 2.0 * x * (1.0 - x) },
+    fn(_, _) { 0.0 },
+  )
+  println("FEM nodes solved: \{u.length()}")
+}
+```
+
+## ソルバ一覧
+
+| 関数 | 離散化・支配方程式 |
+| --- | --- |
+| `solve_poisson_1d_fdm(grid, rhs, bc_left, bc_right)` | `Dirichlet` / `Neumann` 境界対応の 1D FDM $-u'' = f$（$O(N)$ 三重対角解法）。 |
+| `solve_heat_1d_crank_nicolson(grid, u0, alpha, dt, n_steps, u_left, u_right)` | 無条件安定・時間 2 次精度 Crank–Nicolson 法（$\partial_t u = \alpha \partial_{xx} u$）。 |
+| `solve_diffusion_1d_fvm(grid, diffusivity, source, u_left, u_right)` | 調和平均界面拡散係数による保存型 1D FVM（$-\frac{d}{dx}(D(x) u') = s(x)$）。 |
+| `solve_advection_diffusion_1d(grid, velocity, diffusivity, source, u_left, u_right)` | 高ペクレ数でも振動しない風上安定化 1D 移流拡散 FDM。 |
+| `solve_poisson_2d_fdm(grid, rhs_fn, bc_fn, tol?)` | 2D 5 点差分ステンシルを CSR に組立て `@sparse.cg` で求解。 |
+| `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | `@sparse.cg` による 2D 非定常後退 Euler 熱・拡散ソルバ。 |
+| `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 純 Dirichlet 境界および Dirichlet + Neumann / Robin（`RobinEdge`）混合境界対応の 2D $P_1$ 三角形 Galerkin FEM。 |
+| `solve_poisson_3d_fem` / `solve_heat_3d_fem` | `TetMesh3D` 上の 3D 1 次 $P_1$ 四面体 Galerkin FEM（4 点 Keast/Gauss 四面体求積、疎 PCG Poisson 解法、および疎 Cholesky 再利用型 後退 Euler 3D 非定常熱拡散）。 |

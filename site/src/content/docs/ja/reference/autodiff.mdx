@@ -1,0 +1,43 @@
+---
+title: autodiff — 前進モード Dual 数・後進モード Wengert Tape
+description: ks250206/moonScienceCore/autodiff の API リファレンス。前進モード Dual 数による勾配・ヤコビアン・ヘッシアン計算、および後進モード Wengert Tape 誤差逆伝播。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/autodiff`
+
+`autodiff` パッケージは **前進モード（Forward Mode: `Dual`）** と **後進モード（Reverse Mode: `Tape`, `Var`）** の双方の自動微分を機械精度で実装しています。数値差分の打ち切り誤差なしに厳密な勾配・ヤコビアン・ヘッシアンを計算でき、最適化・フィッティング・逆問題解析で共通活用できます。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn autodiff_example() -> Unit raise @numeric.NumericError {
+  // Dual 数による前進モード厳密勾配
+  let (val, grad_f) = @autodiff.forward_gradient(
+    fn(v) { (v[0] * v[1]).exp() + v[0].sin() * (v[1] * v[1]) },
+    [1.2, -0.7],
+  )
+  // Wengert Tape による O(1) パス後進モード勾配
+  let (_, grad_r) = @autodiff.reverse_gradient(
+    fn(t, v) { t.add(t.exp(t.mul(v[0], v[1])), t.mul(t.sin(v[0]), t.mul(v[1], v[1]))) },
+    [1.2, -0.7],
+  )
+  let h = @autodiff.hessian(
+    fn(v) { v[0] * v[0] + (v[0] * v[1]).scale(3.0) + (v[1] * v[1]).scale(4.0) },
+    [1.0, 2.0],
+  )
+  println("val = \{val}, df/dx (fwd/rev) = \{grad_f[0]} / \{grad_r[0]}, H[0,1] = \{h.get(0, 1)}")
+}
+```
+
+## リファレンス
+
+| モード | シンボル |
+| --- | --- |
+| **前進モード（`Dual`）** | `Dual { val, der }`（`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`）, `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
+| **後進モード（`Tape`）** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |

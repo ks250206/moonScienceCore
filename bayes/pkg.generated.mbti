@@ -1,0 +1,114 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/bayes"
+
+import {
+  "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bayesian_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_init? : Int32, n_iter? : Int32, kernel? : Kernel, acquisition? : Acquisition, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
+
+pub fn metropolis_hastings((Array[Double]) -> Double, Array[Double], Array[Double], n_steps? : Int32, burn_in? : Int32, seed? : UInt64) -> McmcChain raise @numeric.NumericError
+
+pub fn tpe_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
+
+pub fn tpe_optimize_mixed(Array[SearchDim], (Array[ParamValue]) -> Double, n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, multivariate? : Bool, seed? : UInt64) -> MixedTpeResult raise @numeric.NumericError
+
+pub fn tpe_optimize_multivariate((Array[Double]) -> Double, Array[Double], Array[Double], n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
+
+pub fn tpe_optimize_pruned(Array[SearchDim], (Array[ParamValue], Int32) -> Double, Int32, pruner? : Pruner, n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, multivariate? : Bool, seed? : UInt64) -> MixedTpeResult raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Acquisition {
+  ExpectedImprovement(Double)
+  LowerConfidenceBound(Double)
+}
+
+#derive(@debug.Debug)
+pub struct BayesOptResult {
+  best_x : Array[Double]
+  best_y : Double
+  x_history : Array[Array[Double]]
+  y_history : Array[Double]
+}
+
+#derive(@debug.Debug)
+pub struct GaussianProcess {
+  kernel : Kernel
+  noise_var : Double
+  x_train : Array[Array[Double]]
+  alpha : Array[Double]
+  chol : @linalg.CholeskyResult
+  log_marginal_likelihood : Double
+}
+pub fn GaussianProcess::fit(Array[Array[Double]], Array[Double], kernel? : Kernel, noise_var? : Double) -> Self raise @numeric.NumericError
+pub fn GaussianProcess::fit_auto(Array[Array[Double]], Array[Double], family? : KernelFamily, optimize_noise? : Bool, fixed_noise_var? : Double) -> Self raise @numeric.NumericError
+pub fn GaussianProcess::predict(Self, Array[Array[Double]]) -> (Array[Double], Array[Double])
+pub fn GaussianProcess::predict_one(Self, Array[Double]) -> (Double, Double)
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Kernel {
+  Rbf(Double, Double)
+  Matern32(Double, Double)
+  Matern52(Double, Double)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum KernelFamily {
+  RbfFamily
+  Matern32Family
+  Matern52Family
+}
+
+#derive(@debug.Debug)
+pub struct McmcChain {
+  samples : Array[Array[Double]]
+  means : Array[Double]
+  stds : Array[Double]
+  acceptance_rate : Double
+}
+
+#derive(@debug.Debug)
+pub struct MixedTpeResult {
+  best_params : Array[ParamValue]
+  best_y : Double
+  n_completed : Int32
+  n_pruned : Int32
+  total_step_evals : Int32
+  history_params : Array[Array[ParamValue]]
+  history_y : Array[Double]
+  history_pruned : Array[Bool]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ParamValue {
+  FloatVal(Double)
+  IntVal(Int32)
+  CatVal(Int32)
+}
+pub fn ParamValue::as_cat(Self) -> Int32
+pub fn ParamValue::as_float(Self) -> Double
+pub fn ParamValue::as_int(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Pruner {
+  NoPruner
+  MedianPruner(Int32, Int32)
+  SuccessiveHalvingPruner(Int32, Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SearchDim {
+  Float(Double, Double, Bool)
+  Int(Int32, Int32)
+  Categorical(Int32)
+}
+
+// Type aliases
+
+// Traits

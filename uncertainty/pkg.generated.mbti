@@ -1,0 +1,57 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/uncertainty"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bootstrap_statistic(Array[Double], (Array[Double]) -> Double, n_resamples? : Int32, seed? : UInt64) -> UncertaintySummary raise @numeric.NumericError
+
+pub fn monte_carlo_propagate((Array[Double]) -> Double, Array[Double], Array[Double], n_samples? : Int32, seed? : UInt64) -> UncertaintySummary raise @numeric.NumericError
+
+pub fn propagate_correlated((Array[Double]) -> Double, Array[Double], @matrix.Matrix) -> UFloat raise @numeric.NumericError
+
+pub fn sobol_sensitivity((Array[Double]) -> Double, Array[Double], Array[Double], n_base? : Int32, seed? : UInt64) -> SobolIndices raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct SobolIndices {
+  first_order : Array[Double]
+  total_order : Array[Double]
+  output_variance : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UFloat {
+  nominal : Double
+  std_dev : Double
+}
+pub fn UFloat::exact(Double) -> Self
+pub fn UFloat::exp(Self) -> Self
+pub fn UFloat::ln(Self) -> Self
+pub fn UFloat::new(Double, Double) -> Self
+pub fn UFloat::pow(Self, Double) -> Self
+pub fn UFloat::sqrt(Self) -> Self
+pub impl Add for UFloat
+pub impl Div for UFloat
+pub impl Mul for UFloat
+pub impl Neg for UFloat
+pub impl Sub for UFloat
+
+#derive(@debug.Debug)
+pub struct UncertaintySummary {
+  mean : Double
+  std_dev : Double
+  median : Double
+  ci_low : Double
+  ci_high : Double
+}
+
+// Type aliases
+
+// Traits

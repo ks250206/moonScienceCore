@@ -1,0 +1,115 @@
+---
+title: fit — lmfit 風の統一合成フィッティングエンジン
+description: ks250206/moonScienceCore/fit の API リファレンス。+ / * によるモデル合成、上下限・固定・拘束式 expr 付き Parameters、複数データセット同時・複素 EIS フィッティング、共分散・AIC/BIC・信頼区間・Bootstrap・MCMC 不確かさ評価。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/fit`
+
+`fit` パッケージは Python の `lmfit` に着想を得た統一カーブフィッティングエンジンです。XPS ピーク分離、XRR 多層膜精密化、EIS 複素インピーダンス解析、XRD プロファイル / リートベルト精密化をすべて一貫した API で扱えます。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn fit_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, 20.0, 121)
+  let y = x.map(fn(t) {
+    @signal.gaussian(t, 40.0, 8.0, 1.0) +
+    @signal.lorentzian(t, 20.0, 11.0, 0.8) +
+    0.2 * t + 1.5
+  })
+
+  // 代数的なモデル合成（+ / *）
+  let model = @fit.gaussian_model(prefix="g_") +
+    @fit.lorentzian_model(prefix="l_") +
+    @fit.linear_model(prefix="bg_")
+
+  // 上下限・拘束式（expr）付きパラメータ設定
+  let params = @fit.Parameters::new()
+  params.add("g_amplitude", 30.0, min=0.0)
+  params.add("g_center", 7.6, min=5.0, max=10.0)
+  params.add("g_sigma", 1.3, min=0.1)
+  params.add("l_amplitude", 15.0, expr="0.5 * g_amplitude")
+  params.add("l_center", 10.6, expr="g_center + 3.0")
+  params.add("l_gamma", 1.0, min=0.1)
+  params.add("bg_slope", 0.0)
+  params.add("bg_intercept", 1.0)
+
+  let res = @fit.fit(model, x, y, params, solver=@fit.FitMethod::LevenbergMarquardt)
+  let comps = model.eval_components(x, res.best_values)
+  let ci95 = @fit.confidence_intervals(res, level=0.95)
+  println("chi^2 = \{res.chi_sq}, AIC = \{res.aic}, BIC = \{res.bic}, comps = \{comps.length()}, ci = \{ci95.length()}")
+}
+```
+
+---
+
+## パラメータ管理（`Parameter`, `Parameters`）
+
+```moonbit
+params.add(
+  name,
+  value,
+  min?=...,    // 任意の下限
+  max?=...,    // 任意の上限
+  scale?=...,  // 有限差分刻み・ヤコビアンスケーリング用の代表スケール
+  vary=true,   // false でパラメータ固定
+  expr?=...,   // 代数拘束式（例: "0.5 * p1_amplitude"）
+)
+```
+
+内蔵の再帰下降数式評価器（`eval_expr`）は `+`, `-`, `*`, `/`, `^`、括弧、単項符号、パラメータ参照、定数（`pi`, `e`）、および関数（`sqrt`, `exp`, `ln`/`log`, `abs`, `sin`, `cos`, `tan`）をサポートします。`expr` で従属させたパラメータの標準誤差も、自由パラメータの共分散行列 $\Sigma$ から $\operatorname{Var}(g) = \nabla g^T \Sigma \nabla g$ により自動伝播されます。
+
+---
+
+## 合成可能モデルライブラリ（`Model`）
+
+モデルは `m1 + m2`（加算合成、`model.eval_components(x, best_values)` で各成分を分離取得可能）および `m1 * m2`（乗算合成）で自由に組み合わせられます。
+
+| コンストラクタ | パラメータ（`prefix` 付加） | 数式 |
+| --- | --- | --- |
+| `constant_model(prefix?)` | `c` | $c$ |
+| `linear_model(prefix?)` | `slope`, `intercept` | $m x + b$ |
+| `polynomial_model(degree, prefix?)` | `c0` .. `c{d}` | $\sum_{k=0}^d c_k x^k$ |
+| `gaussian_model(prefix?)` | `amplitude`, `center`, `sigma` | 単位面積正規化ガウス関数 |
+| `lorentzian_model(prefix?)` | `amplitude`, `center`, `gamma` | 単位面積正規化ローレンツ関数 |
+| `voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `gamma` | Faddeeva $w(z)$ による厳密フォークト関数 |
+| `pseudo_voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `fraction` | $(1-\eta)G + \eta L$ |
+| `exponential_model(prefix?)` | `amplitude`, `decay` | $A e^{-x/\tau}$ |
+| `doniach_sunjic_model(prefix?)` | `amplitude`, `center`, `gamma`, `alpha` | 金属 XPS 向け非対称 Doniach–Šunjić 線型 |
+| `power_law_model(prefix?)` | `amplitude`, `exponent` | $A x^p$ |
+| `step_model(prefix?)` | `amplitude`, `center`, `sigma` | 滑らかな誤差関数ステップモデル |
+| `custom_model(name, param_names, eval_fn)` | ユーザ定義 | 任意の物理モデル |
+
+---
+
+## フィッティング関数と不確かさ評価
+
+| 関数 | 用途 |
+| --- | --- |
+| `fit(model, x, y, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | 単一 1D データセットの重み付き・ロバスト損失（`Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan`）フィッティング。 |
+| `fit_with_autodiff(dual_model, x, y, params, loss?, max_iter?)` | `@autodiff` 前進モード厳密ヤコビアンを用いる LM フィッティング。 |
+| `fit_multi(datasets, params, solver?, loss?, max_iter?)` | パラメータ共有・拘束付きの複数データセット（`Dataset`）同時フィッティング。 |
+| `fit_complex(model_fn, x, y_complex, params, weights?, solver?, loss?, max_iter?)` | EIS 複素インピーダンス解析向けの複素数残差最小化。 |
+| `fit_residuals(residual_fn, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | マップキー形式の独自順モデル向け汎用残差エンジン。 |
+| `fit_array(params, residual_fn, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | パラメータ数上限なし・位置配列ベースの高スループット非線形最小二乗エンジン（`ArrayFitResult`、固定パラメータ自動縮約・共分散/ESD 算出対応。XRD リートベルト / Le Bail、XRR、XPS、Raman、XAFS、EIS 向け）。 |
+| `confidence_intervals(result, level?)` | 厳密 `@special.betainc` 分位点による両側 Student-$t$ 信頼区間。 |
+| `profile_confidence_intervals(model, x, y, params, level?, weights?)` | 非対称プロファイル尤度 $F$ 検定信頼区間（`lmfit.conf_interval` 相当）。 |
+| `bootstrap_uncertainty(model, x, y, params, n_samples?, seed?, weights?)` | 決定論的残差 Bootstrap（`BootstrapStats { mean, std_dev, ci_low, ci_high }`）。 |
+| `mcmc_uncertainty(model, x, y, params, n_steps?, burn_in?, sigma_obs?, seed?)` | Cholesky 前処理付き Metropolis–Hastings MCMC 事後分布サンプリング。 |
+| `ensemble_mcmc(model, x, y, params, n_walkers?, n_steps?, burn_in?, seed?)` | 強いパラメータ相関にも対応する Goodman–Weare アフィン不変アンサンブル MCMC（`emcee` 方式）。 |
+
+## 統計診断情報（`FitResult`）
+
+すべてのフィッティング結果には以下が含まれます。
+
+- `best_values`, `std_errors`（`expr` 拘束パラメータを含む全パラメータ）
+- `covariance`（SVD 擬似逆行列による $\hat{\sigma}^2 (J^T J)^+$）と `correlation`（$\rho_{ij} = \Sigma_{ij}/\sqrt{\Sigma_{ii}\Sigma_{jj}}$）
+- $\chi^2 = \sum r_i^2$、自由度補正 $\chi_\nu^2 = \chi^2 / \nu$、決定係数 $R^2$、$\text{RMSE}$
+- 情報量規準 $\text{AIC} = N \ln(\chi^2 / N) + 2 k$、$\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
+- `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`

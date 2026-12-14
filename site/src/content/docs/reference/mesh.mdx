@@ -1,0 +1,34 @@
+---
+title: mesh — Structured Grids & Unstructured TriMesh2D
+description: API reference for ks250206/moonScienceCore/mesh covering Grid1D, Grid2D, and unstructured 2D triangular meshes (TriMesh2D) with Delaunay generation and uniform 1-to-4 refinement.
+---
+
+**Package:** `ks250206/moonScienceCore/mesh`
+
+The `mesh` package provides structured 1D/2D grids (`Grid1D`, `Grid2D`) and unstructured 2D triangular meshes (`TriMesh2D`) with automatic boundary tagging, area computation, Delaunay meshing, and uniform 1-to-4 midpoint refinement for `pde`.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn mesh_example() -> Unit raise @numeric.NumericError {
+  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+  let m = @mesh.TriMesh2D::rectangle(0.0, 2.0, 4, 0.0, 1.0, 2)
+  let fine = m.refine_uniform() // 4x triangle count, exact boundary propagation
+  println("grid1d = \{g1.len()}, tris = \{m.triangles.length()} -> \{fine.triangles.length()}, area = \{fine.total_area()}")
+}
+```
+
+## Reference
+
+| Type | Methods |
+| --- | --- |
+| `Grid1D` | `uniform(a, b, n)`, `len`, `dx(i)`, `cell_centers` |
+| `Grid2D` | `uniform(ax, bx, nx, ay, by, ny)`, `nx`, `ny`, `node_index(ix, iy)` |
+| `TriMesh2D` | `rectangle`, `from_points` (Delaunay), `triangle_area`, `total_area`, `refine_uniform`, `quality()` (`min_angle_deg`, aspect ratios), `to_vtk(point_scalars?, field_name?)` (ParaView legacy ASCII export) |
+| `TetMesh3D` | `box` (conforming 6-Kuhn tetrahedralization), `from_points` (3D Delaunay with exterior boundary tagging), `tet_volume`, `total_volume`, `quality()`, `to_vtk` (`VTK_TETRA` cell type 10) |

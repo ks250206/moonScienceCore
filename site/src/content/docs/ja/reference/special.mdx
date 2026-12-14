@@ -1,0 +1,61 @@
+---
+title: special — 誤差関数・Faddeeva/Voigt・Gamma・Beta・Bessel・直交多項式
+description: ks250206/moonScienceCore/special の API リファレンス。Cody erf/erfc/erfcx/erfinv、Weideman Faddeeva wofz と厳密 Voigt 関数、Lanczos Gamma/Beta、不完全 Gamma/Beta、各種 Bessel 関数、直交多項式。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/special`
+
+`special` パッケージは `scipy.special` および `mpmath` に対して倍精度で数値検証された特殊関数群を提供します。Cody の高精度誤差関数、厳密フォークト線型を支える Weideman $N=36$ 複素 Faddeeva 関数 $w(z)$、統計分布・信頼区間を支える正則化不完全 Gamma / Beta 関数、第 1 種・第 2 種・変形 Bessel 関数、直交多項式、階乗・二項係数を含みます。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn special_example() -> Unit raise @numeric.NumericError {
+  let w = @special.wofz(@complex.Complex::new(1.0, 1.0))
+  let v = @special.voigt_profile(0.0, 0.5, 0.25)
+  let p = @special.gammainc(3.5, 4.2)
+  let j2 = @special.bessel_jn(2, 2.0)
+  println("w(1+i) = (\{w.re}, \{w.im}), voigt(0) = \{v}, P(3.5, 4.2) = \{p}, J_2(2) = \{j2}")
+}
+```
+
+---
+
+## 関数リファレンス
+
+### 誤差関数・Faddeeva・Voigt 関数
+
+| 関数 | 数学的定義 / アルゴリズム |
+| --- | --- |
+| `erf(x)`, `erfc(x)`, `erfcx(x)`, `erf_array(xs)` | 全実数域での Cody 有理 Chebyshev 近似（精度 $\sim 10^{-15}$）。`erfcx(x) = exp(x^2) * erfc(x)` および配列一括版 `erf_array`。 |
+| `erfinv(y)`, `erfcinv(y)` | Winitzki 初期値 + Halley 反復による機械精度逆誤差関数。 |
+| `wofz(z : Complex) -> Complex` | Faddeeva 関数 $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$（Weideman $N=36$ 有理展開、$\lvert z \rvert > 15$ での Laplace 連分数、$\operatorname{Im}(z) < 0$ の反射公式）。 |
+| `voigt_profile(x, sigma, gamma)`, `voigt_profile_array(xs, sigma, gamma)` | 単位面積正規化 Voigt プロファイル $V(x; \sigma, \gamma) = \frac{\operatorname{Re}[w((x + i\gamma)/(\sigma\sqrt{2}))]}{\sigma\sqrt{2\pi}}$（単点版および定数事前巻き上げ配列一括版、`scipy.special.voigt_profile` 互換）。 |
+
+### Gamma・Beta・不完全関数・組合せ
+
+| 関数 | 定義 |
+| --- | --- |
+| `gamma(x)`, `lgamma(x)` | Lanczos ($g=7$, 9 項) 近似と $x < 0.5$ での Euler 反射公式。 |
+| `digamma(x)` | $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$（漸化式シフト + Bernoulli 漸近級数で 15 桁精度）。 |
+| `beta(a, b)`, `lbeta(a, b)` | Euler Beta 関数 $B(a, b) = \Gamma(a)\Gamma(b)/\Gamma(a+b)$。 |
+| `gammainc(a, x)`, `gammaincc(a, x)` | 正則化下側 $P(a, x)$ / 上側 $Q(a, x) = 1 - P(a, x)$ 不完全 Gamma 関数（べき級数 & Lentz 連分数）。 |
+| `betainc(a, b, x)` | 正則化不完全 Beta 関数 $I_x(a, b)$（対称反射付き Lentz 連分数）。 |
+| `factorial(n)`, `binomial(n, k)` | 階乗 $n!$ および二項係数 $\binom{n}{k}$。 |
+
+### Bessel 関数・直交多項式
+
+| 関数 | 定義 |
+| --- | --- |
+| `bessel_j0`, `bessel_j1`, `bessel_jn(n, x)` | 第 1 種 Bessel 関数 $J_n(x)$（$\lvert x \rvert \le 4$ でのべき級数、有理近似、上昇漸化式および Miller 下降漸化式）。 |
+| `bessel_y0`, `bessel_y1`, `bessel_yn(n, x)` | 第 2 種 Bessel 関数 $Y_n(x)$（$x > 0$）。 |
+| `bessel_i0`, `bessel_i1`, `bessel_k0`, `bessel_k1` | 第 1 種・第 2 種変形 Bessel 関数 $I_0, I_1, K_0, K_1$。 |
+| `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | 3 項漸化式による Legendre 多項式 $P_n(x)$。 |
+| `chebyshev_t(n, x)` | 第 1 種 Chebyshev 多項式 $T_n(x)$。 |
+| `hermite_h(n, x)` | 物理学者 Hermite 多項式 $H_n(x)$。 |

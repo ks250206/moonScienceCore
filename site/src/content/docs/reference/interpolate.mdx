@@ -1,0 +1,42 @@
+---
+title: interpolate — Linear, Cubic Spline, PCHIP & Bilinear
+description: API reference for ks250206/moonScienceCore/interpolate covering piecewise linear interpolation, C2 Cubic Spline (Natural/NotAKnot/Clamped) with derivatives and integration, monotone PCHIP, and 2D Bilinear grid interpolation.
+---
+
+**Package:** `ks250206/moonScienceCore/interpolate`
+
+The `interpolate` package provides $O(\log N)$ binary-searched 1D and 2D interpolation: piecewise linear, $C^2$ **Cubic Spline** (with `Natural`, `NotAKnot`, and `Clamped` boundaries solved in $O(N)$ via tridiagonal systems, supporting exact `deriv`, `deriv2`, and `integrate`), shape-preserving monotone **PCHIP** (Fritsch–Carlson, zero overshoot for spectroscopy), and 2D **Bilinear** grid interpolation.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn interpolate_example() -> Unit raise @numeric.NumericError {
+  let xs = [0.0, 1.0, 2.5, 4.0, 5.0]
+  let ys = xs.map(fn(x) { x * x * x - 2.0 * x })
+  let sp = @interpolate.CubicSpline::new(xs, ys, bc=@interpolate.SplineBoundary::NotAKnot)
+  let val = sp.eval(1.7)
+  let slope = sp.deriv(1.7)
+  let area = sp.integrate(0.0, 4.0)
+
+  let pchip = @interpolate.PchipInterpolator::new(xs, ys)
+  println("spline = \{val}, deriv = \{slope}, integral = \{area}, pchip = \{pchip.eval(1.7)}")
+}
+```
+
+## Reference
+
+| Type / Function | Description |
+| --- | --- |
+| `interp1d_linear(xs, ys, x)` / `interp1d_linear_array` | Piecewise linear 1D interpolation. |
+| `CubicSpline::new(xs, ys, bc?)` | $O(N)$ $C^2$ cubic spline (`Natural`, `NotAKnot`, `Clamped(d0, dn)`) with `eval`, `eval_array`, `deriv`, `deriv2`, `integrate`. |
+| `PchipInterpolator::new(xs, ys)` | Fritsch–Carlson monotone shape-preserving piecewise cubic Hermite interpolation (`eval`, `eval_array`). |
+| `BilinearInterpolator::new(xs, ys, z)` | 2D rectilinear grid bilinear interpolation (`eval(x, y)`). |
+| `BicubicInterpolator::new(xs, ys, z)` | 2D separable Not-a-Knot bicubic spline interpolation (`eval(x, y)`). |
+| `RbfInterpolator::new(points, values, kernel?, smoothing?)` | $N$-D scattered Radial Basis Function interpolation (`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`) with affine polynomial augmentation. |
+| `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | Clamped Cox–de Boor B-spline basis evaluation and design matrix construction (used e.g. for EXAFS AUTOBK backgrounds). |

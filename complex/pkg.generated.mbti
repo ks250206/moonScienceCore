@@ -1,0 +1,56 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/complex"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Complex {
+  re : Double
+  im : Double
+}
+pub fn Complex::acos(Self) -> Self
+pub fn Complex::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Complex::arg(Self) -> Double
+pub fn Complex::asin(Self) -> Self
+pub fn Complex::atan(Self) -> Self
+pub fn Complex::conj(Self) -> Self
+pub fn Complex::cos(Self) -> Self
+pub fn Complex::cosh(Self) -> Self
+pub fn Complex::exp(Self) -> Self
+pub fn Complex::from_imag(Double) -> Self
+pub fn Complex::from_polar(Double, Double) -> Self
+pub fn Complex::from_real(Double) -> Self
+pub fn Complex::i() -> Self
+pub fn Complex::inv(Self) -> Self
+pub fn Complex::is_finite(Self) -> Bool
+pub fn Complex::ln(Self) -> Self
+pub fn Complex::new(Double, Double) -> Self
+pub fn Complex::norm(Self) -> Double
+pub fn Complex::norm_sq(Self) -> Double
+pub fn Complex::one() -> Self
+pub fn Complex::pow(Self, Self) -> Self
+pub fn Complex::pow_real(Self, Double) -> Self
+pub fn Complex::scale(Self, Double) -> Self
+pub fn Complex::sin(Self) -> Self
+pub fn Complex::sinh(Self) -> Self
+pub fn Complex::sqrt(Self) -> Self
+pub fn Complex::tan(Self) -> Self
+pub fn Complex::tanh(Self) -> Self
+pub fn Complex::to_polar(Self) -> (Double, Double)
+pub fn Complex::zero() -> Self
+pub impl Add for Complex
+pub impl Div for Complex
+pub impl Mul for Complex
+pub impl Neg for Complex
+pub impl Sub for Complex
+
+// Type aliases
+
+// Traits

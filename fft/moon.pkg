@@ -1,0 +1,6 @@
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/special",
+  "moonbitlang/core/math",
+}

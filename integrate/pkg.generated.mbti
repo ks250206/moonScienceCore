@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/integrate"
+
+import {
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn dblquad((Double, Double) -> Double, Double, Double, Double, Double, n? : Int32) -> Double raise @numeric.NumericError
+
+pub fn gauss_legendre((Double) -> Double, Double, Double, n? : Int32) -> Double raise @numeric.NumericError
+
+pub fn gauss_legendre_nodes(Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn quad((Double) -> Double, Double, Double, epsabs? : Double, epsrel? : Double, max_subdivisions? : Int32) -> QuadResult
+
+pub fn simpson(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn simpson_fn((Double) -> Double, Double, Double, Int32) -> Double raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct QuadResult {
+  value : Double
+  abs_error : Double
+  n_eval : Int32
+  n_subdivisions : Int32
+  converged : Bool
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,89 @@
+name: CI (MoonBit, SciPy Reference & Docs)
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+
+jobs:
+  moonbit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check all targets (--deny-warn)
+        run: |
+          moon update
+          moon check --target wasm-gc --deny-warn
+          moon check --target wasm --deny-warn
+          moon check --target js --deny-warn
+          moon check --target native --deny-warn
+
+      - name: Run unit tests (wasm-gc, wasm, js, native)
+        run: |
+          moon test --target wasm-gc
+          moon test --target wasm
+          moon test --target js
+          moon test --target native
+
+      - name: Test optional OpenBLAS / LAPACK native acceleration
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libopenblas0
+          MOONSCI_EXPECT_BLAS=1 moon test blas --target native
+
+      - name: Test native-opt (-O3 -march=native) release build
+        run: ./scripts/build_native_opt.sh test
+
+      - name: Setup Python for SciPy / NumPy / mpmath cross-verification
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install reference libraries (numpy, scipy, mpmath)
+        run: python3 -m pip install --upgrade pip numpy scipy mpmath
+
+      - name: Run automated numerical cross-verification vs SciPy / NumPy / mpmath
+        run: python3 scripts/verify_reference.py --target wasm-gc
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install & build Starlight MDX docs
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+
+  llvm-nightly:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit nightly toolchain (LLVM backend)
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s nightly
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build & test with --target llvm --release
+        run: |
+          moon update
+          ./scripts/build_native_opt.sh llvm test

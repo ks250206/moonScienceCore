@@ -1,0 +1,36 @@
+---
+title: matrix — Mat3・密行列・ゼロコピー View
+description: ks250206/moonScienceCore/matrix の API リファレンス。スタック指向 3x3 Mat3、連続メモリ行優先 Matrix、メモリ明示確保 mat_mul_into、ゼロコピー MatrixView。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/matrix`
+
+`matrix` パッケージは、結晶格子行列や 3D 回転行列向けのゼロヒープ確保 3×3 型 `Mat3`、連続メモリ行優先の密行列 `Matrix { rows, cols, data : FixedArray[Double] }`、および部分行列へのゼロコピー参照 `MatrixView` を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn matrix_example() -> Unit raise @numeric.NumericError {
+  let a = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  let b = @matrix.Matrix::from_rows([[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]])
+  let c = a.mat_mul(b) // 2x2 [[58, 64], [139, 154]]
+  let view = a.view(0, 1, 2, 2) // ゼロコピー部分行列 View
+  println("c[0,0] = \{c.get(0, 0)}, view[1,1] = \{view.get(1, 1)}")
+}
+```
+
+---
+
+## 型・メソッド一覧
+
+| 型 | 主なメソッド | 説明 |
+| --- | --- | --- |
+| **`Mat3`** | `new`, `zero`, `identity`, `diag`, `from_rows`, `from_cols`, `row`, `col`, `Add`/`Sub`/`Neg`/`Mul`, `scale`, `transpose`, `trace`, `det`, `inv`, `mul_vec3`, `solve`, `frobenius_norm`, `to_matrix`, `approx_eq` | 9 スカラーフィールドの 3×3 行列（余因子逆行列・3×3 連立一次方程式を高速処理） |
+| **`Matrix`** | `new`, `from_fixed`, `from_rows`, `zeros`, `ones`, `identity`, `diag`, `from_fn`, `shape`, `get`, `with_set`, `set_in_place`, `get_row`, `get_col`, `transpose`, `add`, `sub`, `Neg`, `scale`, `mat_mul`, `mat_mul_into`, `mat_vec`, `mul_vector`, `trace`, `frobenius_norm`, `norm_1`, `norm_inf`, `is_symmetric`, `view`, `approx_eq` | 行優先密行列（`ikj` キャッシュ効率乗算・メモリ再利用 `mat_mul_into` 対応） |
+| **`MatrixView`** | `rows`, `cols`, `get`, `subview`, `to_matrix` | 親配列を共有するストライド付きゼロコピー読み取りビュー |

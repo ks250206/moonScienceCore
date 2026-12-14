@@ -1,0 +1,141 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/units"
+
+import {
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const ANGSTROM_TO_M : Double = 1.0e-10
+
+pub const ATM_TO_PA : Double = 101325.0
+
+pub const ATOMIC_MASS_UNIT : Double = 1.66053906660e-27
+
+pub const AVOGADRO : Double = 6.02214076e23
+
+pub const BAR_TO_PA : Double = 1.0e5
+
+pub const BOHR_RADIUS : Double = 5.29177210903e-11
+
+pub const BOLTZMANN_K : Double = 1.380649e-23
+
+pub const ELECTRON_MASS : Double = 9.1093837015e-31
+
+pub const ELEMENTARY_CHARGE : Double = 1.602176634e-19
+
+pub const EV_TO_J : Double = 1.602176634e-19
+
+pub const FARADAY : Double = 96485.33212331001
+
+pub const GAS_CONSTANT_R : Double = 8.31446261815324
+
+pub const HARTREE_TO_EV : Double = 27.211386245988
+
+pub const HBAR : Double = 1.0545718176461565e-34
+
+pub const NM_TO_M : Double = 1.0e-9
+
+pub const PLANCK_H : Double = 6.62607015e-34
+
+pub const PROTON_MASS : Double = 1.67262192369e-27
+
+pub const SPEED_OF_LIGHT : Double = 299792458.0
+
+pub const VACUUM_PERMITTIVITY : Double = 8.8541878128e-12
+
+pub fn angstroms(Double) -> Quantity
+
+pub fn celsius_to_kelvin(Double) -> Double
+
+pub fn deg_to_rad(Double) -> Double
+
+pub fn electron_volts(Double) -> Quantity
+
+pub fn ev_to_joule(Double) -> Double
+
+pub fn ev_to_wavelength_nm(Double) -> Double raise @numeric.NumericError
+
+pub fn ev_to_wavenumber_cm1(Double) -> Double
+
+pub fn farads(Double) -> Quantity
+
+pub fn gigapascals(Double) -> Quantity
+
+pub fn hertz(Double) -> Quantity
+
+pub fn joule_to_ev(Double) -> Double
+
+pub fn joules(Double) -> Quantity
+
+pub fn kelvin(Double) -> Quantity
+
+pub fn kelvin_to_celsius(Double) -> Double
+
+pub fn kilograms(Double) -> Quantity
+
+pub fn meters(Double) -> Quantity
+
+pub fn nanometers(Double) -> Quantity
+
+pub fn ohms(Double) -> Quantity
+
+pub fn pascals(Double) -> Quantity
+
+pub fn rad_to_deg(Double) -> Double
+
+pub fn seconds(Double) -> Quantity
+
+pub fn wavelength_angstrom_to_kev(Double) -> Double raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Dimension {
+  length : Int32
+  mass : Int32
+  time : Int32
+  current : Int32
+  temperature : Int32
+  amount : Int32
+  luminous : Int32
+}
+pub fn Dimension::amount_dim() -> Self
+pub fn Dimension::capacitance_dim() -> Self
+pub fn Dimension::current_dim() -> Self
+pub fn Dimension::dimensionless() -> Self
+pub fn Dimension::div(Self, Self) -> Self
+pub fn Dimension::energy_dim() -> Self
+pub fn Dimension::force_dim() -> Self
+pub fn Dimension::frequency_dim() -> Self
+pub fn Dimension::is_dimensionless(Self) -> Bool
+pub fn Dimension::length_dim() -> Self
+pub fn Dimension::mass_dim() -> Self
+pub fn Dimension::mul(Self, Self) -> Self
+pub fn Dimension::pow(Self, Int32) -> Self
+pub fn Dimension::pressure_dim() -> Self
+pub fn Dimension::resistance_dim() -> Self
+pub fn Dimension::temperature_dim() -> Self
+pub fn Dimension::time_dim() -> Self
+pub fn Dimension::voltage_dim() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Quantity {
+  value : Double
+  dim : Dimension
+}
+pub fn Quantity::add(Self, Self) -> Self raise @numeric.NumericError
+pub fn Quantity::in_unit(Self, Self) -> Double raise @numeric.NumericError
+pub fn Quantity::new(Double, Dimension) -> Self
+pub fn Quantity::scalar(Double) -> Self
+pub fn Quantity::scale(Self, Double) -> Self
+pub fn Quantity::sub(Self, Self) -> Self raise @numeric.NumericError
+pub impl Div for Quantity
+pub impl Mul for Quantity
+pub impl Neg for Quantity
+
+// Type aliases
+
+// Traits

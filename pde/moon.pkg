@@ -1,0 +1,11 @@
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/sparse",
+  "ks250206/moonScienceCore/mesh",
+}
+
+import {
+  "moonbitlang/core/math",
+} for "test"

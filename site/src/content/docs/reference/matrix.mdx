@@ -1,0 +1,74 @@
+---
+title: matrix — Mat3, Row-Major Matrix & MatrixView
+description: API reference for ks250206/moonScienceCore/matrix covering stack-friendly Mat3, contiguous row-major Matrix, explicit-allocation mat_mul_into, and zero-copy MatrixView.
+---
+
+**Package:** `ks250206/moonScienceCore/matrix`
+
+The `matrix` package provides a stack-allocated $3 \times 3$ matrix (`Mat3`) for crystallographic metric tensors and 3D transforms, a contiguous row-major dense `Matrix { rows, cols, data : FixedArray[Double] }` with cache-friendly `ikj` multiplication and explicit-allocation kernels, and a zero-copy strided `MatrixView`.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn matrix_example() -> Unit raise @numeric.NumericError {
+  let a = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  let b = @matrix.Matrix::from_rows([[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]])
+  let c = a.mat_mul(b) // 2x2 matrix [[58, 64], [139, 154]]
+
+  // Zero-copy view into columns 1..2
+  let view = a.view(0, 1, 2, 2)
+  println("c[0,0] = \{c.get(0, 0)}, view[1,1] = \{view.get(1, 1)}")
+}
+```
+
+---
+
+## Types Reference
+
+### `Mat3`
+
+9 scalar fields (`m00`..`m22`) with zero heap allocation. Implements `Add`, `Sub`, `Neg`, `Mul`, `Eq`, and `Debug`.
+
+| Method | Description |
+| --- | --- |
+| `new`, `zero`, `identity`, `diag`, `from_rows`, `from_cols` | Constructors from scalars or `Vec3` rows/columns. |
+| `row`, `col`, `transpose`, `scale`, `trace`, `det` | Accessors and invariants. |
+| `inv`, `solve`, `mul_vec3` | Analytic cofactor inverse, $3 \times 3$ linear solve, and `Mat3 * Vec3`. |
+| `frobenius_norm`, `to_matrix`, `approx_eq` | Norm, conversion to `Matrix`, and approximate equality. |
+
+---
+
+### `Matrix`
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Matrix {
+  rows : Int
+  cols : Int
+  data : FixedArray[Double]
+}
+```
+
+| Category | Methods |
+| --- | --- |
+| **Constructors** | `new`, `from_fixed`, `from_rows`, `zeros`, `ones`, `identity`, `diag`, `from_fn`, `copy` |
+| **Inspection** | `rows`, `cols`, `shape`, `is_square`, `is_symmetric`, `get`, `unsafe_get`, `get_row`, `get_col`, `to_rows` |
+| **Mutation** | `with_set` (functional copy), `set_in_place`, `unsafe_set` |
+| **Algebra** | `add`, `sub`, `Neg`, `scale`, `transpose`, `mat_mul`, `mat_mul_into` (explicit allocation), `mat_vec`, `mul_vector` |
+| **Norms & Trace** | `trace`, `frobenius_norm` (overflow-safe), `norm_1`, `norm_inf`, `approx_eq` |
+| **Views** | `view(r0, c0, nrows, ncols) -> MatrixView` |
+
+---
+
+### `MatrixView`
+
+Zero-copy read-only view referencing an underlying `FixedArray[Double]` with `(row_offset, col_offset, rows, cols, stride)`. Supports `rows`, `cols`, `get`, nested `subview`, and `to_matrix` materialization.

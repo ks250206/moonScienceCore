@@ -1,0 +1,90 @@
+---
+title: signal — 平滑化・ベースライン・ピーク検出・フィルタ・ウェーブレット
+description: ks250206/moonScienceCore/signal の API リファレンス。scipy.signal と pybaselines を Pure MoonBit で統合。ピーク関数、Savitzky-Golay、7 種のベースライン補正、プロミネンス・FWHM ピーク検出、畳み込み、デコンボリューション、Butterworth IIR、Welch PSD、STFT、ウェーブレット。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/signal`
+
+`signal` パッケージは Python の `scipy.signal` と `pybaselines` の実験分光向け主要機能を Pure MoonBit に統合したものです。XPS・XRD・Raman・XAFS・NMR で共通利用でき、実験解析コードの重複実装を大幅に削減します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn signal_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, 100.0, 201)
+  let y = x.map(fn(t) {
+    10.0 + 0.1 * t + @signal.gaussian(t, 80.0, 35.0, 3.0) + @signal.lorentzian(t, 50.0, 70.0, 2.5)
+  })
+  let bl = @signal.baseline_als(y, lam=1.0e5, p=0.005)
+  let smooth = @signal.savgol_filter(bl.corrected, 9, 2)
+  let peaks = @signal.find_peaks(smooth, prominence=1.0, distance=15)
+  println("found \{peaks.length()} peaks; first width = \{peaks[0].width} samples")
+}
+```
+
+---
+
+## ピーク・線型関数
+
+| 関数 | シグネチャ | 説明 |
+| --- | --- | --- |
+| `gaussian` | `(x, amplitude, center, sigma) -> Double` | 単位面積正規化ガウス関数 × `amplitude` |
+| `lorentzian` | `(x, amplitude, center, gamma) -> Double` | 単位面積正規化ローレンツ関数（HWHM $\gamma$） |
+| `voigt` | `(x, amplitude, center, sigma, gamma) -> Double raise NumericError` | Faddeeva 関数 `@special.voigt_profile` による厳密フォークト関数 |
+| `pseudo_voigt` | `(x, amplitude, center, sigma, fraction) -> Double` | 共通 HWHM `sigma` による $(1-\eta)G + \eta L$ 擬似フォークト |
+| `doniach_sunjic` | `(x, amplitude, center, gamma, alpha) -> Double` | 金属 XPS 内殻スペクトル向けの非対称 Doniach–Šunjić 関数（$\alpha \in [0, 1)$） |
+
+---
+
+## 平滑化・数値微分
+
+| 関数 | 説明 |
+| --- | --- |
+| `savgol_coeffs(window_length, polyorder, deriv?, delta?)` | Vandermonde 擬似逆行列による Savitzky–Golay FIR カーネル。 |
+| `savgol_filter(y, window_length, polyorder, deriv?, delta?)` | SciPy `mode='interp'` 多項式端点による多項式平滑化および $d$ 階微分。 |
+| `savgol_filter_xy(x, y, window_length, polyorder, deriv?)` | 不等間隔・降順の物理座標 $x$ に対応した局所多項式 Savitzky–Golay 平滑化および $d$ 階微分。 |
+| `gaussian_filter1d(y, sigma, truncate?)` | 1D ガウシアンカーネル平滑化。 |
+| `median_filter1d(y, kernel_size)` | スパイク・宇宙線ノイズ除去向けメディアンフィルタ。 |
+
+---
+
+## ベースライン補正（`BaselineResult`）
+
+7 種類すべての推定器が `BaselineResult { baseline, corrected, n_iter, converged }` を返します。
+
+| 関数 | 手法・適用分野 |
+| --- | --- |
+| `baseline_als(y, lam?, p?, max_iter?, tol?)` | Eilers–Boelens 非対称最小二乗（ALS）。五重対角 Whittaker $LDL^T$ により 1 反復 $O(N)$。 |
+| `baseline_arpls(y, lam?, max_iter?, tol?)` | Baek らによる非対称再重み付け罰則付き最小二乗（arPLS、$O(N)$）。 |
+| `baseline_airpls(y, lam?, max_iter?, tol?)` | Zhang らによる適応反復再重み付け PLS（airPLS、$O(N)$）。 |
+| `baseline_snip(y, max_half_window?, lls?, decreasing?)` | Ryan らによる SNIP ピーククリッピング（LLS 変換オプション付き、XRD / EDS / $\gamma$ 線）。 |
+| `baseline_shirley(x, y, max_iter?, tol?, endpoint_avg?, smart?)` | XPS 向け反復 Proctor–Sherwood Shirley バックグラウンド（昇順・降順の結合エネルギー軸、端点平均化 `endpoint_avg`・Smart Shirley 制限 `smart` に対応）。 |
+| `baseline_tougaard(x, y, b?, c?, d?, endpoint_avg?)` | XPS 向けユニバーサル Tougaard 非弾性散乱バックグラウンド（$D=0$ は $B T / (C + T^2)^2$、3 パラメータ $D>0$ は $B T / [(C - T^2)^2 + D T^2]$、端点平均化対応）。 |
+| `baseline_modpoly(x, y, poly_order?, max_iter?, tol?)` | Lieber–Mahadevan-Jansen 修正多項式ベースライン（Raman / 蛍光バックグラウンド）。 |
+
+---
+
+## ピーク検出
+
+`find_peaks(y, height?, threshold?, distance?, prominence?, rel_height?) -> Array[PeakInfo]`
+
+高さ降順の距離フィルタと線形補間ピーク幅（既定 `rel_height = 0.5` で FWHM）を計算し、`PeakInfo { index, height, prominence, left_base, right_base, width, width_height, left_ip, right_ip }` を返します。
+
+---
+
+## 畳み込み・デコンボリューション・フィルタ・PSD・ウェーブレット
+
+| カテゴリ | 関数 |
+| --- | --- |
+| **畳み込み・相関** | `convolve`, `fft_convolve`（$O(N\log N)$）, `correlate`, `autocorrelate`, `convolve2d`, `fft_convolve2d`（`ConvolveMode::Full \| Same \| Valid`） |
+| **2D 顕微画像フィルタ（AFM/SEM）** | `gaussian_filter2d(image, sigma_y, sigma_x?, truncate?)`, `median_filter2d(image, kernel_h, kernel_w?)`（鏡像反射境界） |
+| **デコンボリューション** | `deconvolve_wiener(observed, psf, noise_to_signal)`, `deconvolve_richardson_lucy(observed, psf, iterations?)` |
+| **デジタルフィルタ** | `lfilter(b, a, x)`, `filtfilt(b, a, x)`（ゼロ位相・奇対称パディング）, `butter_lowpass`, `butter_highpass`, `butter_bandpass`, `firwin_lowpass` |
+| **周波数・時間周波数解析** | `periodogram`, `welch(x, fs?, nperseg?, noverlap?)`, `stft(x, nperseg?, noverlap?)` |
+| **ウェーブレット** | `dwt_haar` / `idwt_haar`, `wavedec_haar`（多レベル分解）, `dwt_db4` / `idwt_db4`（Daubechies-4）, `cwt_ricker`, `cwt_morlet`（複素 Morlet CWT） |

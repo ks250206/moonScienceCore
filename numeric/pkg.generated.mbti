@@ -1,0 +1,89 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/numeric"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const CBRT_EPS : Double = 6.0554544523933429e-6
+
+pub const DEFAULT_ATOL : Double = 1.0e-12
+
+pub const DEFAULT_RTOL : Double = 1.0e-9
+
+pub const E : Double = 2.71828182845904523536
+
+pub const EPSILON : Double = 2.220446049250313e-16
+
+pub const LN_10 : Double = 2.30258509299404568402
+
+pub const LN_2 : Double = 0.69314718055994530942
+
+pub const PI : Double = 3.14159265358979323846
+
+pub const SQRT_2 : Double = 1.41421356237309504880
+
+pub const SQRT_EPS : Double = 1.4901161193847656e-8
+
+pub const SQRT_PI : Double = 1.77245385090551602730
+
+pub const TAU : Double = 6.28318530717958647692
+
+pub fn all_close(Array[Double], Array[Double], rtol? : Double, atol? : Double) -> Bool
+
+pub fn approx_eq(Double, Double, rtol? : Double, atol? : Double) -> Bool
+
+pub fn central_diff((Double) -> Double, Double, h? : Double) -> Double
+
+pub fn clamp(Double, Double, Double) -> Double
+
+pub fn cumtrapz(Array[Double], Array[Double]) -> Array[Double] raise NumericError
+
+pub fn diff(Array[Double]) -> Array[Double]
+
+pub fn dot_kahan(Array[Double], Array[Double]) -> Double raise NumericError
+
+pub fn gradient_1d(Array[Double], Array[Double]) -> Array[Double] raise NumericError
+
+pub fn hypot(Double, Double) -> Double
+
+pub fn is_finite(Double) -> Bool
+
+pub fn kahan_sum(Array[Double]) -> Double
+
+pub fn linspace(Double, Double, Int32, endpoint? : Bool) -> Array[Double] raise NumericError
+
+pub fn log_sum_exp(Array[Double]) -> Double raise NumericError
+
+pub fn logspace(Double, Double, Int32, base? : Double) -> Array[Double] raise NumericError
+
+pub fn neumaier_sum(Array[Double]) -> Double
+
+pub fn numerical_gradient((Array[Double]) -> Double, Array[Double], rel_step? : Double) -> Array[Double]
+
+pub fn numerical_jacobian((Array[Double]) -> Array[Double], Array[Double], rel_step? : Double) -> Array[Array[Double]]
+
+pub fn sign(Double) -> Double
+
+pub fn trapz(Array[Double], Array[Double]) -> Double raise NumericError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+pub impl Show for NumericError
+
+// Types and methods
+
+// Type aliases
+
+// Traits

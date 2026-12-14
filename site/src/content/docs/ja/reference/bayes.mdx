@@ -1,0 +1,41 @@
+---
+title: bayes — ガウス過程・ベイズ最適化・TPE・MCMC
+description: ks250206/moonScienceCore/bayes の API リファレンス。ガウス過程回帰（RBF/Matern + 自動ハイパーパラメータ最適化）、ベイズ最適化（EI/LCB）、Optuna 方式 TPE、Metropolis-Hastings MCMC。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/bayes`
+
+`bayes` パッケージは確率的サロゲートモデリングおよびブラックボックス最適化を提供します。Cholesky 厳密解法による **ガウス過程回帰**（`Rbf`, `Matern32`, `Matern52` + 周辺対数尤度最大化による自動チューニング）、獲得関数（`ExpectedImprovement`, `LowerConfidenceBound`）付き **ベイズ最適化**、Optuna 方式 **Tree-structured Parzen Estimator（TPE）**、および汎用 **Metropolis–Hastings MCMC** を実装しています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn bayes_example() -> Unit raise @numeric.NumericError {
+  let obj = fn(p : Array[Double]) {
+    (p[0] - 0.7) * (p[0] - 0.7) + (p[1] + 0.3) * (p[1] + 0.3)
+  }
+  // ガウス過程ベイズ最適化（Expected Improvement）
+  let bo = @bayes.bayesian_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_init=8, n_iter=20)
+  // Optuna 方式 TPE 最適化
+  let tpe = @bayes.tpe_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_trials=80)
+  println("BO best = \{bo.best_y}, TPE best = \{tpe.best_y}")
+}
+```
+
+## リファレンス
+
+| シンボル | 説明 |
+| --- | --- |
+| `GaussianProcess::fit(x_train, y_train, kernel?, noise_var?)` | 厳密 Cholesky ガウス過程回帰（`Rbf`, `Matern32`, `Matern52`）。`predict_one`, `predict`, `log_marginal_likelihood` を提供。 |
+| `GaussianProcess::fit_auto(x_train, y_train, family?, optimize_noise?)` | 多初期点 Nelder–Mead による周辺対数尤度最大化で `length_scale`・`signal_var`・`noise_var` を自動調整。 |
+| `bayesian_optimize(f, lower, upper, n_init?, n_iter?, kernel?, acquisition?, seed?)` | `ExpectedImprovement` / `LowerConfidenceBound` 獲得関数による GP ベイズ最適化。 |
+| `tpe_optimize(f, lower, upper, n_trials?, n_startup?, gamma?, seed?)` | 一様事前分布混合と Silverman 帯域幅を用いた Bergstra / Optuna 方式 TPE（密度比 $l(x)/g(x)$ 最大化）。 |
+| `tpe_optimize_multivariate` | パラメータ相関を捉える全共分散 Cholesky 多変量ガウス混合 KDE による多変量 TPE。 |
+| `tpe_optimize_mixed` / `tpe_optimize_pruned` | 連続（線形/対数 `Float`）・離散整数（`Int`）・カテゴリ（`Categorical`）混合空間（`SearchDim`）の多変量 TPE および早期打ち切り Pruning（`MedianPruner` / `SuccessiveHalvingPruner`）。 |
+| `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | `McmcChain { samples, means, stds, acceptance_rate }` を返す汎用 MCMC サンプラ。 |

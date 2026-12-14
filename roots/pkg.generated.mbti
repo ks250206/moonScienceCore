@@ -1,0 +1,45 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/roots"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bisect((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult raise @numeric.NumericError
+
+pub fn brentq((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult raise @numeric.NumericError
+
+pub fn broyden((Array[Double]) -> Array[Double], Array[Double], tol? : Double, max_iter? : Int32) -> MultiRootResult raise @numeric.NumericError
+
+pub fn newton((Double) -> Double, Double, df? : (Double) -> Double, tol? : Double, max_iter? : Int32) -> RootResult
+
+pub fn newton_system((Array[Double]) -> Array[Double], Array[Double], jac? : (Array[Double]) -> @matrix.Matrix, tol? : Double, max_iter? : Int32) -> MultiRootResult raise @numeric.NumericError
+
+pub fn secant((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct MultiRootResult {
+  x : Array[Double]
+  fval : Array[Double]
+  residual_norm : Double
+  n_iter : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct RootResult {
+  root : Double
+  fval : Double
+  n_iter : Int32
+  converged : Bool
+}
+
+// Type aliases
+
+// Traits

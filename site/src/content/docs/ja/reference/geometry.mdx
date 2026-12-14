@@ -1,0 +1,37 @@
+---
+title: geometry — クォータニオン・回転・座標変換
+description: ks250206/moonScienceCore/geometry の API リファレンス。単位クォータニオン（SLERP・Shepperd 変換）、Rodrigues 回転行列、Transform3D、球面/円筒座標変換。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/geometry`
+
+`geometry` パッケージは、`@vector.Vec3`・`@matrix.Mat3` 上に構築された 3D 姿勢・座標変換プリミティブ（単位クォータニオン、SLERP 球面線形補間、Rodrigues 回転行列、剛体/アフィン変換 `Transform3D`、球面・円筒座標変換）を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn geometry_example() -> Unit raise @numeric.NumericError {
+  let q = @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_z(), @numeric.PI * 0.5)
+  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // ~= (0, 1, 0)
+  let mid_q = @geometry.Quaternion::identity().slerp(q, 0.5)
+  let tf = @geometry.Transform3D::from_rotation_translation(mid_q, @vector.Vec3::new(1.0, 2.0, 3.0))
+  let p = tf.apply(rotated)
+  println("p = (\{p.x}, \{p.y}, \{p.z})")
+}
+```
+
+---
+
+## 型・関数一覧
+
+| シンボル | 説明 |
+| --- | --- |
+| **`Quaternion`** | `new`, `identity`, `norm`, `normalize`, `conj`, `inv`, `Mul`（Hamilton 積）, `from_axis_angle`, `from_euler_zyx`, `from_rotation_matrix`（Shepperd 法）, `to_rotation_matrix`, `rotate_vec3`, `slerp` |
+| **`Transform3D`** | `identity`, `from_rotation_translation`, `apply`, `compose`, `inverse`（$x' = A x + t$） |
+| **回転・座標変換** | `rodrigues_rotation(axis, angle)`, `spherical_to_cartesian`, `cartesian_to_spherical`, `cylindrical_to_cartesian`, `cartesian_to_cylindrical` |

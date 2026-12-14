@@ -1,0 +1,83 @@
+---
+title: optimize — LM・TRF・BFGS・L-BFGS-B・LP・QP・SQP・DE
+description: ks250206/moonScienceCore/optimize の API リファレンス。ロバスト損失付き Levenberg-Marquardt / Trust-Region Reflective、BFGS、L-BFGS-B、Nelder-Mead、Brent 1D、二段階単体法 LP、有効制約法 QP、SQP、差分進化。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/optimize`
+
+`optimize` パッケージは 1 次元最小化、非線形最小二乗法、ボックス制約付き最適化、線形計画（LP）、二次計画（QP）、一般非線形制約付き最適化（SQP）、および大域的進化計算（差分進化）を構造化された数値診断（`OptimizeResult`、`LeastSquaresResult`、`TerminationReason`）付きで提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn optimize_example() -> Unit raise @numeric.NumericError {
+  // 外れ値に強い Cauchy ロバスト損失による非線形最小二乗
+  let ts = @numeric.linspace(0.0, 4.0, 25)
+  let ys = ts.map(fn(t) { 2.5 * @math.exp(-1.3 * t) + 0.5 })
+  let res = @optimize.levenberg_marquardt(
+    fn(p) {
+      Array::makei(ts.length(), fn(i) {
+        p[0] * @math.exp(-p[1] * ts[i]) + p[2] - ys[i]
+      })
+    },
+    [1.0, 0.5, 0.0],
+    loss=@optimize.LossFunction::Cauchy(0.5),
+  )
+  println("converged = \{res.converged}, x = \{res.x}, cost = \{res.cost}")
+}
+```
+
+---
+
+## ロバスト損失関数
+
+`levenberg_marquardt` および `trust_region_reflective` は、残差 $r_i(x)$ に対して
+
+$$\Phi(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)$$
+
+を重み $w_i = \rho'(r_i^2)$ の反復再重み付け最小二乗法（IRLS）で最小化します。
+
+| `LossFunction` | $z = r^2$ に対する $\rho(z)$ | 用途 |
+| --- | --- | --- |
+| `Linear` | $z$ | 通常のガウス雑音最小二乗 |
+| `SoftL1(c)` | $2 c^2 (\sqrt{1 + z/c^2} - 1)$ | 穏やかな外れ値向けの滑らかな $L_1$ 近似 |
+| `Huber(delta)` | $z$（$z \le \delta^2$）、$2\delta\sqrt{z} - \delta^2$（それ以外） | 標準的な Huber M 推定量 |
+| `Cauchy(c)` | $c^2 \ln(1 + z/c^2)$ | 宇宙線スパイク・強い外れ値の抑制 |
+| `Arctan(c)` | $c^2 \arctan(z/c^2)$ | 有界影響関数による極端な外れ値の除去 |
+
+---
+
+## ソルバ一覧
+
+### 非線形最小二乗法
+
+| 関数 | 説明 |
+| --- | --- |
+| `levenberg_marquardt(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Marquardt 対角スケーリング、境界安全有限差分、アクティブ境界凍結、変数スケール `x_scale`、IRLS ロバスト損失を備えた LM 法。最終ヤコビアンを含む `LeastSquaresResult` を返します。 |
+| `trust_region_reflective(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Powell ドッグレッグ / SVD Gauss–Newton による適応信頼領域半径 $\Delta$・境界安全有限差分・アクティブ境界凍結・`x_scale` 対応 TRF 法。 |
+| `nnls(a, b, free_cols?, tol?, max_iter?)` | Lawson–Hanson 有効制約法による非負最小二乗 $\min \|Ax - b\|_2^2$ s.t. $x_j \ge 0$（EIS DRT / XANES LCF 向けの自由変数列 `free_cols` 対応）。 |
+
+### スカラー・無制約・ボックス制約最適化
+
+| 関数 | 説明 |
+| --- | --- |
+| `brent_minimize(f, a, b, tol?, max_iter?)` | 黄金分割と放物線補間を組み合わせた 1 次元 Brent 最小化。 |
+| `nelder_mead(f, x0, tol?, max_iter?)` | 勾配不要の Nelder–Mead 単体探索。 |
+| `bfgs(f, x0, grad?, gtol?, max_iter?)` | Armijo バックトラッキングと曲率ガードを備えた準ニュートン BFGS 法。 |
+| `l_bfgs_b(f, x0, bounds, grad?, m?, gtol?, max_iter?)` | 記憶制限 BFGS にボックス制約（`Bounds::new(lower, upper)`）と射影勾配収束判定を組み合わせた解法。 |
+
+### 線形・二次・非線形制約付き計画・大域最適化
+
+| 関数 | 最適化問題 |
+| --- | --- |
+| `linprog(c, a_ub, b_ub, a_eq?, b_eq?, max_iter?)` | Bland 規則付き二段階単体法: $\min c^T x$ s.t. $A_{\text{ub}} x \le b_{\text{ub}},\; A_{\text{eq}} x = b_{\text{eq}},\; x \ge 0$。 |
+| `linprog_bounded(c, a_ub, b_ub, bounds, a_eq?, b_eq?, max_iter?)` | 負の変数・自由変数・上下限制約に対応する一般線形計画。 |
+| `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | 主有効制約法 QP: $\min \frac{1}{2} x^T H x + c^T x$（線形等式・不等式制約付き）。 |
+| `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Powell 減衰ラグランジュ BFGS ヘッシアン、QP 部分問題、$L_1$ メリット関数直線探索による逐次二次計画法（SQP）。 |
+| `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | 多峰性の XRR / EIS / リートベルト精密化などに適した大域的差分進化法。 |

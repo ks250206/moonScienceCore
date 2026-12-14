@@ -1,0 +1,125 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/linalg"
+
+import {
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn cholesky(@matrix.Matrix) -> CholeskyResult raise @numeric.NumericError
+
+pub fn cholesky_solve(CholeskyResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn cond(@matrix.Matrix) -> Double raise @numeric.NumericError
+
+pub fn det(@matrix.Matrix) -> Double raise @numeric.NumericError
+
+pub fn eig(@matrix.Matrix, max_iter? : Int32) -> EigResult raise @numeric.NumericError
+
+pub fn eig_values(@matrix.Matrix, max_iter? : Int32) -> Array[@complex.Complex] raise @numeric.NumericError
+
+pub fn eigh(@matrix.Matrix, max_sweeps? : Int32) -> EighResult raise @numeric.NumericError
+
+pub fn eigh_generalized(@matrix.Matrix, @matrix.Matrix) -> EighResult raise @numeric.NumericError
+
+pub fn expm(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn inv(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn lstsq(@matrix.Matrix, Array[Double], rcond? : Double) -> LstsqResult raise @numeric.NumericError
+
+pub fn lu(@matrix.Matrix) -> LuResult raise @numeric.NumericError
+
+pub fn lu_solve(LuResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn null_space(@matrix.Matrix, rcond? : Double) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn pinv(@matrix.Matrix, rcond? : Double) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn qr(@matrix.Matrix) -> QrResult raise @numeric.NumericError
+
+pub fn qr_solve(QrResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn rank(@matrix.Matrix, rcond? : Double) -> Int32 raise @numeric.NumericError
+
+pub fn schur(@matrix.Matrix, max_iter? : Int32) -> SchurResult raise @numeric.NumericError
+
+pub fn solve(@matrix.Matrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_matrix(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn solve_symmetric_pentadiagonal(Array[Double], Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_tridiagonal(Array[Double], Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_vector(@matrix.Matrix, @vector.Vector) -> @vector.Vector raise @numeric.NumericError
+
+pub fn sqrtm(@matrix.Matrix, max_iter? : Int32) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn svd(@matrix.Matrix, max_sweeps? : Int32) -> SvdResult raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct CholeskyResult {
+  l : @matrix.Matrix
+}
+pub fn CholeskyResult::new(@matrix.Matrix) -> Self
+
+pub struct EigResult {
+  eigenvalues : Array[@complex.Complex]
+  eigenvectors : Array[Array[@complex.Complex]]
+}
+
+#derive(@debug.Debug)
+pub struct EighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.Matrix
+}
+pub fn EighResult::new(Array[Double], @matrix.Matrix) -> Self
+
+#derive(@debug.Debug)
+pub struct LstsqResult {
+  x : Array[Double]
+  residual_norm : Double
+  rank : Int32
+  singular_values : Array[Double]
+}
+
+#derive(@debug.Debug)
+pub struct LuResult {
+  l : @matrix.Matrix
+  u : @matrix.Matrix
+  perm : Array[Int32]
+  sign : Double
+}
+
+#derive(@debug.Debug)
+pub struct QrResult {
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+}
+pub fn QrResult::new(@matrix.Matrix, @matrix.Matrix) -> Self
+
+pub struct SchurResult {
+  t : @matrix.Matrix
+  z : @matrix.Matrix
+  eigenvalues : Array[@complex.Complex]
+}
+
+#derive(@debug.Debug)
+pub struct SvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+}
+pub fn SvdResult::new(@matrix.Matrix, Array[Double], @matrix.Matrix) -> Self
+
+// Type aliases
+
+// Traits

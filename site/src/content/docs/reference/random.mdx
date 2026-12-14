@@ -1,0 +1,38 @@
+---
+title: random — Xoshiro256**, Distributions, LHS & Sobol
+description: API reference for ks250206/moonScienceCore/random covering deterministic Xoshiro256** PRNG, continuous/discrete distributions, Latin Hypercube Sampling, and Sobol quasi-random sequences.
+---
+
+**Package:** `ks250206/moonScienceCore/random`
+
+The `random` package implements reproducible scientific random number generation: SplitMix64-seeded **Xoshiro256\*\***, Box–Muller normal, Marsaglia–Tsang Gamma/Beta, Exponential, Poisson, Bernoulli, Fisher–Yates shuffle, **Latin Hypercube Sampling (LHS)**, and 32-bit Gray-code **Sobol low-discrepancy sequences** (Joe–Kuo direction numbers up to 10D).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit, deterministic across all targets |
+
+## Quick Start
+
+```moonbit
+fn random_example() -> Unit raise @numeric.NumericError {
+  let rng = @random.Rng::new(42UL)
+  let samples = rng.normal_array(1000, mean=0.0, std=1.0)
+  let lhs = @random.latin_hypercube(32, 3, rng)
+  let sobol = @random.SobolSeq::new(2)
+  let qmc = sobol.take(512)
+  println("normal = \{samples.length()}, lhs = \{lhs.length()}, sobol = \{qmc.length()}")
+}
+```
+
+## Reference
+
+| Type / Function | Description |
+| --- | --- |
+| `Rng::new(seed)` | Seeded Xoshiro256\*\* generator. |
+| `uniform`, `uniform_range`, `int_range`, `uniform_array` | Uniform variates with 53-bit mantissa precision. |
+| `normal`, `normal_array`, `exponential`, `gamma`, `beta`, `poisson`, `bernoulli` | Standard scientific probability distributions. |
+| `shuffle` | In-place Fisher–Yates permutation. |
+| `latin_hypercube(n_samples, dim, rng)` | Stratified LHS design in $[0, 1)^d$. |
+| `SobolSeq::new(dim)` / `next()` / `take(n)` | Low-discrepancy Sobol quasi-Monte Carlo sequence ($1 \le d \le 10$). |

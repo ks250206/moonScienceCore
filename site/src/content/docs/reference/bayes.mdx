@@ -1,0 +1,41 @@
+---
+title: bayes — Gaussian Process, BayesOpt, TPE & MCMC
+description: API reference for ks250206/moonScienceCore/bayes covering Gaussian Process Regression (RBF/Matern), Bayesian Optimization (EI/LCB), Optuna-style TPE, and Metropolis-Hastings MCMC.
+---
+
+**Package:** `ks250206/moonScienceCore/bayes`
+
+The `bayes` package provides probabilistic surrogate modeling and black-box optimization: exact Cholesky **Gaussian Process Regression** (`Rbf`, `Matern32`, `Matern52`), **Bayesian Optimization** (`ExpectedImprovement`, `LowerConfidenceBound`), Optuna-style **Tree-structured Parzen Estimator (TPE)**, and general **Metropolis–Hastings MCMC** sampling.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn bayes_example() -> Unit raise @numeric.NumericError {
+  let obj = fn(p : Array[Double]) {
+    (p[0] - 0.7) * (p[0] - 0.7) + (p[1] + 0.3) * (p[1] + 0.3)
+  }
+  // GP Bayesian Optimization (Expected Improvement)
+  let bo = @bayes.bayesian_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_init=8, n_iter=20)
+  // Optuna-style TPE optimization
+  let tpe = @bayes.tpe_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_trials=80)
+  println("BO best = \{bo.best_y}, TPE best = \{tpe.best_y}")
+}
+```
+
+## Reference
+
+| Symbol | Description |
+| --- | --- |
+| `GaussianProcess::fit(x_train, y_train, kernel?, noise_var?)` | Exact Cholesky GP regression (`Rbf`, `Matern32`, `Matern52`) with `predict_one`, `predict`, and `log_marginal_likelihood`. |
+| `GaussianProcess::fit_auto(x_train, y_train, family?, optimize_noise?)` | Automatic hyperparameter tuning (`length_scale`, `signal_var`, `noise_var`) maximizing log marginal likelihood via multi-start Nelder–Mead. |
+| `bayesian_optimize(f, lower, upper, n_init?, n_iter?, kernel?, acquisition?, seed?)` | GP-based black-box minimizer with `ExpectedImprovement` and `LowerConfidenceBound` acquisitions. |
+| `tpe_optimize(f, lower, upper, n_trials?, n_startup?, gamma?, seed?)` | Bergstra / Optuna-style TPE maximizing KDE density ratio $l(x)/g(x)$ with uniform prior mixing and Silverman bandwidths. |
+| `tpe_optimize_multivariate` | Multivariate full-covariance Cholesky Gaussian mixture KDE TPE capturing parameter correlations. |
+| `tpe_optimize_mixed` / `tpe_optimize_pruned` | Mixed continuous (`Float` linear/log) + `Int` + `Categorical` (`SearchDim`) Multivariate TPE with early-stopping `MedianPruner` and `SuccessiveHalvingPruner`. |
+| `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | General MCMC sampler returning `McmcChain { samples, means, stds, acceptance_rate }`. |

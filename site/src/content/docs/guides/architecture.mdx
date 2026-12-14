@@ -1,0 +1,35 @@
+---
+title: Design Principles & Architecture
+description: Architectural rationale, 26-package layered acyclic dependency graph, error conventions, and Phases 1–6 completion summary for moonScienceCore.
+---
+
+## Architecture Philosophy
+
+In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up in **6 completed phases across 26 packages**:
+
+1. **Layer 1 (6 packages)** — Compact, strongly-typed mathematical primitives (`numeric`, `complex`, `vector`, `matrix`, `geometry`, `units`).
+2. **Layer 2 (12 packages)** — High-precision numerical algorithms (`linalg`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`).
+3. **Layer 3 (7 packages)** — Advanced scientific modeling & physics (`fit`, `autodiff`, `uncertainty`, `bayes`, `ode`, `mesh`, `pde`).
+4. **Phase 6 (1 package)** — General N-dimensional tensor computing (`tensor`).
+
+## Core Design Principles
+
+| Principle | Implementation in `moonScienceCore` |
+| --- | --- |
+| **Pure MoonBit** | Zero C, Python, or JavaScript FFI dependencies — depends strictly on `moonbitlang/core`. |
+| **Float64 First** | All scientific kernels operate in IEEE-754 `Double` with compensated sums and overflow-safe norms/divisions. |
+| **Static Typing First** | Concrete, monomorphic value types (`Complex`, `Vec3`, `Mat3`, `Matrix`, `Tensor`); no dynamic dtype erasure. |
+| **Explicit Allocation** | Immutable functional public APIs paired with explicit in-place kernels (`mat_mul_into`, `axpy_in_place`, `fft_in_place`). |
+| **Numerical Diagnostics** | Every solver returns structured convergence status, residual/gradient norms, rank/condition numbers, covariance, AIC/BIC, and confidence/credible intervals. |
+| **Cross-Platform** | Verified on `wasm-gc`, `wasm`, `js`, and `native` with `--deny-warn`. |
+
+## Implementation Status (Phases 1–6 Complete)
+
+| Phase | Scope | Packages | Status |
+| --- | --- | --- | --- |
+| **Phase 1** | Mathematical Foundation | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ Complete |
+| **Phase 2** | Experimental Analysis Core | `linalg`, `optimize`, `fft`, `signal`, `special`, `fit` | ✅ Complete |
+| **Phase 3** | Materials Design Core | `interpolate`, `roots`, `integrate`, `spatial`, `random` | ✅ Complete |
+| **Phase 4** | Statistics & Inverse Problems | `stats`, `autodiff`, `uncertainty`, `bayes` | ✅ Complete |
+| **Phase 5** | Physical Simulation | `sparse`, `ode`, `mesh`, `pde` | ✅ Complete |
+| **Phase 6** | General Tensor Computation | `tensor` (`NDArray`, Broadcasting, `matmul`, `tensordot`) | ✅ Complete |

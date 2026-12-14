@@ -1,0 +1,42 @@
+---
+title: interpolate — 線形・Cubic Spline・PCHIP・2D・RBF 補間
+description: ks250206/moonScienceCore/interpolate の API リファレンス。区分線形補間、C2 Cubic Spline（微分・積分対応）、単調 PCHIP、2D Bilinear・Bicubic、多項式付加 N 次元 RBF 散乱点補間。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/interpolate`
+
+`interpolate` パッケージは $O(\log N)$ 二分探索による 1D・2D および $N$ 次元散乱点補間を提供します。区分線形補間、三重対角ソルバによる $O(N)$ の $C^2$ **Cubic Spline**（`Natural` / `NotAKnot` / `Clamped` 境界、厳密 `deriv`・`deriv2`・`integrate` 対応）、分光データでオーバーシュートを起こさない形状保存単調 **PCHIP**（Fritsch–Carlson 法）、2D **Bilinear** / **Bicubic** 格子補間、および $N$ 次元 **RBF** 補間を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn interpolate_example() -> Unit raise @numeric.NumericError {
+  let xs = [0.0, 1.0, 2.5, 4.0, 5.0]
+  let ys = xs.map(fn(x) { x * x * x - 2.0 * x })
+  let sp = @interpolate.CubicSpline::new(xs, ys, bc=@interpolate.SplineBoundary::NotAKnot)
+  let val = sp.eval(1.7)
+  let slope = sp.deriv(1.7)
+  let area = sp.integrate(0.0, 4.0)
+
+  let pchip = @interpolate.PchipInterpolator::new(xs, ys)
+  println("spline = \{val}, deriv = \{slope}, integral = \{area}, pchip = \{pchip.eval(1.7)}")
+}
+```
+
+## リファレンス
+
+| 型 / 関数 | 説明 |
+| --- | --- |
+| `interp1d_linear(xs, ys, x)` / `interp1d_linear_array` | 1D 区分線形補間。 |
+| `CubicSpline::new(xs, ys, bc?)` | $O(N)$ $C^2$ 3 次スプライン（`Natural`, `NotAKnot`, `Clamped(d0, dn)`）。`eval`, `eval_array`, `deriv`, `deriv2`, `integrate` を提供。 |
+| `PchipInterpolator::new(xs, ys)` | Fritsch–Carlson 単調形状保存区分 3 次エルミート補間（`eval`, `eval_array`）。 |
+| `BilinearInterpolator::new(xs, ys, z)` | 2D 直交格子上の双線形補間（`eval(x, y)`）。 |
+| `BicubicInterpolator::new(xs, ys, z)` | 2D 分離型 Not-a-Knot 双 3 次スプライン補間（`eval(x, y)`）。 |
+| `RbfInterpolator::new(points, values, kernel?, smoothing?)` | アフィン多項式付加付き $N$ 次元散乱点 RBF 補間（`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`）。 |
+| `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | クランプ Cox–de Boor B-スプライン基底評価および設計行列生成（EXAFS AUTOBK 背景抽出等に利用）。 |

@@ -1,0 +1,20 @@
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/sparse",
+  "ks250206/moonScienceCore/fft",
+  "ks250206/moonScienceCore/signal",
+  "ks250206/moonScienceCore/special",
+  "ks250206/moonScienceCore/interpolate",
+  "ks250206/moonScienceCore/integrate",
+  "ks250206/moonScienceCore/stats",
+  "ks250206/moonScienceCore/optimize",
+  "ks250206/moonScienceCore/ode",
+  "moonbitlang/core/math",
+}
+
+pkgtype(
+  kind: "executable",
+)

@@ -1,0 +1,301 @@
+///|
+/// Reference verification runner emitting JSON numerical outputs across
+/// 10 moonScienceCore domains for automated SciPy / NumPy / mpmath comparison.
+
+///|
+fn json_array(xs : Array[Double]) -> String {
+  let sb = StringBuilder()
+  sb.write_string("[")
+  for i = 0; i < xs.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string("\{xs[i]}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+///|
+fn json_complex_array(zs : Array[@complex.Complex]) -> String {
+  let sb = StringBuilder()
+  sb.write_string("[")
+  for i = 0; i < zs.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string("[\{zs[i].re}, \{zs[i].im}]")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+///|
+fn json_matrix(m : @matrix.Matrix) -> String {
+  let sb = StringBuilder()
+  sb.write_string("[")
+  for r = 0; r < m.rows(); r = r + 1 {
+    if r > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string("[")
+    for c = 0; c < m.cols(); c = c + 1 {
+      if c > 0 {
+        sb.write_string(", ")
+      }
+      sb.write_string("\{m.unsafe_get(r, c)}")
+    }
+    sb.write_string("]")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+///|
+fn run_refcheck() -> String raise @numeric.NumericError {
+  let q = "\""
+  let sb = StringBuilder()
+  sb.write_string("{\n")
+
+  // 1. special
+  let w1 = @special.wofz(@complex.Complex::new(1.2, 0.7))
+  let w2 = @special.wofz(@complex.Complex::new(-0.5, 2.3))
+  sb.write_string("  \{q}special\{q}: {\n")
+  sb.write_string("    \{q}erf_1p5\{q}: \{@special.erf(1.5)},\n")
+  sb.write_string("    \{q}erfc_2p2\{q}: \{@special.erfc(2.2)},\n")
+  sb.write_string("    \{q}erfcx_5p0\{q}: \{@special.erfcx(5.0)},\n")
+  sb.write_string("    \{q}erfinv_0p75\{q}: \{@special.erfinv(0.75)},\n")
+  sb.write_string("    \{q}wofz_1\{q}: [\{w1.re}, \{w1.im}],\n")
+  sb.write_string("    \{q}wofz_2\{q}: [\{w2.re}, \{w2.im}],\n")
+  sb.write_string("    \{q}voigt_0p8\{q}: \{@special.voigt_profile(0.8, 0.6, 0.35)},\n")
+  sb.write_string("    \{q}gamma_4p5\{q}: \{@special.gamma(4.5)},\n")
+  sb.write_string("    \{q}lgamma_12p3\{q}: \{@special.lgamma(12.3)},\n")
+  sb.write_string("    \{q}digamma_3p7\{q}: \{@special.digamma(3.7)},\n")
+  sb.write_string("    \{q}beta_2p5_3p5\{q}: \{@special.beta(2.5, 3.5)},\n")
+  sb.write_string("    \{q}gammainc_3p5_4p2\{q}: \{@special.gammainc(3.5, 4.2)},\n")
+  sb.write_string("    \{q}gammaincc_3p5_4p2\{q}: \{@special.gammaincc(3.5, 4.2)},\n")
+  sb.write_string("    \{q}betainc_2p5_3p5_0p4\{q}: \{@special.betainc(2.5, 3.5, 0.4)},\n")
+  sb.write_string("    \{q}bessel_j0_2p5\{q}: \{@special.bessel_j0(2.5)},\n")
+  sb.write_string("    \{q}bessel_j1_2p5\{q}: \{@special.bessel_j1(2.5)},\n")
+  sb.write_string("    \{q}bessel_jn_3_4p5\{q}: \{@special.bessel_jn(3, 4.5)},\n")
+  sb.write_string("    \{q}bessel_y0_2p5\{q}: \{@special.bessel_y0(2.5)},\n")
+  sb.write_string("    \{q}bessel_y1_2p5\{q}: \{@special.bessel_y1(2.5)},\n")
+  sb.write_string("    \{q}bessel_yn_2_3p0\{q}: \{@special.bessel_yn(2, 3.0)},\n")
+  sb.write_string("    \{q}bessel_i0_1p8\{q}: \{@special.bessel_i0(1.8)},\n")
+  sb.write_string("    \{q}bessel_i1_1p8\{q}: \{@special.bessel_i1(1.8)},\n")
+  sb.write_string("    \{q}bessel_k0_1p5\{q}: \{@special.bessel_k0(1.5)},\n")
+  sb.write_string("    \{q}bessel_k1_1p5\{q}: \{@special.bessel_k1(1.5)},\n")
+  sb.write_string("    \{q}legendre_5_0p4\{q}: \{@special.legendre_p(5, 0.4)},\n")
+  sb.write_string("    \{q}chebyshev_6_0p35\{q}: \{@special.chebyshev_t(6, 0.35)},\n")
+  sb.write_string("    \{q}hermite_5_1p2\{q}: \{@special.hermite_h(5, 1.2)}\n")
+  sb.write_string("  },\n")
+
+  // 2. linalg
+  let a_lin = @matrix.Matrix::from_rows([
+    [3.0, -1.0, 2.0],
+    [1.0, 4.0, -2.0],
+    [2.0, 1.0, 5.0],
+  ])
+  let b_lin = [7.0, -3.0, 12.0]
+  let x_lin = @linalg.solve(a_lin, b_lin)
+  let det_lin = @linalg.det(a_lin)
+  let svd_lin = @linalg.svd(a_lin)
+  let sym_a = @matrix.Matrix::from_rows([
+    [4.0, 1.0, 0.5],
+    [1.0, 5.0, 1.0],
+    [0.5, 1.0, 6.0],
+  ])
+  let sym_b = @matrix.Matrix::from_rows([
+    [2.0, 0.3, 0.0],
+    [0.3, 3.0, 0.2],
+    [0.0, 0.2, 2.5],
+  ])
+  let eigh_res = @linalg.eigh(sym_a)
+  let eigh_gen = @linalg.eigh_generalized(sym_a, sym_b)
+  let ns_mat = @matrix.Matrix::from_rows([
+    [3.0, -2.0, 0.4, 0.2],
+    [2.0, 3.0, -0.3, 0.5],
+    [0.0, 0.1, 4.0, 1.0],
+    [0.0, 0.0, 0.0, 9.0],
+  ])
+  let eig_res = @linalg.eig(ns_mat)
+  let schur_res = @linalg.schur(ns_mat)
+  let schur_err = schur_res.z.mat_mul(schur_res.t).mat_mul(schur_res.z.transpose()).sub(ns_mat).frobenius_norm()
+  let mut max_eig_res = 0.0
+  for k = 0; k < 4; k = k + 1 {
+    let lam = eig_res.eigenvalues[k]
+    let v = eig_res.eigenvectors[k]
+    let mut rsq = 0.0
+    for i = 0; i < 4; i = i + 1 {
+      let mut av = @complex.Complex::zero()
+      for j = 0; j < 4; j = j + 1 {
+        av = av + v[j].scale(ns_mat.unsafe_get(i, j))
+      }
+      rsq += (av - lam * v[i]).norm_sq()
+    }
+    let rn = rsq.sqrt()
+    if rn > max_eig_res { max_eig_res = rn }
+  }
+  let expm_mat = @linalg.expm(a_lin.scale(0.25))
+  let sqrtm_mat = @linalg.sqrtm(ns_mat)
+  sb.write_string("  \{q}linalg\{q}: {\n")
+  sb.write_string("    \{q}det\{q}: \{det_lin},\n")
+  sb.write_string("    \{q}solve\{q}: \{json_array(x_lin)},\n")
+  sb.write_string("    \{q}svd_s\{q}: \{json_array(svd_lin.s)},\n")
+  sb.write_string("    \{q}eigh_vals\{q}: \{json_array(eigh_res.eigenvalues)},\n")
+  sb.write_string("    \{q}eigh_gen_vals\{q}: \{json_array(eigh_gen.eigenvalues)},\n")
+  sb.write_string("    \{q}eig_vals\{q}: \{json_complex_array(eig_res.eigenvalues)},\n")
+  sb.write_string("    \{q}eig_max_residual\{q}: \{max_eig_res},\n")
+  sb.write_string("    \{q}schur_recon_err\{q}: \{schur_err},\n")
+  sb.write_string("    \{q}expm\{q}: \{json_matrix(expm_mat)},\n")
+  sb.write_string("    \{q}sqrtm\{q}: \{json_matrix(sqrtm_mat)}\n")
+  sb.write_string("  },\n")
+
+  // 3. sparse
+  let sp_ns = @sparse.CsrMatrix::from_dense(a_lin)
+  let sp_spd = @sparse.CsrMatrix::from_dense(sym_a)
+  let sp_lu_x = @sparse.sparse_lu_solve(sp_ns, b_lin)
+  let sp_chol_x = @sparse.sparse_cholesky_solve(sp_spd, b_lin)
+  let sp_gmres_x = @sparse.gmres_ilu(sp_ns, b_lin, tol=1.0e-12).x
+  sb.write_string("  \{q}sparse\{q}: {\n")
+  sb.write_string("    \{q}lu_solve\{q}: \{json_array(sp_lu_x)},\n")
+  sb.write_string("    \{q}cholesky_solve\{q}: \{json_array(sp_chol_x)},\n")
+  sb.write_string("    \{q}gmres_ilu\{q}: \{json_array(sp_gmres_x)}\n")
+  sb.write_string("  },\n")
+
+  // 4. fft
+  let sig17 = Array::makei(17, fn(i) {
+    @math.sin(0.4 * i.to_double()) + 0.5 * @math.cos(1.1 * i.to_double())
+  })
+  let fft17 = @fft.fft(sig17.map(fn(v) { @complex.Complex::from_real(v) }))
+  let rfft17 = @fft.rfft(sig17)
+  let kaiser = @fft.kaiser_window(9, 4.0)
+  sb.write_string("  \{q}fft\{q}: {\n")
+  sb.write_string("    \{q}fft17\{q}: \{json_complex_array(fft17)},\n")
+  sb.write_string("    \{q}rfft17\{q}: \{json_complex_array(rfft17)},\n")
+  sb.write_string("    \{q}kaiser_9_4\{q}: \{json_array(kaiser)}\n")
+  sb.write_string("  },\n")
+
+  // 5. signal
+  let sg_in = Array::makei(15, fn(i) {
+    let t = i.to_double() * 0.2
+    t * t + 0.3 * @math.sin(3.0 * t)
+  })
+  let sg_out = @signal.savgol_filter(sg_in, 7, 2)
+  let img2d = @matrix.Matrix::from_rows([
+    [1.0, 2.0, 0.0, 1.0],
+    [0.0, 1.0, 3.0, 2.0],
+    [2.0, 1.0, 0.0, 4.0],
+    [1.0, 0.0, 2.0, 1.0],
+  ])
+  let ker2d = @matrix.Matrix::from_rows([
+    [1.0, -1.0, 0.5],
+    [0.5, 2.0, -0.5],
+    [-1.0, 0.0, 1.0],
+  ])
+  let conv2d_same = @signal.convolve2d(img2d, ker2d, mode=@signal.ConvolveMode::Same)
+  let gauss2d = @signal.gaussian_filter2d(img2d, 1.0)
+  let med2d = @signal.median_filter2d(img2d, 3)
+  sb.write_string("  \{q}signal\{q}: {\n")
+  sb.write_string("    \{q}savgol\{q}: \{json_array(sg_out)},\n")
+  sb.write_string("    \{q}convolve2d_same\{q}: \{json_matrix(conv2d_same)},\n")
+  sb.write_string("    \{q}gaussian_filter2d\{q}: \{json_matrix(gauss2d)},\n")
+  sb.write_string("    \{q}median_filter2d\{q}: \{json_matrix(med2d)}\n")
+  sb.write_string("  },\n")
+
+  // 6. interpolate
+  let xs_i = [0.0, 0.8, 1.7, 2.9, 4.0, 5.2]
+  let ys_i = xs_i.map(fn(x) { @math.sin(x) + 0.1 * x * x })
+  let cs = @interpolate.CubicSpline::new(xs_i, ys_i, bc=@interpolate.SplineBoundary::NotAKnot)
+  let pchip = @interpolate.PchipInterpolator::new(xs_i, ys_i)
+  let eval_pts = [0.4, 1.25, 2.3, 3.6, 4.7]
+  sb.write_string("  \{q}interpolate\{q}: {\n")
+  sb.write_string("    \{q}cubic_eval\{q}: \{json_array(cs.eval_array(eval_pts))},\n")
+  sb.write_string("    \{q}cubic_deriv\{q}: \{cs.deriv(2.3)},\n")
+  sb.write_string("    \{q}cubic_integrate\{q}: \{cs.integrate(0.4, 4.7)},\n")
+  sb.write_string("    \{q}pchip_eval\{q}: \{json_array(pchip.eval_array(eval_pts))}\n")
+  sb.write_string("  },\n")
+
+  // 7. integrate
+  let q_smooth = @integrate.quad(fn(x) { @math.exp(-x * x) }, 0.0, 2.0, epsabs=1.0e-12, epsrel=1.0e-12)
+  let q_sing = @integrate.quad(fn(x) { x.sqrt() }, 0.0, 1.0, epsabs=1.0e-10, epsrel=1.0e-10)
+  let q_dbl = @integrate.dblquad(fn(x, y) { @math.sin(x + y) }, 0.0, 1.0, 0.0, 1.5, n=12)
+  sb.write_string("  \{q}integrate\{q}: {\n")
+  sb.write_string("    \{q}quad_gauss\{q}: \{q_smooth.value},\n")
+  sb.write_string("    \{q}quad_sqrt\{q}: \{q_sing.value},\n")
+  sb.write_string("    \{q}dblquad_sin\{q}: \{q_dbl}\n")
+  sb.write_string("  },\n")
+
+  // 8. stats
+  let sx = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let sy = [2.1, 3.9, 6.2, 7.8, 10.1, 12.2]
+  let lr = @stats.linregress(sx, sy)
+  let tt = @stats.ttest_ind([1.2, 1.5, 1.1, 1.4, 1.3], [2.1, 2.4, 2.0, 2.3, 2.2])
+  sb.write_string("  \{q}stats\{q}: {\n")
+  sb.write_string("    \{q}normal_cdf_1p2\{q}: \{@stats.normal_cdf(1.2)},\n")
+  sb.write_string("    \{q}normal_ppf_0p975\{q}: \{@stats.normal_ppf(0.975)},\n")
+  sb.write_string("    \{q}student_t_cdf_1p5_10\{q}: \{@stats.student_t_cdf(1.5, 10.0)},\n")
+  sb.write_string("    \{q}chi2_cdf_5p0_4\{q}: \{@stats.chi2_cdf(5.0, 4.0)},\n")
+  sb.write_string("    \{q}f_cdf_2p5_5_10\{q}: \{@stats.f_cdf(2.5, 5.0, 10.0)},\n")
+  sb.write_string("    \{q}pearson_r\{q}: \{@stats.pearson_r(sx, sy)},\n")
+  sb.write_string("    \{q}spearman_r\{q}: \{@stats.spearman_r(sx, sy)},\n")
+  sb.write_string("    \{q}linregress\{q}: [\{lr.slope}, \{lr.intercept}, \{lr.r_value}],\n")
+  sb.write_string("    \{q}ttest_ind\{q}: [\{tt.statistic}, \{tt.p_value}]\n")
+  sb.write_string("  },\n")
+
+  // 9. optimize
+  let rosen = fn(p : Array[Double]) -> Double {
+    let a = 1.0 - p[0]
+    let b = p[1] - p[0] * p[0]
+    a * a + 100.0 * b * b
+  }
+  let bfgs_res = @optimize.bfgs(rosen, [-1.2, 1.0], gtol=1.0e-10, max_iter=500)
+  let lp_res = @optimize.linprog(
+    [-3.0, -2.0],
+    @matrix.Matrix::from_rows([[2.0, 1.0], [1.0, 2.0]]),
+    [100.0, 80.0],
+  )
+  sb.write_string("  \{q}optimize\{q}: {\n")
+  sb.write_string("    \{q}bfgs_rosen_x\{q}: \{json_array(bfgs_res.x)},\n")
+  sb.write_string("    \{q}linprog_x\{q}: \{json_array(lp_res.x)},\n")
+  sb.write_string("    \{q}linprog_fun\{q}: \{lp_res.fun}\n")
+  sb.write_string("  },\n")
+
+  // 10. ode (stiff Robertson chemical kinetics via BDF5 + harmonic oscillator via DOP853)
+  let robertson = fn(_t : Double, y : Array[Double]) -> Array[Double] {
+    [
+      -0.04 * y[0] + 1.0e4 * y[1] * y[2],
+      0.04 * y[0] - 1.0e4 * y[1] * y[2] - 3.0e7 * y[1] * y[1],
+      3.0e7 * y[1] * y[1],
+    ]
+  }
+  let rob_sol = @ode.bdf_adaptive(
+    robertson,
+    [1.0, 0.0, 0.0],
+    0.0,
+    1.0,
+    rtol=1.0e-7,
+    atol=1.0e-11,
+    h_init=1.0e-6,
+    max_order=5,
+  )
+  let rob_end = rob_sol.y[rob_sol.y.length() - 1]
+  let osc = fn(_t : Double, y : Array[Double]) -> Array[Double] { [y[1], -y[0]] }
+  let dop_sol = @ode.dop853(osc, [1.0, 0.0], 0.0, 2.5, rtol=1.0e-11, atol=1.0e-13)
+  let dop_end = dop_sol.y[dop_sol.y.length() - 1]
+  sb.write_string("  \{q}ode\{q}: {\n")
+  sb.write_string("    \{q}robertson_t1\{q}: \{json_array(rob_end)},\n")
+  sb.write_string("    \{q}dop853_osc\{q}: \{json_array(dop_end)}\n")
+  sb.write_string("  }\n")
+  sb.write_string("}\n")
+  sb.to_string()
+}
+
+///|
+fn main {
+  try {
+    println(run_refcheck())
+  } catch {
+    _ => println("ERROR: refcheck failed")
+  }
+}

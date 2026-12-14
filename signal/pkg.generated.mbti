@@ -1,0 +1,135 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/signal"
+
+import {
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn autocorrelate(Array[Double], normalize? : Bool) -> Array[Double]
+
+pub fn baseline_airpls(Array[Double], lam? : Double, max_iter? : Int32, tol? : Double) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_als(Array[Double], lam? : Double, p? : Double, max_iter? : Int32, tol? : Double) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_arpls(Array[Double], lam? : Double, max_iter? : Int32, tol? : Double) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_modpoly(Array[Double], Array[Double], poly_order? : Int32, max_iter? : Int32, tol? : Double) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_shirley(Array[Double], Array[Double], max_iter? : Int32, tol? : Double, endpoint_avg? : Int32, smart? : Bool) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_snip(Array[Double], max_half_window? : Int32, lls? : Bool, decreasing? : Bool) -> BaselineResult raise @numeric.NumericError
+
+pub fn baseline_tougaard(Array[Double], Array[Double], b? : Double, c? : Double, d? : Double, endpoint_avg? : Int32) -> BaselineResult raise @numeric.NumericError
+
+pub fn butter_bandpass(Int32, Double, Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_highpass(Int32, Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_lowpass(Int32, Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn convolve(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double]
+
+pub fn convolve2d(@matrix.Matrix, @matrix.Matrix, mode? : ConvolveMode) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn correlate(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double]
+
+pub fn cwt_morlet(Array[Double], Array[Double], w0? : Double) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+
+pub fn cwt_ricker(Array[Double], Array[Double]) -> Array[Array[Double]] raise @numeric.NumericError
+
+pub fn deconvolve_richardson_lucy(Array[Double], Array[Double], iterations? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn deconvolve_wiener(Array[Double], Array[Double], Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn doniach_sunjic(Double, Double, Double, Double, Double) -> Double
+
+pub fn dwt_db4(Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn dwt_haar(Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn fft_convolve(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double] raise @numeric.NumericError
+
+pub fn fft_convolve2d(@matrix.Matrix, @matrix.Matrix, mode? : ConvolveMode) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn filtfilt(Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn find_peaks(Array[Double], height? : Double, threshold? : Double, distance? : Int32, prominence? : Double, rel_height? : Double) -> Array[PeakInfo] raise @numeric.NumericError
+
+pub fn firwin_lowpass(Int32, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn gaussian(Double, Double, Double, Double) -> Double
+
+pub fn gaussian_filter1d(Array[Double], Double, truncate? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn gaussian_filter2d(@matrix.Matrix, Double, sigma_x? : Double, truncate? : Double) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn idwt_db4(Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn idwt_haar(Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn lfilter(Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn lorentzian(Double, Double, Double, Double) -> Double
+
+pub fn median_filter1d(Array[Double], Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn median_filter2d(@matrix.Matrix, Int32, kernel_w? : Int32) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn periodogram(Array[Double], fs? : Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn pseudo_voigt(Double, Double, Double, Double, Double) -> Double
+
+pub fn savgol_coeffs(Int32, Int32, deriv? : Int32, delta? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn savgol_filter(Array[Double], Int32, Int32, deriv? : Int32, delta? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn savgol_filter_xy(Array[Double], Array[Double], Int32, Int32, deriv? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn stft(Array[Double], nperseg? : Int32, noverlap? : Int32) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+
+pub fn voigt(Double, Double, Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn wavedec_haar(Array[Double], Int32) -> Array[Array[Double]] raise @numeric.NumericError
+
+pub fn waverec_haar(Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+
+pub fn welch(Array[Double], fs? : Double, nperseg? : Int32, noverlap? : Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct BaselineResult {
+  baseline : Array[Double]
+  corrected : Array[Double]
+  n_iter : Int32
+  converged : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ConvolveMode {
+  Full
+  Same
+  Valid
+}
+
+#derive(@debug.Debug)
+pub struct PeakInfo {
+  index : Int32
+  height : Double
+  prominence : Double
+  left_base : Int32
+  right_base : Int32
+  width : Double
+  width_height : Double
+  left_ip : Double
+  right_ip : Double
+}
+
+// Type aliases
+
+// Traits

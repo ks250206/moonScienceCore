@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Automated SciPy / NumPy / mpmath cross-verification for moonScienceCore.
+
+Runs `moon run examples/refcheck --target wasm-gc`, parses the JSON numerical output,
+and compares every result directly against live SciPy, NumPy, and 50-digit mpmath.
+Exits with non-zero status if any numerical check exceeds its tolerance.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import mpmath as mp
+import numpy as np
+from scipy import integrate, interpolate, linalg, ndimage, optimize, signal, special, stats
+
+mp.mp.dps = 50
+
+
+class Verifier:
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed = 0
+        self.failures: list[str] = []
+
+    def check_scalar(
+        self, name: str, got: float, expected: float, rtol: float = 1e-10, atol: float = 1e-12
+    ) -> None:
+        err = abs(got - expected)
+        tol = atol + rtol * abs(expected)
+        if math.isfinite(got) and err <= tol:
+            self.passed += 1
+            print(f"  [PASS] {name:32s} err={err:.3e} (tol={tol:.1e})")
+        else:
+            self.failed += 1
+            msg = f"  [FAIL] {name:32s} got={got:.15g} expected={expected:.15g} err={err:.3e} > tol={tol:.1e}"
+            print(msg)
+            self.failures.append(msg)
+
+    def check_array(
+        self, name: str, got, expected, rtol: float = 1e-10, atol: float = 1e-12
+    ) -> None:
+        ga = np.asarray(got, dtype=np.complex128 if np.iscomplexobj(expected) else np.float64)
+        ea = np.asarray(expected, dtype=ga.dtype)
+        if ga.shape != ea.shape:
+            self.failed += 1
+            msg = f"  [FAIL] {name:32s} shape {ga.shape} != {ea.shape}"
+            print(msg)
+            self.failures.append(msg)
+            return
+        diffs = np.abs(ga - ea)
+        tols = atol + rtol * np.abs(ea)
+        max_err = float(np.max(diffs)) if diffs.size else 0.0
+        ok = bool(np.all(np.isfinite(ga)) and np.all(diffs <= tols))
+        if ok:
+            self.passed += 1
+            print(f"  [PASS] {name:32s} max_err={max_err:.3e} (rtol={rtol:.1e}, atol={atol:.1e})")
+        else:
+            self.failed += 1
+            msg = f"  [FAIL] {name:32s} max_err={max_err:.3e} (rtol={rtol:.1e}, atol={atol:.1e})"
+            print(msg)
+            self.failures.append(msg)
+
+
+def run_moon_refcheck(repo_root: Path, target: str) -> dict:
+    cmd = ["moon", "run", "examples/refcheck", "--target", target]
+    proc = subprocess.run(
+        cmd, cwd=repo_root, capture_output=True, text=True, check=True
+    )
+    stdout = proc.stdout
+    start = stdout.find("{")
+    end = stdout.rfind("}")
+    if start < 0 or end < 0:
+        raise RuntimeError(f"No JSON object found in moon output:\n{stdout}\n{proc.stderr}")
+    return json.loads(stdout[start : end + 1])
+
+
+def verify_all(data: dict) -> Verifier:
+    v = Verifier()
+
+    print("\n=== 1. special (vs mpmath 50-dps & scipy.special) ===")
+    sp = data["special"]
+    v.check_scalar("erf(1.5)", sp["erf_1p5"], float(mp.erf(mp.mpf("1.5"))), rtol=1e-14)
+    v.check_scalar("erfc(2.2)", sp["erfc_2p2"], float(mp.erfc(mp.mpf("2.2"))), rtol=1e-13)
+    v.check_scalar("erfcx(5.0)", sp["erfcx_5p0"], float(special.erfcx(5.0)), rtol=1e-13)
+    v.check_scalar("erfinv(0.75)", sp["erfinv_0p75"], float(special.erfinv(0.75)), rtol=1e-13)
+    v.check_array(
+        "wofz(1.2+0.7i)",
+        complex(*sp["wofz_1"]),
+        complex(special.wofz(1.2 + 0.7j)),
+        rtol=1e-12,
+    )
+    v.check_array(
+        "wofz(-0.5+2.3i)",
+        complex(*sp["wofz_2"]),
+        complex(special.wofz(-0.5 + 2.3j)),
+        rtol=1e-12,
+    )
+    v.check_scalar(
+        "voigt_profile(0.8,0.6,0.35)",
+        sp["voigt_0p8"],
+        float(special.voigt_profile(0.8, 0.6, 0.35)),
+        rtol=1e-12,
+    )
+    v.check_scalar("gamma(4.5)", sp["gamma_4p5"], float(mp.gamma(mp.mpf("4.5"))), rtol=1e-13)
+    v.check_scalar("lgamma(12.3)", sp["lgamma_12p3"], float(mp.loggamma(mp.mpf("12.3"))), rtol=1e-13)
+    v.check_scalar("digamma(3.7)", sp["digamma_3p7"], float(mp.psi(0, mp.mpf("3.7"))), rtol=1e-13)
+    v.check_scalar("beta(2.5, 3.5)", sp["beta_2p5_3p5"], float(mp.beta(mp.mpf("2.5"), mp.mpf("3.5"))), rtol=1e-13)
+    v.check_scalar(
+        "gammainc(3.5, 4.2)",
+        sp["gammainc_3p5_4p2"],
+        float(special.gammainc(3.5, 4.2)),
+        rtol=1e-12,
+    )
+    v.check_scalar(
+        "gammaincc(3.5, 4.2)",
+        sp["gammaincc_3p5_4p2"],
+        float(special.gammaincc(3.5, 4.2)),
+        rtol=1e-12,
+    )
+    v.check_scalar(
+        "betainc(2.5, 3.5, 0.4)",
+        sp["betainc_2p5_3p5_0p4"],
+        float(special.betainc(2.5, 3.5, 0.4)),
+        rtol=1e-12,
+    )
+    v.check_scalar("bessel_j0(2.5)", sp["bessel_j0_2p5"], float(mp.besselj(0, mp.mpf("2.5"))), rtol=1e-12)
+    v.check_scalar("bessel_j1(2.5)", sp["bessel_j1_2p5"], float(mp.besselj(1, mp.mpf("2.5"))), rtol=1e-12)
+    v.check_scalar("bessel_jn(3, 4.5)", sp["bessel_jn_3_4p5"], float(mp.besselj(3, mp.mpf("4.5"))), rtol=1e-10)
+    v.check_scalar("bessel_y0(2.5)", sp["bessel_y0_2p5"], float(mp.bessely(0, mp.mpf("2.5"))), rtol=1e-7)
+    v.check_scalar("bessel_y1(2.5)", sp["bessel_y1_2p5"], float(mp.bessely(1, mp.mpf("2.5"))), rtol=1e-7)
+    v.check_scalar("bessel_yn(2, 3.0)", sp["bessel_yn_2_3p0"], float(mp.bessely(2, mp.mpf("3.0"))), rtol=1e-7)
+    v.check_scalar("bessel_i0(1.8)", sp["bessel_i0_1p8"], float(mp.besseli(0, mp.mpf("1.8"))), rtol=1e-7)
+    v.check_scalar("bessel_i1(1.8)", sp["bessel_i1_1p8"], float(mp.besseli(1, mp.mpf("1.8"))), rtol=1e-7)
+    v.check_scalar("bessel_k0(1.5)", sp["bessel_k0_1p5"], float(mp.besselk(0, mp.mpf("1.5"))), rtol=1e-7)
+    v.check_scalar("bessel_k1(1.5)", sp["bessel_k1_1p5"], float(mp.besselk(1, mp.mpf("1.5"))), rtol=1e-7)
+    v.check_scalar("legendre_p(5, 0.4)", sp["legendre_5_0p4"], float(special.eval_legendre(5, 0.4)), rtol=1e-13)
+    v.check_scalar("chebyshev_t(6, 0.35)", sp["chebyshev_6_0p35"], float(special.eval_chebyt(6, 0.35)), rtol=1e-13)
+    v.check_scalar("hermite_h(5, 1.2)", sp["hermite_5_1p2"], float(special.eval_hermite(5, 1.2)), rtol=1e-13)
+
+    print("\n=== 2. linalg (vs scipy.linalg & numpy.linalg) ===")
+    la = data["linalg"]
+    a_lin = np.array([[3.0, -1.0, 2.0], [1.0, 4.0, -2.0], [2.0, 1.0, 5.0]])
+    b_lin = np.array([7.0, -3.0, 12.0])
+    sym_a = np.array([[4.0, 1.0, 0.5], [1.0, 5.0, 1.0], [0.5, 1.0, 6.0]])
+    sym_b = np.array([[2.0, 0.3, 0.0], [0.3, 3.0, 0.2], [0.0, 0.2, 2.5]])
+    ns_mat = np.array([
+        [3.0, -2.0, 0.4, 0.2],
+        [2.0, 3.0, -0.3, 0.5],
+        [0.0, 0.1, 4.0, 1.0],
+        [0.0, 0.0, 0.0, 9.0],
+    ])
+    v.check_scalar("det(A)", la["det"], float(linalg.det(a_lin)), rtol=1e-12)
+    v.check_array("solve(A, b)", la["solve"], linalg.solve(a_lin, b_lin), rtol=1e-12)
+    v.check_array("svd(A).s", la["svd_s"], linalg.svdvals(a_lin), rtol=1e-11)
+    v.check_array("eigh(S)", la["eigh_vals"], linalg.eigh(sym_a, eigvals_only=True), rtol=1e-11)
+    v.check_array("eigh_generalized(S, B)", la["eigh_gen_vals"], linalg.eigh(sym_a, sym_b, eigvals_only=True), rtol=1e-11)
+    got_eigs = sorted([complex(z[0], z[1]) for z in la["eig_vals"]], key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    ref_eigs = sorted(linalg.eigvals(ns_mat), key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    v.check_array("eig(M) eigenvalues", got_eigs, ref_eigs, rtol=1e-10, atol=1e-11)
+    v.check_scalar("eig(M) max ||Av-lv||", la["eig_max_residual"], 0.0, atol=1e-11)
+    v.check_scalar("schur(M) ||ZTZ^T-M||", la["schur_recon_err"], 0.0, atol=1e-11)
+    v.check_array("expm(0.25*A)", la["expm"], linalg.expm(0.25 * a_lin), rtol=1e-11, atol=1e-12)
+    v.check_array("sqrtm(M)", la["sqrtm"], np.real(linalg.sqrtm(ns_mat)), rtol=1e-10, atol=1e-11)
+
+    print("\n=== 3. sparse (vs scipy.linalg.solve) ===")
+    sp_res = data["sparse"]
+    v.check_array("sparse_lu_solve", sp_res["lu_solve"], linalg.solve(a_lin, b_lin), rtol=1e-12)
+    v.check_array("sparse_cholesky_solve", sp_res["cholesky_solve"], linalg.solve(sym_a, b_lin), rtol=1e-12)
+    v.check_array("gmres_ilu", sp_res["gmres_ilu"], linalg.solve(a_lin, b_lin), rtol=1e-10)
+
+    print("\n=== 4. fft (vs numpy.fft & scipy.signal.windows) ===")
+    ft = data["fft"]
+    i_arr = np.arange(17, dtype=np.float64)
+    sig17 = np.sin(0.4 * i_arr) + 0.5 * np.cos(1.1 * i_arr)
+    v.check_array("fft(len=17 prime)", [complex(z[0], z[1]) for z in ft["fft17"]], np.fft.fft(sig17), rtol=1e-11, atol=1e-12)
+    v.check_array("rfft(len=17)", [complex(z[0], z[1]) for z in ft["rfft17"]], np.fft.rfft(sig17), rtol=1e-11, atol=1e-12)
+    v.check_array("kaiser_window(9, 4.0)", ft["kaiser_9_4"], np.kaiser(9, 4.0), rtol=1e-6, atol=1e-7)
+
+    print("\n=== 5. signal (vs scipy.signal & scipy.ndimage) ===")
+    sg = data["signal"]
+    t_sg = np.arange(15, dtype=np.float64) * 0.2
+    sg_in = t_sg**2 + 0.3 * np.sin(3.0 * t_sg)
+    # Full-array Savitzky-Golay including SciPy mode='interp' polynomial edges
+    sg_ref = signal.savgol_filter(sg_in, 7, 2)
+    v.check_array("savgol_filter full (interp edges)", sg["savgol"], sg_ref, rtol=1e-11, atol=1e-12)
+    img2d = np.array([
+        [1.0, 2.0, 0.0, 1.0],
+        [0.0, 1.0, 3.0, 2.0],
+        [2.0, 1.0, 0.0, 4.0],
+        [1.0, 0.0, 2.0, 1.0],
+    ])
+    ker2d = np.array([
+        [1.0, -1.0, 0.5],
+        [0.5, 2.0, -0.5],
+        [-1.0, 0.0, 1.0],
+    ])
+    v.check_array("convolve2d(mode=Same)", sg["convolve2d_same"], signal.convolve2d(img2d, ker2d, mode="same"), rtol=1e-12)
+    v.check_array("gaussian_filter2d(sigma=1)", sg["gaussian_filter2d"], ndimage.gaussian_filter(img2d, sigma=1.0, mode="reflect"), rtol=1e-11, atol=1e-12)
+    v.check_array("median_filter2d(3x3)", sg["median_filter2d"], ndimage.median_filter(img2d, size=3, mode="reflect"), rtol=1e-12)
+
+    print("\n=== 6. interpolate (vs scipy.interpolate) ===")
+    ip = data["interpolate"]
+    xs_i = np.array([0.0, 0.8, 1.7, 2.9, 4.0, 5.2])
+    ys_i = np.sin(xs_i) + 0.1 * xs_i**2
+    eval_pts = np.array([0.4, 1.25, 2.3, 3.6, 4.7])
+    cs_ref = interpolate.CubicSpline(xs_i, ys_i, bc_type="not-a-knot")
+    pchip_ref = interpolate.PchipInterpolator(xs_i, ys_i)
+    v.check_array("CubicSpline eval", ip["cubic_eval"], cs_ref(eval_pts), rtol=1e-11)
+    v.check_scalar("CubicSpline deriv(2.3)", ip["cubic_deriv"], float(cs_ref(2.3, 1)), rtol=1e-11)
+    v.check_scalar("CubicSpline integrate", ip["cubic_integrate"], float(cs_ref.integrate(0.4, 4.7)), rtol=1e-11)
+    v.check_array("PchipInterpolator eval", ip["pchip_eval"], pchip_ref(eval_pts), rtol=1e-11)
+
+    print("\n=== 7. integrate (vs scipy.integrate) ===")
+    ig = data["integrate"]
+    v.check_scalar("quad exp(-x^2)", ig["quad_gauss"], integrate.quad(lambda x: math.exp(-x * x), 0.0, 2.0)[0], rtol=1e-11)
+    v.check_scalar("quad sqrt(x)", ig["quad_sqrt"], integrate.quad(math.sqrt, 0.0, 1.0)[0], rtol=1e-9)
+    v.check_scalar("dblquad sin(x+y)", ig["dblquad_sin"], integrate.dblquad(lambda y, x: math.sin(x + y), 0.0, 1.0, 0.0, 1.5)[0], rtol=1e-10)
+
+    print("\n=== 8. stats (vs scipy.stats) ===")
+    st = data["stats"]
+    sx = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    sy = np.array([2.1, 3.9, 6.2, 7.8, 10.1, 12.2])
+    lr_ref = stats.linregress(sx, sy)
+    tt_ref = stats.ttest_ind([1.2, 1.5, 1.1, 1.4, 1.3], [2.1, 2.4, 2.0, 2.3, 2.2], equal_var=False)
+    v.check_scalar("normal_cdf(1.2)", st["normal_cdf_1p2"], float(stats.norm.cdf(1.2)), rtol=1e-12)
+    v.check_scalar("normal_ppf(0.975)", st["normal_ppf_0p975"], float(stats.norm.ppf(0.975)), rtol=1e-12)
+    v.check_scalar("student_t_cdf(1.5, 10)", st["student_t_cdf_1p5_10"], float(stats.t.cdf(1.5, 10)), rtol=1e-11)
+    v.check_scalar("chi2_cdf(5.0, 4)", st["chi2_cdf_5p0_4"], float(stats.chi2.cdf(5.0, 4)), rtol=1e-11)
+    v.check_scalar("f_cdf(2.5, 5, 10)", st["f_cdf_2p5_5_10"], float(stats.f.cdf(2.5, 5, 10)), rtol=1e-11)
+    v.check_scalar("pearson_r", st["pearson_r"], float(stats.pearsonr(sx, sy).statistic), rtol=1e-12)
+    v.check_scalar("spearman_r", st["spearman_r"], float(stats.spearmanr(sx, sy).statistic), rtol=1e-12)
+    v.check_array("linregress", st["linregress"], [lr_ref.slope, lr_ref.intercept, lr_ref.rvalue], rtol=1e-11)
+    v.check_array("ttest_ind (Welch)", st["ttest_ind"], [tt_ref.statistic, tt_ref.pvalue], rtol=1e-10)
+
+    print("\n=== 9. optimize (vs scipy.optimize) ===")
+    op = data["optimize"]
+    v.check_array("bfgs Rosenbrock", op["bfgs_rosen_x"], [1.0, 1.0], atol=1e-6)
+    lp_ref = optimize.linprog([-3.0, -2.0], A_ub=[[2.0, 1.0], [1.0, 2.0]], b_ub=[100.0, 80.0])
+    v.check_array("linprog x", op["linprog_x"], lp_ref.x, rtol=1e-10)
+    v.check_scalar("linprog fun", op["linprog_fun"], float(lp_ref.fun), rtol=1e-10)
+
+    print("\n=== 10. ode (vs scipy.integrate.solve_ivp BDF & exact) ===")
+    od = data["ode"]
+    def robertson(_t, y):
+        return [
+            -0.04 * y[0] + 1e4 * y[1] * y[2],
+            0.04 * y[0] - 1e4 * y[1] * y[2] - 3e7 * y[1] ** 2,
+            3e7 * y[1] ** 2,
+        ]
+    rob_ref = integrate.solve_ivp(robertson, (0.0, 1.0), [1.0, 0.0, 0.0], method="BDF", rtol=1e-11, atol=1e-14)
+    v.check_array("bdf_adaptive(BDF5) Robertson", od["robertson_t1"], rob_ref.y[:, -1], rtol=1e-4, atol=1e-7)
+    v.check_array("dop853 oscillator", od["dop853_osc"], [math.cos(2.5), -math.sin(2.5)], rtol=1e-9, atol=1e-10)
+
+    return v
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify moonScienceCore against SciPy/NumPy/mpmath")
+    parser.add_argument("--target", default="wasm-gc", help="MoonBit target (default: wasm-gc)")
+    args = parser.parse_args()
+    repo_root = Path(__file__).resolve().parent.parent
+    data = run_moon_refcheck(repo_root, args.target)
+    verifier = verify_all(data)
+    print(f"\nSummary: {verifier.passed} passed, {verifier.failed} failed.")
+    if verifier.failed > 0:
+        print("\nFailures:")
+        for f in verifier.failures:
+            print(f)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,45 @@
+---
+title: sparse — COO/CSR/CSC & CG/BiCGSTAB/GMRES
+description: API reference for ks250206/moonScienceCore/sparse covering COO, CSR, CSC sparse matrix formats and Krylov iterative linear solvers (PCG, BiCGSTAB, restarted GMRES).
+---
+
+**Package:** `ks250206/moonScienceCore/sparse`
+
+The `sparse` package provides sparse matrix storage formats (`CooMatrix`, `CsrMatrix`, `CscMatrix`) and Krylov subspace linear solvers (`cg`, `bicgstab`, `gmres`) powering large-scale PDE, FEM, and graph simulations.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn sparse_example() -> Unit raise @numeric.NumericError {
+  let coo = @sparse.CooMatrix::new(20, 20)
+  for i = 0; i < 20; i = i + 1 {
+    coo.push(i, i, 2.0)
+    if i > 0 { coo.push(i, i - 1, -1.0) }
+    if i < 19 { coo.push(i, i + 1, -1.0) }
+  }
+  let csr = coo.to_csr()
+  let res = @sparse.cg(csr, Array::make(20, 1.0), tol=1.0e-10)
+  println("converged = \{res.converged}, iters = \{res.n_iter}, res = \{res.residual_norm}")
+}
+```
+
+## Reference
+
+| Symbol | Description |
+| --- | --- |
+| `CooMatrix` | Incremental triplet assembly (`new`, `push`, `nnz`, `to_csr`, `to_csc`). |
+| `CsrMatrix` | Row-compressed format (`from_dense`, `nnz`, `mat_vec`, `diag`, `transpose`, `add_scaled`, `mat_mul` SpGEMM, `to_dense`). |
+| `CscMatrix` | Column-compressed format (`mat_vec`). |
+| `ilu0(a)` / `Ilu0Preconditioner::apply` | Zero-fill Incomplete LU preconditioner preserving CSR sparsity pattern. |
+| `ic0(a)` / `Ic0Preconditioner::apply` | Zero-fill Incomplete Cholesky preconditioner ($L L^T \approx A$) for symmetric positive-definite matrices. |
+| `sparse_lu` / `sparse_lu_solve` | Direct Gilbert–Peierls sparse LU ($P A = L U$) with partial pivoting and reusable `SparseLuFactor::solve`. |
+| `sparse_cholesky` / `sparse_cholesky_solve` | Direct left-looking sparse Cholesky ($P A P^T = L L^T$) with Reverse Cuthill–McKee (`rcm_ordering`) bandwidth reduction. |
+| `cg` / `cg_ic0` | Jacobi-preconditioned CG and IC(0)-preconditioned CG for SPD linear systems (e.g. 2D/3D Poisson FDM/FEM). |
+| `bicgstab` / `bicgstab_ilu` | BiCGSTAB and right-preconditioned ILU(0)-BiCGSTAB for stiff non-symmetric systems. |
+| `gmres` / `gmres_ilu` | Restarted GMRES($m$) and right-preconditioned ILU(0)-GMRES($m$) with Modified Gram–Schmidt Arnoldi and Givens rotations. |
