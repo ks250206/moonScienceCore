@@ -39,3 +39,13 @@ fn bayes_example() -> Unit raise @numeric.NumericError {
 | `tpe_optimize_multivariate` | パラメータ相関を捉える全共分散 Cholesky 多変量ガウス混合 KDE による多変量 TPE。 |
 | `tpe_optimize_mixed` / `tpe_optimize_pruned` | 連続（線形/対数 `Float`）・離散整数（`Int`）・カテゴリ（`Categorical`）混合空間（`SearchDim`）の多変量 TPE および早期打ち切り Pruning（`MedianPruner` / `SuccessiveHalvingPruner`）。 |
 | `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | `McmcChain { samples, means, stds, acceptance_rate }` を返す汎用 MCMC サンプラ。 |
+
+---
+
+## 多目的ベイズ最適化（`v0.2.0`）
+
+| 関数 | 概要 |
+| --- | --- |
+| `pareto_front(xs, ys)` | 任意 $M \ge 2$ 目的の非劣パレートフロント抽出 |
+| `hypervolume_2d(points, ref_point)` | 厳密 $O(N \log N)$ 2 次元超体積（Hypervolume）指標 |
+| `multi_objective_bo(f, lower, upper, n_objectives, n_init?, n_iter?, ref_point?, use_ehvi?, n_candidates?, seed?)` | ガウス過程代理モデルによる多目的ベイズ最適化（2 目的 EHVI / $M$ 目的 ParEGO）→ `MultiObjectiveResult` |

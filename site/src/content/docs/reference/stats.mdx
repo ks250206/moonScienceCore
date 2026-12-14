@@ -33,3 +33,14 @@ fn stats_example() -> Unit raise @numeric.NumericError {
 | **Distributions** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
 | **Regression & PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
 | **Hypothesis Testing** | `ttest_1samp`, `ttest_ind` (Welch), `chi2_test`, `mann_whitney_u`, `ks_2samp` -> `TestResult { statistic, p_value, dof }` |
+
+---
+
+## Extended Distributions, Regularized Regression, PLS & Clustering (`v0.2.0`)
+
+| Category | Functions / Methods |
+| --- | --- |
+| **Distributions** | `gamma_pdf`/`cdf`/`ppf`, `beta_pdf`/`cdf`/`ppf`, `weibull_pdf`/`cdf`/`ppf`, `lognormal_pdf`/`cdf`/`ppf`, `poisson_pmf`/`cdf`, `binomial_pmf`/`cdf` |
+| **Regularized Regression** | `ridge`, `lasso`, `elastic_net` (`RegularizedRegressionResult::predict`) |
+| **Chemometrics (PLS)** | `pls_regression(x, y, n_components)` (NIPALS PLS1, `PlsResult::predict`) |
+| **Clustering & Mixtures** | `kmeans` (K-Means++, `KMeansResult::predict`), `dbscan` (`@spatial.KdTree`-accelerated $O(N \log N)$), `gmm_fit` (`GmmResult::predict`, `predict_proba`, `score_samples`) |

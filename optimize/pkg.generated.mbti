@@ -12,6 +12,8 @@ pub fn bfgs((Array[Double]) -> Double, Array[Double], grad? : (Array[Double]) ->
 
 pub fn brent_minimize((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> (Double, Double, Int32) raise @numeric.NumericError
 
+pub fn cma_es((Array[Double]) -> Double, Array[Double], Double, bounds? : Bounds, pop_size? : Int32, max_gen? : Int32, tol? : Double, seed? : UInt64) -> OptimizeResult raise @numeric.NumericError
+
 pub fn differential_evolution((Array[Double]) -> Double, Array[Double], Array[Double], pop_size? : Int32, max_gen? : Int32, f_weight? : Double, crossover? : Double, tol? : Double, seed? : UInt64) -> OptimizeResult raise @numeric.NumericError
 
 pub fn l_bfgs_b((Array[Double]) -> Double, Array[Double], Bounds, grad? : (Array[Double]) -> Array[Double], m? : Int32, gtol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
@@ -25,6 +27,8 @@ pub fn linprog_bounded(Array[Double], @matrix.Matrix, Array[Double], Bounds, a_e
 pub fn nelder_mead((Array[Double]) -> Double, Array[Double], tol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
 
 pub fn nnls(@matrix.Matrix, Array[Double], free_cols? : Array[Int32], tol? : Double, max_iter? : Int32) -> NnlsResult raise @numeric.NumericError
+
+pub fn nsga2((Array[Double]) -> Array[Double], Array[Double], Array[Double], pop_size? : Int32, n_gen? : Int32, crossover_prob? : Double, mutation_prob? : Double, seed? : UInt64) -> MultiObjResult raise @numeric.NumericError
 
 pub fn quadprog(@matrix.Matrix, Array[Double], a_eq? : @matrix.Matrix, b_eq? : Array[Double], a_ineq? : @matrix.Matrix, b_ineq? : Array[Double], x0? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
 
@@ -64,6 +68,16 @@ pub(all) enum LossFunction {
   Huber(Double)
   Cauchy(Double)
   Arctan(Double)
+}
+
+#derive(@debug.Debug)
+pub struct MultiObjResult {
+  pareto_x : Array[Array[Double]]
+  pareto_f : Array[Array[Double]]
+  population_x : Array[Array[Double]]
+  population_f : Array[Array[Double]]
+  n_gen : Int32
+  n_fev : Int32
 }
 
 #derive(@debug.Debug)

@@ -40,3 +40,13 @@ fn interpolate_example() -> Unit raise @numeric.NumericError {
 | `BicubicInterpolator::new(xs, ys, z)` | 2D separable Not-a-Knot bicubic spline interpolation (`eval(x, y)`). |
 | `RbfInterpolator::new(points, values, kernel?, smoothing?)` | $N$-D scattered Radial Basis Function interpolation (`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`) with affine polynomial augmentation. |
 | `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | Clamped Cox–de Boor B-spline basis evaluation and design matrix construction (used e.g. for EXAFS AUTOBK backgrounds). |
+
+---
+
+## Multidimensional, Akima & Smoothing Spline Interpolation (`v0.2.0`)
+
+| Type / Method | Description |
+| --- | --- |
+| `RegularGridInterpolator::new(grids, values, kind?, bounds_error?, fill_value?)` | Arbitrary $D$-dimensional rectilinear grid interpolation (`GridInterpMethod::Linear` or tensor-product `NotAKnot` `Cubic`); `eval(point)`, `eval_batch(points)` |
+| `Akima1DInterpolator::new(xs, ys)` | Overshoot-free local $C^1$ Akima (1970) spline matching `scipy.interpolate.Akima1DInterpolator`; `eval`, `deriv`, `eval_array` |
+| `UnivariateSpline::new(xs, ys, weights?, lam?, s?)` | Penalized Reinsch cubic smoothing spline minimizing $\sum w_i^2(y_i - s(x_i))^2 + \lambda \int (s'')^2 dx$; `eval`, `deriv`, `eval_array` |

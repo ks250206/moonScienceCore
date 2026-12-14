@@ -16,6 +16,8 @@ pub fn cg(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter
 
 pub fn cg_ic0(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
 
+pub fn eigsh(CsrMatrix, Int32, which? : EigenWhich, sigma? : Double, ncv? : Int32, tol? : Double, max_iter? : Int32) -> SparseEighResult raise @numeric.NumericError
+
 pub fn gmres(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32, tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
 
 pub fn gmres_ilu(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32, tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
@@ -33,6 +35,8 @@ pub fn sparse_cholesky_solve(CsrMatrix, Array[Double], reorder? : Bool) -> Array
 pub fn sparse_lu(CsrMatrix) -> SparseLuFactor raise @numeric.NumericError
 
 pub fn sparse_lu_solve(CsrMatrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn svds(CsrMatrix, Int32, ncv? : Int32, tol? : Double, max_iter? : Int32) -> SparseSvdResult raise @numeric.NumericError
 
 // Errors
 
@@ -79,6 +83,14 @@ pub fn CsrMatrix::to_csc(Self) -> CscMatrix raise @numeric.NumericError
 pub fn CsrMatrix::to_dense(Self) -> @matrix.Matrix raise @numeric.NumericError
 pub fn CsrMatrix::transpose(Self) -> Self raise @numeric.NumericError
 
+#derive(Eq, @debug.Debug)
+pub(all) enum EigenWhich {
+  LargestAlgebraic
+  SmallestAlgebraic
+  LargestMagnitude
+  SmallestMagnitude
+}
+
 #derive(@debug.Debug)
 pub struct Ic0Preconditioner {
   n : Int32
@@ -119,6 +131,14 @@ pub struct SparseCholeskyFactor {
 pub fn SparseCholeskyFactor::solve(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
+pub struct SparseEighResult {
+  values : Array[Double]
+  vectors : @matrix.Matrix
+  n_iter : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
 pub struct SparseLuFactor {
   n : Int32
   perm : Array[Int32]
@@ -127,6 +147,15 @@ pub struct SparseLuFactor {
   u_diag : Array[Double]
 }
 pub fn SparseLuFactor::solve(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct SparseSvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+  n_iter : Int32
+  converged : Bool
+}
 
 // Type aliases
 

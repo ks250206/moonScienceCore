@@ -36,3 +36,18 @@ fn roots_example() -> Unit raise @numeric.NumericError {
 | `secant(f, x0, x1, tol?, max_iter?)` | Derivative-free 1D secant iteration. |
 | `newton_system(f, x0, jac?, tol?, max_iter?)` | Multivariate damped Newton with Armijo merit backtracking. |
 | `broyden(f, x0, tol?, max_iter?)` | Good Broyden Sherman–Morrison quasi-Newton solver for $F(x) = 0$. |
+
+---
+
+## Polynomial Algebra, All Complex Roots & Chebyshev Approximation (`v0.2.0`)
+
+Coefficients follow ascending order `[c0, c1, ..., cd]` ($p(x) = \sum_{k=0}^d c_k x^k$).
+
+| Function | Description |
+| --- | --- |
+| `poly_eval`, `poly_eval_complex` | Horner evaluation for real and complex arguments |
+| `poly_deriv(c, order?)`, `poly_integ(c, c0?)` | Symbolic differentiation and antiderivative |
+| `poly_add`, `poly_mul`, `poly_div` | Polynomial arithmetic and Euclidean division `(quotient, remainder)` |
+| `poly_fit(x, y, degree)` | Shifted & scaled Vandermonde least-squares polynomial fit |
+| `poly_roots(coeffs)` | All complex roots via companion eigenvalues + Aberth–Ehrlich cubic polishing |
+| `chebyshev_fit(f, n, a?, b?)`, `chebyshev_eval(c, x, a?, b?)` | Chebyshev nodal projection and Clenshaw evaluation on $[a, b]$ |

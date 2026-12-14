@@ -9,6 +9,12 @@ import {
 // Values
 pub fn blackman_window(Int32) -> Array[Double]
 
+pub fn czt(Array[@complex.Complex], m? : Int32, w? : @complex.Complex, a? : @complex.Complex) -> Array[@complex.Complex] raise @numeric.NumericError
+
+pub fn dct(Array[Double], ortho? : Bool) -> Array[Double]
+
+pub fn dst(Array[Double], ortho? : Bool) -> Array[Double]
+
 pub fn fft(Array[@complex.Complex]) -> Array[@complex.Complex]
 
 pub fn fft2(Array[Array[@complex.Complex]]) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
@@ -25,6 +31,12 @@ pub fn hamming_window(Int32) -> Array[Double]
 
 pub fn hann_window(Int32) -> Array[Double]
 
+pub fn hilbert(Array[Double]) -> Array[@complex.Complex]
+
+pub fn idct(Array[Double], ortho? : Bool) -> Array[Double]
+
+pub fn idst(Array[Double], ortho? : Bool) -> Array[Double]
+
 pub fn ifft(Array[@complex.Complex]) -> Array[@complex.Complex]
 
 pub fn ifft2(Array[Array[@complex.Complex]]) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
@@ -37,11 +49,15 @@ pub fn[T] ifft_shift(Array[T]) -> Array[T]
 
 pub fn irfft(Array[@complex.Complex], n? : Int32) -> Array[Double] raise @numeric.NumericError
 
+pub fn irfft2(Array[Array[@complex.Complex]], n_cols? : Int32) -> Array[Array[Double]] raise @numeric.NumericError
+
 pub fn kaiser_window(Int32, Double) -> Array[Double]
 
 pub fn next_pow2(Int32) -> Int32
 
 pub fn rfft(Array[Double]) -> Array[@complex.Complex]
+
+pub fn rfft2(Array[Array[Double]]) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
 
 pub fn rfft_freq(Int32, d? : Double) -> Array[Double] raise @numeric.NumericError
 

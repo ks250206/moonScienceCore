@@ -26,6 +26,8 @@ import {
   "ks250206/moonScienceCore/pde",
   "ks250206/moonScienceCore/tensor",
   "ks250206/moonScienceCore/blas",
+  "ks250206/moonScienceCore/graph",
+  "ks250206/moonScienceCore/io",
   "moonbitlang/core/math",
   "moonbitlang/core/bench",
 } for "test"

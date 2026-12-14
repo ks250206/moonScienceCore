@@ -52,6 +52,18 @@ fn json_matrix(m : @matrix.Matrix) -> String {
 }
 
 ///|
+fn bytes_to_hex(bs : Bytes) -> String {
+  let digits = "0123456789abcdef".to_array()
+  let sb = StringBuilder()
+  for i = 0; i < bs.length(); i = i + 1 {
+    let b = bs[i].to_int()
+    sb.write_char(digits[(b >> 4) & 0xF])
+    sb.write_char(digits[b & 0xF])
+  }
+  sb.to_string()
+}
+
+///|
 fn run_refcheck() -> String raise @numeric.NumericError {
   let q = "\""
   let sb = StringBuilder()
@@ -85,9 +97,27 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   sb.write_string("    \{q}bessel_i1_1p8\{q}: \{@special.bessel_i1(1.8)},\n")
   sb.write_string("    \{q}bessel_k0_1p5\{q}: \{@special.bessel_k0(1.5)},\n")
   sb.write_string("    \{q}bessel_k1_1p5\{q}: \{@special.bessel_k1(1.5)},\n")
+  sb.write_string("    \{q}bessel_in_3_2p5\{q}: \{@special.bessel_in(3, 2.5)},\n")
+  sb.write_string("    \{q}bessel_kn_3_2p5\{q}: \{@special.bessel_kn(3, 2.5)},\n")
+  let y21 = @special.spherical_harmonic(2, 1, 0.7, 1.2)
+  let y200 = @special.spherical_harmonic(200, 150, 1.1, 0.4)
   sb.write_string("    \{q}legendre_5_0p4\{q}: \{@special.legendre_p(5, 0.4)},\n")
   sb.write_string("    \{q}chebyshev_6_0p35\{q}: \{@special.chebyshev_t(6, 0.35)},\n")
-  sb.write_string("    \{q}hermite_5_1p2\{q}: \{@special.hermite_h(5, 1.2)}\n")
+  sb.write_string("    \{q}hermite_5_1p2\{q}: \{@special.hermite_h(5, 1.2)},\n")
+  sb.write_string("    \{q}bessel_k0_300\{q}: \{@special.bessel_k0(300.0)},\n")
+  sb.write_string("    \{q}bessel_in_2_100\{q}: \{@special.bessel_in(2, 100.0)},\n")
+  sb.write_string("    \{q}spherical_jn_3_2p5\{q}: \{@special.spherical_jn(3, 2.5)},\n")
+  sb.write_string("    \{q}spherical_jn_5_pi\{q}: \{@special.spherical_jn(5, @numeric.PI)},\n")
+  sb.write_string("    \{q}spherical_yn_2_1p5\{q}: \{@special.spherical_yn(2, 1.5)},\n")
+  sb.write_string("    \{q}sph_harm_2_1\{q}: [\{y21.re}, \{y21.im}],\n")
+  sb.write_string("    \{q}sph_harm_200_150\{q}: [\{y200.re}, \{y200.im}],\n")
+  sb.write_string("    \{q}debye_3_5p0\{q}: \{@special.debye(3, 5.0)},\n")
+  sb.write_string("    \{q}fermi_dirac_0p5_10p0\{q}: \{@special.fermi_dirac(0.5, 10.0)},\n")
+  sb.write_string("    \{q}fermi_dirac_0p5_m700\{q}: \{@special.fermi_dirac(0.5, -700.0)},\n")
+  sb.write_string("    \{q}lambert_w0_1p0\{q}: \{@special.lambert_w0(1.0)},\n")
+  sb.write_string("    \{q}lambert_w0_1p01\{q}: \{@special.lambert_w0(1.01)},\n")
+  sb.write_string("    \{q}lambert_w0_10p0\{q}: \{@special.lambert_w0(10.0)},\n")
+  sb.write_string("    \{q}lambert_wm1_m0p2\{q}: \{@special.lambert_wm1(-0.2)}\n")
   sb.write_string("  },\n")
 
   // 2. linalg
@@ -138,6 +168,19 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   }
   let expm_mat = @linalg.expm(a_lin.scale(0.25))
   let sqrtm_mat = @linalg.sqrtm(ns_mat)
+  let c = @complex.Complex::new
+  let h_mat = @matrix.ComplexMatrix::from_rows([
+    [c(2.0, 0.0), c(0.5, -1.2), c(-0.3, 0.4)],
+    [c(0.5, 1.2), c(-1.0, 0.0), c(1.1, -0.5)],
+    [c(-0.3, -0.4), c(1.1, 0.5), c(3.0, 0.0)],
+  ])
+  let ceigh = @linalg.eigh_complex(h_mat)
+  let c_rect = @matrix.ComplexMatrix::from_rows([
+    [c(1.0, 1.0), c(2.0, -1.0)],
+    [c(0.0, 2.0), c(1.0, 3.0)],
+    [c(3.0, -1.0), c(0.0, 1.0)],
+  ])
+  let csvd = @linalg.svd_complex(c_rect)
   sb.write_string("  \{q}linalg\{q}: {\n")
   sb.write_string("    \{q}det\{q}: \{det_lin},\n")
   sb.write_string("    \{q}solve\{q}: \{json_array(x_lin)},\n")
@@ -148,7 +191,9 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   sb.write_string("    \{q}eig_max_residual\{q}: \{max_eig_res},\n")
   sb.write_string("    \{q}schur_recon_err\{q}: \{schur_err},\n")
   sb.write_string("    \{q}expm\{q}: \{json_matrix(expm_mat)},\n")
-  sb.write_string("    \{q}sqrtm\{q}: \{json_matrix(sqrtm_mat)}\n")
+  sb.write_string("    \{q}sqrtm\{q}: \{json_matrix(sqrtm_mat)},\n")
+  sb.write_string("    \{q}eigh_complex_vals\{q}: \{json_array(ceigh.values)},\n")
+  sb.write_string("    \{q}svd_complex_s\{q}: \{json_array(csvd.s)}\n")
   sb.write_string("  },\n")
 
   // 3. sparse
@@ -170,10 +215,16 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   let fft17 = @fft.fft(sig17.map(fn(v) { @complex.Complex::from_real(v) }))
   let rfft17 = @fft.rfft(sig17)
   let kaiser = @fft.kaiser_window(9, 4.0)
+  let dct17 = @fft.dct(sig17)
+  let dst17 = @fft.dst(sig17)
+  let hilb17 = @fft.hilbert(sig17)
   sb.write_string("  \{q}fft\{q}: {\n")
   sb.write_string("    \{q}fft17\{q}: \{json_complex_array(fft17)},\n")
   sb.write_string("    \{q}rfft17\{q}: \{json_complex_array(rfft17)},\n")
-  sb.write_string("    \{q}kaiser_9_4\{q}: \{json_array(kaiser)}\n")
+  sb.write_string("    \{q}kaiser_9_4\{q}: \{json_array(kaiser)},\n")
+  sb.write_string("    \{q}dct17\{q}: \{json_array(dct17)},\n")
+  sb.write_string("    \{q}dst17\{q}: \{json_array(dst17)},\n")
+  sb.write_string("    \{q}hilbert17\{q}: \{json_complex_array(hilb17)}\n")
   sb.write_string("  },\n")
 
   // 5. signal
@@ -208,12 +259,14 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   let ys_i = xs_i.map(fn(x) { @math.sin(x) + 0.1 * x * x })
   let cs = @interpolate.CubicSpline::new(xs_i, ys_i, bc=@interpolate.SplineBoundary::NotAKnot)
   let pchip = @interpolate.PchipInterpolator::new(xs_i, ys_i)
+  let akima = @interpolate.Akima1DInterpolator::new(xs_i, ys_i)
   let eval_pts = [0.4, 1.25, 2.3, 3.6, 4.7]
   sb.write_string("  \{q}interpolate\{q}: {\n")
   sb.write_string("    \{q}cubic_eval\{q}: \{json_array(cs.eval_array(eval_pts))},\n")
   sb.write_string("    \{q}cubic_deriv\{q}: \{cs.deriv(2.3)},\n")
   sb.write_string("    \{q}cubic_integrate\{q}: \{cs.integrate(0.4, 4.7)},\n")
-  sb.write_string("    \{q}pchip_eval\{q}: \{json_array(pchip.eval_array(eval_pts))}\n")
+  sb.write_string("    \{q}pchip_eval\{q}: \{json_array(pchip.eval_array(eval_pts))},\n")
+  sb.write_string("    \{q}akima_eval\{q}: \{json_array(akima.eval_array(eval_pts))}\n")
   sb.write_string("  },\n")
 
   // 7. integrate
@@ -240,7 +293,12 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   sb.write_string("    \{q}pearson_r\{q}: \{@stats.pearson_r(sx, sy)},\n")
   sb.write_string("    \{q}spearman_r\{q}: \{@stats.spearman_r(sx, sy)},\n")
   sb.write_string("    \{q}linregress\{q}: [\{lr.slope}, \{lr.intercept}, \{lr.r_value}],\n")
-  sb.write_string("    \{q}ttest_ind\{q}: [\{tt.statistic}, \{tt.p_value}]\n")
+  sb.write_string("    \{q}ttest_ind\{q}: [\{tt.statistic}, \{tt.p_value}],\n")
+  sb.write_string("    \{q}gamma_cdf_3_2p5\{q}: \{@stats.gamma_cdf(3.0, 2.5, scale=1.5)},\n")
+  sb.write_string("    \{q}beta_cdf_0p4_2_3\{q}: \{@stats.beta_cdf(0.4, 2.0, 3.0)},\n")
+  sb.write_string("    \{q}weibull_cdf_2_1p8\{q}: \{@stats.weibull_cdf(2.0, 1.8, scale=2.5)},\n")
+  sb.write_string("    \{q}poisson_cdf_4_3p2\{q}: \{@stats.poisson_cdf(4, 3.2)},\n")
+  sb.write_string("    \{q}binomial_cdf_3_10_0p35\{q}: \{@stats.binomial_cdf(3, 10, 0.35)}\n")
   sb.write_string("  },\n")
 
   // 9. optimize
@@ -283,9 +341,30 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   let osc = fn(_t : Double, y : Array[Double]) -> Array[Double] { [y[1], -y[0]] }
   let dop_sol = @ode.dop853(osc, [1.0, 0.0], 0.0, 2.5, rtol=1.0e-11, atol=1.0e-13)
   let dop_end = dop_sol.y[dop_sol.y.length() - 1]
+  let radau_sol = @ode.radau(robertson, [1.0, 0.0, 0.0], 0.0, 1.0, rtol=1.0e-7, atol=1.0e-11, h_init=1.0e-6)
+  let radau_end = radau_sol.y[radau_sol.y.length() - 1]
   sb.write_string("  \{q}ode\{q}: {\n")
   sb.write_string("    \{q}robertson_t1\{q}: \{json_array(rob_end)},\n")
+  sb.write_string("    \{q}radau_robertson_t1\{q}: \{json_array(radau_end)},\n")
   sb.write_string("    \{q}dop853_osc\{q}: \{json_array(dop_end)}\n")
+  sb.write_string("  },\n")
+
+  // 11. v0.2 additions: poly_roots, linear_sum_assignment, and NumPy .npy binary compatibility
+  let proots = @roots.poly_roots([2.0, -3.0, 3.0, -3.0, 1.0])
+  let cost_m = @matrix.Matrix::from_rows([
+    [4.0, 1.0, 3.0, 5.0],
+    [2.0, 0.0, 5.0, 1.0],
+    [3.0, 2.0, 2.0, 4.0],
+  ])
+  let asgn = @graph.linear_sum_assignment(cost_m)
+  let npy_tensor = @tensor.Tensor::new([2, 3], [1.25, -2.5, 3.75, 0.0, 42.125, -1.0e-9])
+  let npy_hex = bytes_to_hex(@io.encode_npy_tensor(npy_tensor))
+  let cnpy_hex = bytes_to_hex(@io.encode_npy_complex_matrix(h_mat))
+  sb.write_string("  \{q}v02\{q}: {\n")
+  sb.write_string("    \{q}poly_roots\{q}: \{json_complex_array(proots)},\n")
+  sb.write_string("    \{q}lsa_total_cost\{q}: \{asgn.total_cost},\n")
+  sb.write_string("    \{q}npy_hex\{q}: \{q}\{npy_hex}\{q},\n")
+  sb.write_string("    \{q}cnpy_hex\{q}: \{q}\{cnpy_hex}\{q}\n")
   sb.write_string("  }\n")
   sb.write_string("}\n")
   sb.to_string()

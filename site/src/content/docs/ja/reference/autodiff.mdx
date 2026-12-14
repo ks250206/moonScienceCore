@@ -41,3 +41,14 @@ fn autodiff_example() -> Unit raise @numeric.NumericError {
 | --- | --- |
 | **前進モード（`Dual`）** | `Dual { val, der }`（`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`）, `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
 | **後進モード（`Tape`）** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |
+
+---
+
+## 行列フリー・疎ヤコビアン自動微分（`v0.2.0`）
+
+| 関数 | 概要 |
+| --- | --- |
+| `jvp(f, x, v)` | 1 パスの前進モードヤコビアン・ベクトル積 `(f(x), J(x) * v)` |
+| `vjp(f, x, w)` | 1 パスの後進モードベクトル・ヤコビアン積 `(f(x), w^T * J(x))` |
+| `graph_color_columns(n_cols, row_pattern)` | Curtis–Powell–Reid 距離 2 列グラフ彩色 `(n_colors, colors)` |
+| `sparse_jacobian(f, x, row_pattern)` | 圧縮前進モード AD による厳密疎ヤコビアン `(f(x), @sparse.CsrMatrix)`（わずか `n_colors` 回評価） |

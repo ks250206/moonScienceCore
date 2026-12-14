@@ -898,7 +898,7 @@ pub fn null_space(
   }
   let dec = svd(work)
   let s_max = if dec.s.is_empty() { 0.0 } else { dec.s[0] }
-  let cutoff = rcond * @cmp.maximum(1.0, s_max)
+  let cutoff = rcond * s_max
   let null_cols : Array[Int] = []
   for j = 0; j < n; j = j + 1 {
     if dec.s[j] <= cutoff {

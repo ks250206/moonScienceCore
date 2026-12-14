@@ -7,9 +7,13 @@ import {
 }
 
 // Values
+pub fn assoc_legendre_p(Int32, Int32, Double) -> Double raise @numeric.NumericError
+
 pub fn bessel_i0(Double) -> Double
 
 pub fn bessel_i1(Double) -> Double
+
+pub fn bessel_in(Int32, Double) -> Double
 
 pub fn bessel_j0(Double) -> Double
 
@@ -20,6 +24,8 @@ pub fn bessel_jn(Int32, Double) -> Double
 pub fn bessel_k0(Double) -> Double raise @numeric.NumericError
 
 pub fn bessel_k1(Double) -> Double raise @numeric.NumericError
+
+pub fn bessel_kn(Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn bessel_y0(Double) -> Double raise @numeric.NumericError
 
@@ -34,6 +40,8 @@ pub fn betainc(Double, Double, Double) -> Double raise @numeric.NumericError
 pub fn binomial(Int32, Int32) -> Double raise @numeric.NumericError
 
 pub fn chebyshev_t(Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn debye(Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn digamma(Double) -> Double
 
@@ -51,6 +59,8 @@ pub fn erfinv(Double) -> Double raise @numeric.NumericError
 
 pub fn factorial(Int32) -> Double raise @numeric.NumericError
 
+pub fn fermi_dirac(Double, Double) -> Double raise @numeric.NumericError
+
 pub fn gamma(Double) -> Double
 
 pub fn gammainc(Double, Double) -> Double raise @numeric.NumericError
@@ -58,6 +68,10 @@ pub fn gammainc(Double, Double) -> Double raise @numeric.NumericError
 pub fn gammaincc(Double, Double) -> Double raise @numeric.NumericError
 
 pub fn hermite_h(Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn lambert_w0(Double) -> Double raise @numeric.NumericError
+
+pub fn lambert_wm1(Double) -> Double raise @numeric.NumericError
 
 pub fn lbeta(Double, Double) -> Double
 
@@ -68,6 +82,12 @@ pub fn legendre_p_all(Int32, Double) -> Array[Double] raise @numeric.NumericErro
 pub fn lgamma(Double) -> Double
 
 pub fn ln_factorial(Int32) -> Double raise @numeric.NumericError
+
+pub fn spherical_harmonic(Int32, Int32, Double, Double) -> @complex.Complex raise @numeric.NumericError
+
+pub fn spherical_jn(Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn spherical_yn(Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn voigt_profile(Double, Double, Double) -> Double raise @numeric.NumericError
 

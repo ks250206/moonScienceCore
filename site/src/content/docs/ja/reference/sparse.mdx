@@ -43,3 +43,12 @@ fn sparse_example() -> Unit raise @numeric.NumericError {
 | `cg` / `cg_ic0` | 対称正定値系向けの Jacobi 前処理付き CG および IC(0) 前処理付き CG（2D/3D Poisson FDM・FEM で標準使用）。 |
 | `bicgstab` / `bicgstab_ilu` | 非対称系向け BiCGSTAB および硬い系向け右前処理 ILU(0)-BiCGSTAB。 |
 | `gmres` / `gmres_ilu` | 修正 Gram–Schmidt Arnoldi + Givens 回転によるリスタート GMRES($m$) および右前処理 ILU(0)-GMRES($m$)。 |
+
+---
+
+## 疎行列固有値・特異値ソルバ（`v0.2.0`）
+
+| 関数 | アルゴリズム | 戻り値 |
+| --- | --- | --- |
+| `eigsh(a, k, which?, sigma?, ncv?, tol?, max_iter?)` | 二重 MGS 再直交化付き Thick-Restart Lanczos（`sigma?` 指定時は `sparse_lu` によるシフト反転モード） | `SparseEighResult { values, vectors, n_iter, converged }` |
+| `svds(a, k, ncv?, tol?, max_iter?)` | Thick-Restart Golub–Kahan–Lanczos 双対角化による上位 $k$ 特異値分解 | `SparseSvdResult { u, s, vt, n_iter, converged }` |

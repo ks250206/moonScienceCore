@@ -43,3 +43,12 @@ fn sparse_example() -> Unit raise @numeric.NumericError {
 | `cg` / `cg_ic0` | Jacobi-preconditioned CG and IC(0)-preconditioned CG for SPD linear systems (e.g. 2D/3D Poisson FDM/FEM). |
 | `bicgstab` / `bicgstab_ilu` | BiCGSTAB and right-preconditioned ILU(0)-BiCGSTAB for stiff non-symmetric systems. |
 | `gmres` / `gmres_ilu` | Restarted GMRES($m$) and right-preconditioned ILU(0)-GMRES($m$) with Modified Gram–Schmidt Arnoldi and Givens rotations. |
+
+---
+
+## Sparse Eigenvalues & SVD (`v0.2.0`)
+
+| Function | Algorithm | Return Type |
+| --- | --- | --- |
+| `eigsh(a, k, which?, sigma?, ncv?, tol?, max_iter?)` | Thick-restarted Lanczos with double MGS reorthogonalization and optional shift-invert (`sigma?`) via `sparse_lu` | `SparseEighResult { values, vectors, n_iter, converged }` |
+| `svds(a, k, ncv?, tol?, max_iter?)` | Thick-restarted Golub–Kahan–Lanczos bidiagonalization for top-$k$ singular triplets | `SparseSvdResult { u, s, vt, n_iter, converged }` |

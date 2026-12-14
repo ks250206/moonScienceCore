@@ -59,3 +59,19 @@ fn special_example() -> Unit raise @numeric.NumericError {
 | `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | 3 項漸化式による Legendre 多項式 $P_n(x)$。 |
 | `chebyshev_t(n, x)` | 第 1 種 Chebyshev 多項式 $T_n(x)$。 |
 | `hermite_h(n, x)` | 物理学者 Hermite 多項式 $H_n(x)$。 |
+
+---
+
+## 物理特殊関数・倍精度 Bessel 拡張（`v0.2.0`）
+
+`bessel_y0`/`bessel_y1`（Watson–Hankel 積分）・`bessel_i0`/`bessel_i1`・`bessel_k0`/`bessel_k1` および任意整数次数の `bessel_in`/`bessel_kn` はすべて IEEE-754 倍精度（$\sim 10^{-15}$）を実現しています。
+
+| 関数 | 数学的定義 |
+| --- | --- |
+| `bessel_in(n, x)` / `bessel_kn(n, x)` | 任意整数次数の変形ベッセル関数 $I_n(x), K_n(x)$ |
+| `spherical_jn(n, x)` / `spherical_yn(n, x)` | 球ベッセル関数 $j_n(x), y_n(x)$ |
+| `assoc_legendre_p(l, m, x)` | ルジャンドル陪多項式 $P_l^m(x)$（Condon–Shortley 位相） |
+| `spherical_harmonic(l, m, theta, phi)` | 複素球面調和関数 $Y_l^m(\theta, \phi)$（`scipy.special.sph_harm_y` 準拠） |
+| `debye(n, x)` | 固体物理デバイ関数 $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$ |
+| `fermi_dirac(j, eta)` | 完全フェルミ・ディラック積分 $F_j(\eta) = \frac{1}{\Gamma(j+1)} \int_0^\infty \frac{t^j}{e^{t-\eta} + 1}\,dt$ |
+| `lambert_w0(x)` / `lambert_wm1(x)` | ランベルト W 関数の主枝 $W_0(x)$・下枝 $W_{-1}(x)$（Halley 法） |

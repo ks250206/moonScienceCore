@@ -10,7 +10,13 @@ import {
 // Values
 pub fn bayesian_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_init? : Int32, n_iter? : Int32, kernel? : Kernel, acquisition? : Acquisition, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
 
+pub fn hypervolume_2d(Array[Array[Double]], Array[Double]) -> Double raise @numeric.NumericError
+
 pub fn metropolis_hastings((Array[Double]) -> Double, Array[Double], Array[Double], n_steps? : Int32, burn_in? : Int32, seed? : UInt64) -> McmcChain raise @numeric.NumericError
+
+pub fn multi_objective_bo((Array[Double]) -> Array[Double], Array[Double], Array[Double], Int32, n_init? : Int32, n_iter? : Int32, ref_point? : Array[Double], use_ehvi? : Bool, n_candidates? : Int32, seed? : UInt64) -> MultiObjectiveResult raise @numeric.NumericError
+
+pub fn pareto_front(Array[Array[Double]], Array[Array[Double]]) -> (Array[Array[Double]], Array[Array[Double]])
 
 pub fn tpe_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
 
@@ -83,6 +89,15 @@ pub struct MixedTpeResult {
   history_params : Array[Array[ParamValue]]
   history_y : Array[Double]
   history_pruned : Array[Bool]
+}
+
+#derive(@debug.Debug)
+pub struct MultiObjectiveResult {
+  pareto_x : Array[Array[Double]]
+  pareto_y : Array[Array[Double]]
+  x_history : Array[Array[Double]]
+  y_history : Array[Array[Double]]
+  hypervolume : Double
 }
 
 #derive(Eq, @debug.Debug)

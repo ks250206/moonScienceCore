@@ -45,3 +45,13 @@ fn ode_example() -> Unit raise @numeric.NumericError {
 | `rk45` / `rk45_events` | Adaptive Dormand–Prince 5(4) with FSAL, single or multi-event directional (`EventSpec`) cubic-Hermite zero-crossing detection. |
 | `dop853(f, y0, t0, t1, rtol?, atol?, max_steps?)` | High-order adaptive Gragg–Bulirsch–Stoer extrapolation up to order 12 for tight tolerances ($\sim 10^{-12}$). |
 | `bdf` / `bdf_adaptive` | Fixed-step BDF1/BDF2 and variable-step, **adaptive-order BDF1–BDF5** (`max_order? = 5`) with exact variable-step Lagrange weights, modified Newton Jacobian reuse, and divided-difference LTE/order control for stiff multi-scale systems. |
+
+---
+
+## Stiff Radau IIA, Two-Point BVP & Index-1 DAE Solvers (`v0.2.0`)
+
+| Function | Algorithm & Return Type |
+| --- | --- |
+| `radau(f, y0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | 3-stage 5th-order L-stable Radau IIA implicit Runge–Kutta with Hairer–Wanner embedded error control -> `OdeSolution` |
+| `solve_bvp(f, bc, x_mesh, y_init, tol?, max_nodes?, max_iter?)` | 4th-order Lobatto IIIA collocation with block-sparse `@sparse.sparse_lu_solve` Newton solver and adaptive mesh refinement -> `BvpSolution` |
+| `solve_dae(residual_fn, y0, yp0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | Variable-step implicit BDF1/BDF2 solver for index-1 DAEs $F(t, y, y') = 0$ -> `DaeSolution` |

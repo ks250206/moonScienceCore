@@ -39,3 +39,13 @@ fn bayes_example() -> Unit raise @numeric.NumericError {
 | `tpe_optimize_multivariate` | Multivariate full-covariance Cholesky Gaussian mixture KDE TPE capturing parameter correlations. |
 | `tpe_optimize_mixed` / `tpe_optimize_pruned` | Mixed continuous (`Float` linear/log) + `Int` + `Categorical` (`SearchDim`) Multivariate TPE with early-stopping `MedianPruner` and `SuccessiveHalvingPruner`. |
 | `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | General MCMC sampler returning `McmcChain { samples, means, stds, acceptance_rate }`. |
+
+---
+
+## Multi-Objective Bayesian Optimization (`v0.2.0`)
+
+| Function | Description |
+| --- | --- |
+| `pareto_front(xs, ys)` | Extracts the non-dominated Pareto set for arbitrary $M \ge 2$ objectives |
+| `hypervolume_2d(points, ref_point)` | Exact $O(N \log N)$ 2D dominated hypervolume indicator |
+| `multi_objective_bo(f, lower, upper, n_objectives, n_init?, n_iter?, ref_point?, use_ehvi?, n_candidates?, seed?)` | Multi-objective GP surrogate optimization using 2D Monte-Carlo EHVI or ParEGO augmented Chebyshev scalarization -> `MultiObjectiveResult` |

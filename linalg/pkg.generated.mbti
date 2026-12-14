@@ -12,11 +12,15 @@ import {
 // Values
 pub fn cholesky(@matrix.Matrix) -> CholeskyResult raise @numeric.NumericError
 
+pub fn cholesky_complex(@matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
+
 pub fn cholesky_solve(CholeskyResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 pub fn cond(@matrix.Matrix) -> Double raise @numeric.NumericError
 
 pub fn det(@matrix.Matrix) -> Double raise @numeric.NumericError
+
+pub fn det_complex(@matrix.ComplexMatrix) -> @complex.Complex raise @numeric.NumericError
 
 pub fn eig(@matrix.Matrix, max_iter? : Int32) -> EigResult raise @numeric.NumericError
 
@@ -24,13 +28,21 @@ pub fn eig_values(@matrix.Matrix, max_iter? : Int32) -> Array[@complex.Complex] 
 
 pub fn eigh(@matrix.Matrix, max_sweeps? : Int32) -> EighResult raise @numeric.NumericError
 
+pub fn eigh_complex(@matrix.ComplexMatrix) -> ComplexEighResult raise @numeric.NumericError
+
+pub fn eigh_complex_generalized(@matrix.ComplexMatrix, @matrix.ComplexMatrix) -> ComplexEighResult raise @numeric.NumericError
+
 pub fn eigh_generalized(@matrix.Matrix, @matrix.Matrix) -> EighResult raise @numeric.NumericError
 
 pub fn expm(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn inv(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
+pub fn inv_complex(@matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
+
 pub fn lstsq(@matrix.Matrix, Array[Double], rcond? : Double) -> LstsqResult raise @numeric.NumericError
+
+pub fn lstsq_complex(@matrix.ComplexMatrix, Array[@complex.Complex], rcond? : Double) -> Array[@complex.Complex] raise @numeric.NumericError
 
 pub fn lu(@matrix.Matrix) -> LuResult raise @numeric.NumericError
 
@@ -40,7 +52,11 @@ pub fn null_space(@matrix.Matrix, rcond? : Double) -> @matrix.Matrix raise @nume
 
 pub fn pinv(@matrix.Matrix, rcond? : Double) -> @matrix.Matrix raise @numeric.NumericError
 
+pub fn pinv_complex(@matrix.ComplexMatrix, rcond? : Double) -> @matrix.ComplexMatrix raise @numeric.NumericError
+
 pub fn qr(@matrix.Matrix) -> QrResult raise @numeric.NumericError
+
+pub fn qr_complex(@matrix.ComplexMatrix) -> ComplexQrResult raise @numeric.NumericError
 
 pub fn qr_solve(QrResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
@@ -49,6 +65,10 @@ pub fn rank(@matrix.Matrix, rcond? : Double) -> Int32 raise @numeric.NumericErro
 pub fn schur(@matrix.Matrix, max_iter? : Int32) -> SchurResult raise @numeric.NumericError
 
 pub fn solve(@matrix.Matrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_complex(@matrix.ComplexMatrix, Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError
+
+pub fn solve_complex_matrix(@matrix.ComplexMatrix, @matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
 pub fn solve_matrix(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
@@ -62,6 +82,8 @@ pub fn sqrtm(@matrix.Matrix, max_iter? : Int32) -> @matrix.Matrix raise @numeric
 
 pub fn svd(@matrix.Matrix, max_sweeps? : Int32) -> SvdResult raise @numeric.NumericError
 
+pub fn svd_complex(@matrix.ComplexMatrix) -> ComplexSvdResult raise @numeric.NumericError
+
 // Errors
 
 // Types and methods
@@ -70,6 +92,25 @@ pub struct CholeskyResult {
   l : @matrix.Matrix
 }
 pub fn CholeskyResult::new(@matrix.Matrix) -> Self
+
+#derive(@debug.Debug)
+pub struct ComplexEighResult {
+  values : Array[Double]
+  vectors : @matrix.ComplexMatrix
+}
+
+#derive(@debug.Debug)
+pub struct ComplexQrResult {
+  q : @matrix.ComplexMatrix
+  r : @matrix.ComplexMatrix
+}
+
+#derive(@debug.Debug)
+pub struct ComplexSvdResult {
+  u : @matrix.ComplexMatrix
+  s : Array[Double]
+  vh : @matrix.ComplexMatrix
+}
 
 pub struct EigResult {
   eigenvalues : Array[@complex.Complex]

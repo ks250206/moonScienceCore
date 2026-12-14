@@ -1,6 +1,6 @@
 ///|
 test "ode: adaptive stiff BDF and multi-event directional RK45" {
-  // Stiff two-timescale decay: y0' = -1000*y0, y1' = -y1 + 1000*y0 (mass conserved: y0 + y1 = exp(-t)...)
+  // Stiff two-timescale decay: y0' = -1000*y0, y1' = -y1 + 1000*y0
   // Exact: y0(t) = exp(-1000*t), y1(t) = (1000/999)*(exp(-t) - exp(-1000*t))
   let stiff_sys = fn(_t : Double, y : Array[Double]) -> Array[Double] {
     [-1000.0 * y[0], -y[1] + 1000.0 * y[0]]
@@ -13,7 +13,6 @@ test "ode: adaptive stiff BDF and multi-event directional RK45" {
   assert_true((last[1] - exact_y1).abs() < 2.0e-3)
 
   // Multi-event directional RK45 on harmonic oscillator cos(t) over [0, 2*pi]:
-  // Falling zero crossing at pi/2, rising zero crossing at 3*pi/2
   let osc = fn(_t : Double, y : Array[Double]) -> Array[Double] { [y[1], -y[0]] }
   let ev_fall = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1)
   let ev_rise = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=1)
@@ -27,7 +26,6 @@ test "ode: adaptive stiff BDF and multi-event directional RK45" {
 
 ///|
 test "ode: adaptive-order BDF5 tight accuracy and efficiency vs BDF2" {
-  // Stiff two-timescale linear system: y0' = -1000*y0, y1' = -y1 + 1000*y0
   let stiff = fn(_t : Double, y : Array[Double]) -> Array[Double] {
     [-1000.0 * y[0], -y[1] + 1000.0 * y[0]]
   }
@@ -54,10 +52,8 @@ test "ode: adaptive-order BDF5 tight accuracy and efficiency vs BDF2" {
   let exact_y1 = (1000.0 / 999.0) * (@math.exp(-3.0) - @math.exp(-3000.0))
   let y5 = sol5.y[sol5.y.length() - 1]
   assert_true((y5[1] - exact_y1).abs() < 1.0e-6)
-  // Higher-order BDF5 should require substantially fewer steps than BDF2 at tight tolerances
   assert_true(sol5.n_steps < sol2.n_steps)
 
-  // Stiff nonlinear Robertson chemical kinetics on [0, 1.0] (mass conservation y0+y1+y2 = 1)
   let robertson = fn(_t : Double, y : Array[Double]) -> Array[Double] {
     [
       -0.04 * y[0] + 1.0e4 * y[1] * y[2],
@@ -77,7 +73,51 @@ test "ode: adaptive-order BDF5 tight accuracy and efficiency vs BDF2" {
   )
   assert_true(rsol.success)
   let rl = rsol.y[rsol.y.length() - 1]
-  // Mass conservation and known Robertson solution at t=1.0 (y0 ~= 0.96646, y2 ~= 0.03351)
   assert_true(@numeric.approx_eq(rl[0] + rl[1] + rl[2], 1.0, atol=1.0e-9))
   assert_true(@numeric.approx_eq(rl[0], 0.9664597, atol=1.0e-4))
+}
+
+///|
+test "radau stiff ODE, sparse solve_bvp, and solve_dae" {
+  // 1. Stiff chemical decay system: y0' = -1000*y0 + y1, y1' = -y1, y(0) = [1, 1]
+  let stiff_f = fn(_t : Double, y : Array[Double]) -> Array[Double] {
+    [-1000.0 * y[0] + y[1], -y[1]]
+  }
+  let sol = @ode.radau(stiff_f, [1.0, 1.0], 0.0, 1.0, rtol=1.0e-7, atol=1.0e-10)
+  assert_true(sol.success)
+  let y_end = sol.y[sol.y.length() - 1]
+  let exp_m1 = @math.exp(-1.0)
+  let exact_y0 = (998.0 / 999.0) * @math.exp(-1000.0) + (1.0 / 999.0) * exp_m1
+  assert_true((y_end[0] - exact_y0).abs() < 1.0e-7)
+  assert_true((y_end[1] - exp_m1).abs() < 1.0e-7)
+
+  // 2. Two-point BVP with sparse block-bidiagonal Newton solver: y'' + y = 0, y(0) = 0, y(pi/2) = 1
+  let bvp_f = fn(_x : Double, y : Array[Double]) -> Array[Double] { [y[1], -y[0]] }
+  let bvp_bc = fn(ya : Array[Double], yb : Array[Double]) -> Array[Double] {
+    [ya[0], yb[0] - 1.0]
+  }
+  let x_mesh = [0.0, 0.4, 0.8, 1.2, @numeric.PI * 0.5]
+  let y_init = Array::makei(x_mesh.length(), fn(_) { [0.5, 0.5] })
+  let bsol = @ode.solve_bvp(bvp_f, bvp_bc, x_mesh, y_init, tol=1.0e-7)
+  assert_true(bsol.success)
+  for k = 0; k < bsol.x.length(); k = k + 1 {
+    let xk = bsol.x[k]
+    assert_true((bsol.y[k][0] - @math.sin(xk)).abs() < 1.0e-5)
+    assert_true((bsol.y[k][1] - @math.cos(xk)).abs() < 1.0e-5)
+  }
+
+  // 3. Index-1 DAE: y0' = -y0 + y1, 0 = y0 + y1 - 1
+  let dae_res = fn(
+    _t : Double,
+    y : Array[Double],
+    yp : Array[Double],
+  ) -> Array[Double] {
+    [yp[0] + y[0] - y[1], y[0] + y[1] - 1.0]
+  }
+  let dsol = @ode.solve_dae(dae_res, [1.0, 0.0], [-1.0, 1.0], 0.0, 1.0, rtol=1.0e-6, atol=1.0e-9)
+  assert_true(dsol.success)
+  let dy_end = dsol.y[dsol.y.length() - 1]
+  let exact_d0 = 0.5 + 0.5 * @math.exp(-2.0)
+  assert_true((dy_end[0] - exact_d0).abs() < 1.0e-4)
+  assert_true((dy_end[0] + dy_end[1] - 1.0).abs() < 1.0e-8)
 }

@@ -34,3 +34,15 @@ fn matrix_example() -> Unit raise @numeric.NumericError {
 | **`Mat3`** | `new`, `zero`, `identity`, `diag`, `from_rows`, `from_cols`, `row`, `col`, `Add`/`Sub`/`Neg`/`Mul`, `scale`, `transpose`, `trace`, `det`, `inv`, `mul_vec3`, `solve`, `frobenius_norm`, `to_matrix`, `approx_eq` | 9 スカラーフィールドの 3×3 行列（余因子逆行列・3×3 連立一次方程式を高速処理） |
 | **`Matrix`** | `new`, `from_fixed`, `from_rows`, `zeros`, `ones`, `identity`, `diag`, `from_fn`, `shape`, `get`, `with_set`, `set_in_place`, `get_row`, `get_col`, `transpose`, `add`, `sub`, `Neg`, `scale`, `mat_mul`, `mat_mul_into`, `mat_vec`, `mul_vector`, `trace`, `frobenius_norm`, `norm_1`, `norm_inf`, `is_symmetric`, `view`, `approx_eq` | 行優先密行列（`ikj` キャッシュ効率乗算・メモリ再利用 `mat_mul_into` 対応） |
 | **`MatrixView`** | `rows`, `cols`, `get`, `subview`, `to_matrix` | 親配列を共有するストライド付きゼロコピー読み取りビュー |
+
+---
+
+## 複素行列 `ComplexMatrix`（`v0.2.0`）
+
+`ComplexMatrix` は実部・虚部を Structure-of-Arrays (`re`, `im`) で保持し、複素線形代数・ハミルトニアン計算・インピーダンス解析を高速実行します。
+
+| カテゴリ | メソッド |
+| --- | --- |
+| **生成** | `ComplexMatrix::zeros`, `identity`, `from_real`, `from_real_imag`, `from_rows`, `copy` |
+| **要素アクセス** | `rows`, `cols`, `get`, `set`, `unsafe_get_re`, `unsafe_get_im`, `unsafe_set_parts`, `real_part`, `imag_part` |
+| **演算** | `add`, `sub`, `scale`, `scale_real`, `conj`, `transpose`, `adjoint`（$A^H$）, `mat_mul`, `mat_vec`, `frobenius_norm`, `trace`, `is_hermitian(tol?)` |

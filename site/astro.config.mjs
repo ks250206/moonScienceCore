@@ -14,7 +14,7 @@ export default defineConfig({
     starlight({
       title: 'moonScienceCore',
       description:
-        'Pure MoonBit scientific computing foundation (26 packages across Phases 1–6): mathematical data types, linear algebra, sparse solvers, optimization, FFT, signal processing, interpolation, quadrature, roots, spatial geometry, statistics, autodiff, Bayesian optimization, ODE/PDE/FEM, and N-D tensors.',
+        'Pure MoonBit scientific computing foundation (29 packages): mathematical data types, real/complex linear algebra, sparse solvers & eigsh/svds, optimization (CMA-ES/NSGA-II), FFT/DCT/DST/CZT, signal processing, ND interpolation, quadrature, polynomials & roots, spatial geometry, statistics & clustering, sparse autodiff, multi-objective Bayesian optimization, ODE/Radau/BVP/DAE, PDE/phase-field/elasticity FEM, graph algorithms, N-D tensors, and NumPy .npy / CSV I/O.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -161,6 +161,11 @@ export default defineConfig({
               translations: { ja: 'random — シード乱数・各種分布・LHS・Sobol 列' },
               slug: 'reference/random',
             },
+            {
+              label: 'graph — Shortest Paths, SCC, MST & Linear Sum Assignment',
+              translations: { ja: 'graph — 最短路・SCC・MST・線形割当（ハンガリアン法）' },
+              slug: 'reference/graph',
+            },
           ],
         },
         {
@@ -205,13 +210,18 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Phase 6 — General Tensors',
-          translations: { ja: 'Phase 6 — 汎用テンソル計算' },
+          label: 'Phase 6 — General Tensors & Scientific I/O',
+          translations: { ja: 'Phase 6 — 汎用テンソル計算・数値データ I/O' },
           items: [
             {
               label: 'tensor — NDArray, Broadcasting, Matmul & Tensordot',
               translations: { ja: 'tensor — NDArray・ブロードキャスト・テンソル縮約' },
               slug: 'reference/tensor',
+            },
+            {
+              label: 'io — Pure MoonBit NumPy .npy & Scientific CSV/TSV',
+              translations: { ja: 'io — 純 MoonBit NumPy .npy & 科学技術 CSV/TSV' },
+              slug: 'reference/io',
             },
           ],
         },

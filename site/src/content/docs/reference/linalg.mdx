@@ -74,3 +74,18 @@ fn linalg_example() -> Unit raise @numeric.NumericError {
 | --- | --- |
 | `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas algorithm in $O(N)$ time and $O(N)$ memory. |
 | `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | Banded $L D L^T$ factorization in $O(N)$ time; powers $O(N)$ Whittaker smoothing and ALS/arPLS/airPLS baseline estimation in `signal`. |
+
+---
+
+## Complex Linear Algebra (`v0.2.0`)
+
+| Function | Factorization / Problem | Return Type |
+| --- | --- | --- |
+| `solve_complex(a, b)` / `solve_complex_matrix(a, b)` | Complex LU solve $A x = b$, $A X = B$ | `Array[@complex.Complex]` / `ComplexMatrix` |
+| `inv_complex(a)` / `det_complex(a)` | Complex inverse and determinant | `ComplexMatrix` / `@complex.Complex` |
+| `cholesky_complex(a)` | Hermitian positive-definite $A = L L^H$ | `ComplexMatrix` |
+| `qr_complex(a)` | Thin complex Householder $A = Q R$ ($Q^H Q = I$) | `ComplexQrResult { q, r }` |
+| `eigh_complex(a)` | Hermitian eigendecomposition $A V = V \operatorname{diag}(\lambda)$ | `ComplexEighResult { values, vectors }` |
+| `eigh_complex_generalized(a, b)` | Generalized Hermitian $A V = B V \operatorname{diag}(\lambda)$ ($B$-orthonormal) | `ComplexEighResult` |
+| `svd_complex(a)` | Thin complex SVD $A = U \operatorname{diag}(s) V^H$ (tall & wide) | `ComplexSvdResult { u, s, vh }` |
+| `pinv_complex(a, rcond?)` / `lstsq_complex(a, b, rcond?)` | Complex pseudoinverse & minimum-norm least squares | `ComplexMatrix` / `Array[@complex.Complex]` |

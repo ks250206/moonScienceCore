@@ -116,3 +116,10 @@ Every fit reports:
 - $\chi^2 = \sum r_i^2$, reduced $\chi_\nu^2 = \chi^2 / \nu$, $R^2$, $\text{RMSE}$
 - $\text{AIC} = N \ln(\chi^2 / N) + 2 k$ and $\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
 - `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`
+
+---
+
+## v0.2.0 Enhancements
+
+- `fit_array` now dispatches all four `FitMethod` variants (`LevenbergMarquardt`, `TrustRegion`, `NelderMead`, `Bfgs`) with bounds enforcement.
+- `fit_multi` and `fit_complex` expose `ftol?`, `xtol?`, and `gtol?` convergence tolerances.

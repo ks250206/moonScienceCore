@@ -1,0 +1,37 @@
+---
+title: io — 純 MoonBit NumPy .npy & 科学技術 CSV/TSV 入出力
+description: ks250206/moonScienceCore/io の API リファレンス。依存ゼロの NumPy .npy v1.0/v2.0 バイナリエンコード/デコード（numpy.load 完全互換）および科学技術 CSV/TSV パーサ・フォーマッタ。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/io`
+
+`io` パッケージは C/Python/JS ランタイム依存ゼロの純 MoonBit 数値データ入出力を提供します。`numpy.save` / `numpy.load` とビット完全互換の **NumPy `.npy` v1.0/v2.0** バイナリ変換（`<f8`, `>f8`, `<f4`, `>f4`、C 順序 / Fortran 順序対応）およびコメント・ヘッダ・`NaN`/`Inf` 対応の **CSV/TSV** 行列・テーブル入出力を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit（`Bytes` / `String` ベース） |
+
+## クイックスタート
+
+```moonbit
+fn io_example() -> Unit raise @numeric.NumericError {
+  // NumPy .npy バイナリ出力・読み込み（numpy.load / numpy.save とビット完全互換）
+  let t = @tensor.Tensor::new([2, 3], [1.25, -2.5, 3.75, 0.0, 42.125, -1.0e-9])
+  let npy_bytes = @io.encode_npy_tensor(t)
+  let decoded = @io.decode_npy_tensor(npy_bytes)
+
+  // コメント・ヘッダ付き科学技術 CSV パース
+  let csv = "# XRD scan\ntwo_theta,intensity\n20.0, 125.5\n20.5, 340.25\n"
+  let tbl = @io.parse_csv_table(csv)
+  println("decoded shape = \{decoded.shape}, headers = \{tbl.headers}")
+}
+```
+
+## リファレンス
+
+| カテゴリ | 関数 / 型 |
+| --- | --- |
+| **NumPy `.npy` バイナリ** | `encode_npy_tensor(t)`（`<f8`）, `decode_npy_tensor(bytes)`（`f8`/`f4`/`i4`/`i8`/`u4`/`u8`/`u1`）, `encode_npy_matrix(m)`, `decode_npy_matrix(bytes)`, `encode_npy_complex_matrix(cm)`（`<c16`）, `decode_npy_complex_matrix(bytes)`（`c16`/`c8`/実数） |
+| **CSV / TSV テーブル** | `CsvTable`, `parse_csv_matrix(text, delimiter?, skip_rows?, comment?)`, `parse_csv_table(text, delimiter?, comment?)`, `format_csv_matrix(m, delimiter?, headers?)` |

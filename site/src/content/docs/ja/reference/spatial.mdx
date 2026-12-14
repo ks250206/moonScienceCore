@@ -40,3 +40,9 @@ fn spatial_example() -> Unit raise @numeric.NumericError {
 | `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | 外心頂点および有限稜線からなる双対 2D Voronoi 図。 |
 | `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | 逐次ホライズン法による 3D 凸包（外向き三角形面・凸包頂点・表面積・体積を返却）。 |
 | `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | 3D Bowyer–Watson 法による Delaunay 四面体分割（正体積向き四面体リスト）。 |
+
+---
+
+## 3D LLL 格子基底簡約（`v0.2.0`）
+
+`KdTree::new` / `KdTree::from_flat` に `BoxSize::Lattice(h)` を指定すると、内部で自動的に 3 次元 Lenstra–Lenstra–Lovász（LLL）ユニモジュラ基底簡約を適用します。大きく歪んだ三斜晶セルでも厳密かつ高速な周期最小イメージ近傍探索を保証します。

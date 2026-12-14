@@ -40,3 +40,13 @@ fn interpolate_example() -> Unit raise @numeric.NumericError {
 | `BicubicInterpolator::new(xs, ys, z)` | 2D 分離型 Not-a-Knot 双 3 次スプライン補間（`eval(x, y)`）。 |
 | `RbfInterpolator::new(points, values, kernel?, smoothing?)` | アフィン多項式付加付き $N$ 次元散乱点 RBF 補間（`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`）。 |
 | `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | クランプ Cox–de Boor B-スプライン基底評価および設計行列生成（EXAFS AUTOBK 背景抽出等に利用）。 |
+
+---
+
+## 多次元・Akima・平滑化スプライン補間（`v0.2.0`）
+
+| 型 / メソッド | 概要 |
+| --- | --- |
+| `RegularGridInterpolator::new(grids, values, kind?, bounds_error?, fill_value?)` | 任意 $D$ 次元直交格子補間（`Linear` / テンソル積 `NotAKnot` `Cubic`）。`eval`, `eval_batch` |
+| `Akima1DInterpolator::new(xs, ys)` | オーバーシュートを抑えた局所 $C^1$ Akima (1970) 補間（`scipy.interpolate.Akima1DInterpolator` 互換）。`eval`, `deriv`, `eval_array` |
+| `UnivariateSpline::new(xs, ys, weights?, lam?, s?)` | Reinsch 罰則付き 3 次平滑化スプライン（`lam` 直接指定・目標残差和 `s` 自動二分探索両対応）。`eval`, `deriv`, `eval_array` |

@@ -61,3 +61,19 @@ fn special_example() -> Unit raise @numeric.NumericError {
 | `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | Legendre polynomials $P_n(x)$ via three-term recurrence. |
 | `chebyshev_t(n, x)` | First-kind Chebyshev polynomials $T_n(x)$. |
 | `hermite_h(n, x)` | Physicist's Hermite polynomials $H_n(x)$. |
+
+---
+
+## Physics & Full Double-Precision Special Functions (`v0.2.0`)
+
+`bessel_y0`/`bessel_y1` (Watson–Hankel quadrature), `bessel_i0`/`bessel_i1`, `bessel_k0`/`bessel_k1`, and arbitrary integer orders `bessel_in`/`bessel_kn` achieve full IEEE-754 double precision (~$10^{-15}$).
+
+| Function | Mathematical Definition |
+| --- | --- |
+| `bessel_in(n, x)` / `bessel_kn(n, x)` | Arbitrary integer-order modified Bessel functions $I_n(x), K_n(x)$ |
+| `spherical_jn(n, x)` / `spherical_yn(n, x)` | Spherical Bessel functions $j_n(x), y_n(x)$ (Miller downward / upward recurrence) |
+| `assoc_legendre_p(l, m, x)` | Associated Legendre polynomial $P_l^m(x)$ (Condon–Shortley phase) |
+| `spherical_harmonic(l, m, theta, phi)` | Complex spherical harmonics $Y_l^m(\theta, \phi)$ matching `scipy.special.sph_harm_y` |
+| `debye(n, x)` | Solid-state Debye function $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$ |
+| `fermi_dirac(j, eta)` | Complete Fermi–Dirac integral $F_j(\eta) = \frac{1}{\Gamma(j+1)} \int_0^\infty \frac{t^j}{e^{t-\eta} + 1}\,dt$ |
+| `lambert_w0(x)` / `lambert_wm1(x)` | Principal ($W_0$) and lower ($W_{-1}$) branches of Lambert $W$ via Halley's method |

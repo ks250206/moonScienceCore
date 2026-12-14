@@ -2,6 +2,7 @@
 package "ks250206/moonScienceCore/matrix"
 
 import {
+  "ks250206/moonScienceCore/complex",
   "ks250206/moonScienceCore/numeric",
   "ks250206/moonScienceCore/vector",
   "moonbitlang/core/debug",
@@ -12,6 +13,41 @@ import {
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct ComplexMatrix {
+  rows : Int32
+  cols : Int32
+  re : FixedArray[Double]
+  im : FixedArray[Double]
+}
+pub fn ComplexMatrix::add(Self, Self) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::adjoint(Self) -> Self
+pub fn ComplexMatrix::cols(Self) -> Int32
+pub fn ComplexMatrix::conj(Self) -> Self
+pub fn ComplexMatrix::copy(Self) -> Self
+pub fn ComplexMatrix::frobenius_norm(Self) -> Double
+pub fn ComplexMatrix::from_real(Matrix) -> Self
+pub fn ComplexMatrix::from_real_imag(Matrix, Matrix) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::from_rows(Array[Array[@complex.Complex]]) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::get(Self, Int32, Int32) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::identity(Int32) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::imag_part(Self) -> Matrix
+pub fn ComplexMatrix::is_hermitian(Self, tol? : Double) -> Bool
+pub fn ComplexMatrix::mat_mul(Self, Self) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::mat_vec(Self, Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError
+pub fn ComplexMatrix::real_part(Self) -> Matrix
+pub fn ComplexMatrix::rows(Self) -> Int32
+pub fn ComplexMatrix::scale(Self, @complex.Complex) -> Self
+pub fn ComplexMatrix::scale_real(Self, Double) -> Self
+pub fn ComplexMatrix::set(Self, Int32, Int32, @complex.Complex) -> Unit raise @numeric.NumericError
+pub fn ComplexMatrix::sub(Self, Self) -> Self raise @numeric.NumericError
+pub fn ComplexMatrix::trace(Self) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::transpose(Self) -> Self
+pub fn ComplexMatrix::unsafe_get_im(Self, Int32, Int32) -> Double
+pub fn ComplexMatrix::unsafe_get_re(Self, Int32, Int32) -> Double
+pub fn ComplexMatrix::unsafe_set_parts(Self, Int32, Int32, Double, Double) -> Unit
+pub fn ComplexMatrix::zeros(Int32, Int32) -> Self raise @numeric.NumericError
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Mat3 {
   m00 : Double

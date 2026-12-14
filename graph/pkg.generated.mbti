@@ -1,0 +1,66 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/graph"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn astar(Graph, Int32, Int32, (Int32) -> Double) -> (Double, Array[Int32])? raise @numeric.NumericError
+
+pub fn connected_components(Graph) -> (Int32, Array[Int32])
+
+pub fn dijkstra(Graph, Int32) -> ShortestPathResult raise @numeric.NumericError
+
+pub fn linear_sum_assignment(@matrix.Matrix, maximize? : Bool) -> AssignmentResult raise @numeric.NumericError
+
+pub fn minimum_spanning_tree(Graph) -> (Double, Array[WeightedEdge])
+
+pub fn strongly_connected_components(Graph) -> Array[Array[Int32]]
+
+pub fn topological_sort(Graph) -> Array[Int32] raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct AssignmentResult {
+  row_ind : Array[Int32]
+  col_ind : Array[Int32]
+  total_cost : Double
+}
+
+#derive(@debug.Debug)
+pub struct Edge {
+  to : Int32
+  weight : Double
+}
+
+#derive(@debug.Debug)
+pub struct Graph {
+  n_nodes : Int32
+  directed : Bool
+  adj : Array[Array[Edge]]
+}
+pub fn Graph::add_edge(Self, Int32, Int32, weight? : Double) -> Unit raise @numeric.NumericError
+pub fn Graph::new(Int32, directed? : Bool) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct ShortestPathResult {
+  distances : Array[Double]
+  predecessors : Array[Int32]
+}
+pub fn ShortestPathResult::reconstruct_path(Self, Int32) -> Array[Int32]?
+
+#derive(@debug.Debug)
+pub struct WeightedEdge {
+  u : Int32
+  v : Int32
+  weight : Double
+}
+
+// Type aliases
+
+// Traits

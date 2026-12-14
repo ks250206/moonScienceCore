@@ -4,6 +4,7 @@ package "ks250206/moonScienceCore/autodiff"
 import {
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/sparse",
   "moonbitlang/core/debug",
 }
 
@@ -14,9 +15,17 @@ pub fn forward_gradient((Array[Dual]) -> Dual, Array[Double]) -> (Double, Array[
 
 pub fn forward_jacobian((Array[Dual]) -> Array[Dual], Array[Double]) -> (Array[Double], @matrix.Matrix) raise @numeric.NumericError
 
+pub fn graph_color_columns(Int32, Array[Array[Int32]]) -> (Int32, Array[Int32]) raise @numeric.NumericError
+
 pub fn hessian((Array[Dual]) -> Dual, Array[Double], rel_step? : Double) -> @matrix.Matrix raise @numeric.NumericError
 
+pub fn jvp((Array[Dual]) -> Array[Dual], Array[Double], Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
 pub fn reverse_gradient((Tape, Array[Var]) -> Var, Array[Double]) -> (Double, Array[Double])
+
+pub fn sparse_jacobian((Array[Dual]) -> Array[Dual], Array[Double], Array[Array[Int32]]) -> (Array[Double], @sparse.CsrMatrix) raise @numeric.NumericError
+
+pub fn vjp((Tape, Array[Var]) -> Array[Var], Array[Double], Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
 // Errors
 

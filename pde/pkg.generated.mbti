@@ -10,13 +10,21 @@ import {
 // Values
 pub fn solve_advection_diffusion_1d(@mesh.Grid1D, Double, Double, Array[Double], Double, Double) -> Array[Double] raise @numeric.NumericError
 
+pub fn solve_allen_cahn_2d(Array[Array[Double]], Double, Double, Double, Int32, mobility? : Double, epsilon? : Double, stabilization? : Double) -> PhaseFieldResult raise @numeric.NumericError
+
+pub fn solve_cahn_hilliard_2d(Array[Array[Double]], Double, Double, Double, Int32, mobility? : Double, kappa? : Double, stabilization? : Double) -> PhaseFieldResult raise @numeric.NumericError
+
 pub fn solve_diffusion_1d_fvm(@mesh.Grid1D, Array[Double], Array[Double], Double, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_elasticity_2d_fem(@mesh.TriMesh2D, Double, Double, Array[(Int32, Double?, Double?)], nodal_loads? : Array[(Int32, Double, Double)], body_force? : (Double, Double), plane_stress? : Bool) -> Elasticity2DResult raise @numeric.NumericError
 
 pub fn solve_heat_1d_crank_nicolson(@mesh.Grid1D, Array[Double], Double, Double, Int32, Double, Double) -> Array[Double] raise @numeric.NumericError
 
 pub fn solve_heat_2d_fdm(@mesh.Grid2D, Array[Double], Double, Double, Int32, (Double, Double) -> Double, tol? : Double) -> Array[Double] raise @numeric.NumericError
 
 pub fn solve_heat_3d_fem(@mesh.TetMesh3D, Array[Double], Double, Double, Int32, (Double, Double, Double) -> Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_nonlinear_diffusion_1d(Array[Double], Double, Double, Int32, (Double) -> Double, left_dirichlet? : Double, right_dirichlet? : Double, picard_iters? : Int32) -> Array[Double] raise @numeric.NumericError
 
 pub fn solve_poisson_1d_fdm(@mesh.Grid1D, Array[Double], BoundaryCond, BoundaryCond) -> Array[Double] raise @numeric.NumericError
 
@@ -35,6 +43,24 @@ pub fn solve_poisson_3d_fem(@mesh.TetMesh3D, (Double, Double, Double) -> Double,
 pub(all) enum BoundaryCond {
   Dirichlet(Double)
   Neumann(Double)
+}
+
+#derive(@debug.Debug)
+pub struct Elasticity2DResult {
+  ux : Array[Double]
+  uy : Array[Double]
+  sigma_xx : Array[Double]
+  sigma_yy : Array[Double]
+  tau_xy : Array[Double]
+  von_mises : Array[Double]
+}
+
+#derive(@debug.Debug)
+pub struct PhaseFieldResult {
+  field : Array[Array[Double]]
+  final_energy : Double
+  total_mass : Double
+  n_steps : Int32
 }
 
 #derive(@debug.Debug)

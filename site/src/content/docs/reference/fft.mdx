@@ -52,3 +52,15 @@ $$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\
 | `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | Sample frequency bins for sample spacing `d`. |
 | `next_pow2` | `(Int) -> Int` | Smallest power of 2 $\ge n$. |
 | `hann_window`, `hamming_window`, `blackman_window` | `(Int) -> Array[Double]` | Taper windows for spectral analysis and FIR filter design. |
+
+---
+
+## Extended Spectral Transforms (`v0.2.0`)
+
+| Function | Description |
+| --- | --- |
+| `czt(x, m?, w?, a?)` | Bluestein Chirp Z-Transform matching `scipy.signal.czt` |
+| `dct(x, ortho?)` / `idct(y, ortho?)` | $O(N \log N)$ Type-II DCT and Type-III inverse matching `scipy.fft.dct`/`idct` |
+| `dst(x, ortho?)` / `idst(y, ortho?)` | $O(N \log N)$ Type-II DST and Type-III inverse matching `scipy.fft.dst`/`idst` |
+| `hilbert(x)` | Analytic signal $x + i\mathcal{H}\{x\}$ matching `scipy.signal.hilbert` |
+| `rfft2(x)` / `irfft2(spec, n_cols?)` | 2D real-to-complex / complex-to-real FFT matching `numpy.fft.rfft2`/`irfft2` |

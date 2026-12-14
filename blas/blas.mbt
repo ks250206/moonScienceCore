@@ -196,9 +196,6 @@ pub fn qr(
 ) -> @linalg.QrResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
-  if m < n {
-    raise @numeric.InvalidDimension("blas::qr: expected rows >= cols")
-  }
   if has_lapack() && m > 0 && n > 0 {
     let k = if m < n { m } else { n }
     let q_mat = @matrix.Matrix::zeros(m, k)

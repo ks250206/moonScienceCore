@@ -1,0 +1,44 @@
+---
+title: graph — Shortest Paths, SCC, MST & Linear Sum Assignment
+description: API reference for ks250206/moonScienceCore/graph covering weighted directed/undirected graphs, Dijkstra, A*, connected components, Tarjan SCC, Kahn topological sort, Kruskal MST, and exact O(N^3) rectangular Jonker-Volgenant / Hungarian linear sum assignment.
+---
+
+**Package:** `ks250206/moonScienceCore/graph`
+
+The `graph` package provides pure MoonBit weighted graph algorithms and exact bipartite matching for molecular topology, crystal bond networks, percolation analysis, reaction networks, and atom-to-site matching.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn graph_example() -> Unit raise @numeric.NumericError {
+  // Shortest paths via Dijkstra
+  let g = @graph.Graph::new(4, directed=true)
+  g.add_edge(0, 1, weight=2.0)
+  g.add_edge(1, 2, weight=1.5)
+  g.add_edge(0, 2, weight=5.0)
+  g.add_edge(2, 3, weight=1.0)
+  let sp = @graph.dijkstra(g, 0)
+  println("dist(0->3) = \{sp.distances[3]}, path = \{sp.reconstruct_path(3)}")
+
+  // Rectangular Linear Sum Assignment (SciPy-compatible)
+  let cost = @matrix.Matrix::from_rows([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0], [3.0, 2.0, 2.0]])
+  let matched = @graph.linear_sum_assignment(cost)
+  println("min cost = \{matched.total_cost}, cols = \{matched.col_ind}")
+}
+```
+
+## Reference
+
+| Category | Functions / Types |
+| --- | --- |
+| **Graph Structure** | `Graph::new(n_nodes, directed?)`, `Graph::add_edge(u, v, weight?)`, `Edge`, `WeightedEdge` |
+| **Shortest Paths** | `dijkstra(g, source)` (`ShortestPathResult::reconstruct_path`), `astar(g, source, goal, heuristic)` |
+| **Connectivity & Order** | `connected_components(g)`, `strongly_connected_components(g)` (Tarjan), `topological_sort(g)` (Kahn) |
+| **Spanning Tree** | `minimum_spanning_tree(g)` (Kruskal + Union-Find) |
+| **Bipartite Matching** | `linear_sum_assignment(cost, maximize?) -> AssignmentResult` (exact $O(N^3)$ Jonker–Volgenant / Hungarian) |

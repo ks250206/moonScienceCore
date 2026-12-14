@@ -9,6 +9,7 @@ Exits with non-zero status if any numerical check exceeds its tolerance.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import subprocess
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import mpmath as mp
 import numpy as np
-from scipy import integrate, interpolate, linalg, ndimage, optimize, signal, special, stats
+from scipy import fft as sp_fft, integrate, interpolate, linalg, ndimage, optimize, signal, special, stats
 
 mp.mp.dps = 50
 
@@ -132,16 +133,36 @@ def verify_all(data: dict) -> Verifier:
     v.check_scalar("bessel_j0(2.5)", sp["bessel_j0_2p5"], float(mp.besselj(0, mp.mpf("2.5"))), rtol=1e-12)
     v.check_scalar("bessel_j1(2.5)", sp["bessel_j1_2p5"], float(mp.besselj(1, mp.mpf("2.5"))), rtol=1e-12)
     v.check_scalar("bessel_jn(3, 4.5)", sp["bessel_jn_3_4p5"], float(mp.besselj(3, mp.mpf("4.5"))), rtol=1e-10)
-    v.check_scalar("bessel_y0(2.5)", sp["bessel_y0_2p5"], float(mp.bessely(0, mp.mpf("2.5"))), rtol=1e-7)
-    v.check_scalar("bessel_y1(2.5)", sp["bessel_y1_2p5"], float(mp.bessely(1, mp.mpf("2.5"))), rtol=1e-7)
-    v.check_scalar("bessel_yn(2, 3.0)", sp["bessel_yn_2_3p0"], float(mp.bessely(2, mp.mpf("3.0"))), rtol=1e-7)
-    v.check_scalar("bessel_i0(1.8)", sp["bessel_i0_1p8"], float(mp.besseli(0, mp.mpf("1.8"))), rtol=1e-7)
-    v.check_scalar("bessel_i1(1.8)", sp["bessel_i1_1p8"], float(mp.besseli(1, mp.mpf("1.8"))), rtol=1e-7)
-    v.check_scalar("bessel_k0(1.5)", sp["bessel_k0_1p5"], float(mp.besselk(0, mp.mpf("1.5"))), rtol=1e-7)
-    v.check_scalar("bessel_k1(1.5)", sp["bessel_k1_1p5"], float(mp.besselk(1, mp.mpf("1.5"))), rtol=1e-7)
+    v.check_scalar("bessel_y0(2.5)", sp["bessel_y0_2p5"], float(mp.bessely(0, mp.mpf("2.5"))), rtol=1e-12)
+    v.check_scalar("bessel_y1(2.5)", sp["bessel_y1_2p5"], float(mp.bessely(1, mp.mpf("2.5"))), rtol=1e-12)
+    v.check_scalar("bessel_yn(2, 3.0)", sp["bessel_yn_2_3p0"], float(mp.bessely(2, mp.mpf("3.0"))), rtol=1e-12)
+    v.check_scalar("bessel_i0(1.8)", sp["bessel_i0_1p8"], float(mp.besseli(0, mp.mpf("1.8"))), rtol=1e-12)
+    v.check_scalar("bessel_i1(1.8)", sp["bessel_i1_1p8"], float(mp.besseli(1, mp.mpf("1.8"))), rtol=1e-12)
+    v.check_scalar("bessel_k0(1.5)", sp["bessel_k0_1p5"], float(mp.besselk(0, mp.mpf("1.5"))), rtol=1e-12)
+    v.check_scalar("bessel_k1(1.5)", sp["bessel_k1_1p5"], float(mp.besselk(1, mp.mpf("1.5"))), rtol=1e-12)
+    v.check_scalar("bessel_in(3, 2.5)", sp["bessel_in_3_2p5"], float(mp.besseli(3, mp.mpf("2.5"))), rtol=1e-12)
+    v.check_scalar("bessel_kn(3, 2.5)", sp["bessel_kn_3_2p5"], float(mp.besselk(3, mp.mpf("2.5"))), rtol=1e-12)
     v.check_scalar("legendre_p(5, 0.4)", sp["legendre_5_0p4"], float(special.eval_legendre(5, 0.4)), rtol=1e-13)
     v.check_scalar("chebyshev_t(6, 0.35)", sp["chebyshev_6_0p35"], float(special.eval_chebyt(6, 0.35)), rtol=1e-13)
     v.check_scalar("hermite_h(5, 1.2)", sp["hermite_5_1p2"], float(special.eval_hermite(5, 1.2)), rtol=1e-13)
+    v.check_scalar("spherical_jn(3, 2.5)", sp["spherical_jn_3_2p5"], float(special.spherical_jn(3, 2.5)), rtol=1e-12)
+    v.check_scalar("spherical_jn(5, pi)", sp["spherical_jn_5_pi"], float(special.spherical_jn(5, math.pi)), rtol=1e-12)
+    v.check_scalar("bessel_k0(300)", sp["bessel_k0_300"], float(mp.besselk(0, mp.mpf("300"))), rtol=1e-11, atol=0.0)
+    v.check_scalar("bessel_in(2, 100)", sp["bessel_in_2_100"], float(mp.besseli(2, mp.mpf("100"))), rtol=1e-12)
+    v.check_scalar("spherical_yn(2, 1.5)", sp["spherical_yn_2_1p5"], float(special.spherical_yn(2, 1.5)), rtol=1e-12)
+    y21_ref = special.sph_harm_y(2, 1, 0.7, 1.2) if hasattr(special, "sph_harm_y") else special.sph_harm(1, 2, 1.2, 0.7)
+    v.check_array("spherical_harmonic(2,1)", complex(*sp["sph_harm_2_1"]), complex(y21_ref), rtol=1e-12)
+    y200_ref = special.sph_harm_y(200, 150, 1.1, 0.4) if hasattr(special, "sph_harm_y") else special.sph_harm(150, 200, 0.4, 1.1)
+    v.check_array("spherical_harmonic(200,150)", complex(*sp["sph_harm_200_150"]), complex(y200_ref), rtol=1e-11, atol=1e-12)
+    d3_ref = float((3.0 / (5.0 ** 3)) * mp.quad(lambda t: t ** 3 / mp.expm1(t), [0, 5.0]))
+    v.check_scalar("debye(3, 5.0)", sp["debye_3_5p0"], d3_ref, rtol=1e-12)
+    fd_ref = float((-mp.polylog(1.5, -mp.exp(10.0))).real)
+    v.check_scalar("fermi_dirac(0.5, 10.0)", sp["fermi_dirac_0p5_10p0"], fd_ref, rtol=1e-11)
+    v.check_scalar("fermi_dirac(0.5, -700)", sp["fermi_dirac_0p5_m700"], math.exp(-700.0), rtol=1e-12, atol=0.0)
+    v.check_scalar("lambert_w0(1.0)", sp["lambert_w0_1p0"], float(special.lambertw(1.0, 0).real), rtol=1e-13)
+    v.check_scalar("lambert_w0(1.01)", sp["lambert_w0_1p01"], float(special.lambertw(1.01, 0).real), rtol=1e-13)
+    v.check_scalar("lambert_w0(10.0)", sp["lambert_w0_10p0"], float(special.lambertw(10.0, 0).real), rtol=1e-13)
+    v.check_scalar("lambert_wm1(-0.2)", sp["lambert_wm1_m0p2"], float(special.lambertw(-0.2, -1).real), rtol=1e-13)
 
     print("\n=== 2. linalg (vs scipy.linalg & numpy.linalg) ===")
     la = data["linalg"]
@@ -167,6 +188,18 @@ def verify_all(data: dict) -> Verifier:
     v.check_scalar("schur(M) ||ZTZ^T-M||", la["schur_recon_err"], 0.0, atol=1e-11)
     v.check_array("expm(0.25*A)", la["expm"], linalg.expm(0.25 * a_lin), rtol=1e-11, atol=1e-12)
     v.check_array("sqrtm(M)", la["sqrtm"], np.real(linalg.sqrtm(ns_mat)), rtol=1e-10, atol=1e-11)
+    h_mat = np.array([
+        [2.0 + 0j, 0.5 - 1.2j, -0.3 + 0.4j],
+        [0.5 + 1.2j, -1.0 + 0j, 1.1 - 0.5j],
+        [-0.3 - 0.4j, 1.1 + 0.5j, 3.0 + 0j],
+    ])
+    c_rect = np.array([
+        [1.0 + 1.0j, 2.0 - 1.0j],
+        [0.0 + 2.0j, 1.0 + 3.0j],
+        [3.0 - 1.0j, 0.0 + 1.0j],
+    ])
+    v.check_array("eigh_complex(H)", la["eigh_complex_vals"], linalg.eigh(h_mat, eigvals_only=True), rtol=1e-11)
+    v.check_array("svd_complex(C).s", la["svd_complex_s"], linalg.svdvals(c_rect), rtol=1e-11)
 
     print("\n=== 3. sparse (vs scipy.linalg.solve) ===")
     sp_res = data["sparse"]
@@ -180,7 +213,10 @@ def verify_all(data: dict) -> Verifier:
     sig17 = np.sin(0.4 * i_arr) + 0.5 * np.cos(1.1 * i_arr)
     v.check_array("fft(len=17 prime)", [complex(z[0], z[1]) for z in ft["fft17"]], np.fft.fft(sig17), rtol=1e-11, atol=1e-12)
     v.check_array("rfft(len=17)", [complex(z[0], z[1]) for z in ft["rfft17"]], np.fft.rfft(sig17), rtol=1e-11, atol=1e-12)
-    v.check_array("kaiser_window(9, 4.0)", ft["kaiser_9_4"], np.kaiser(9, 4.0), rtol=1e-6, atol=1e-7)
+    v.check_array("kaiser_window(9, 4.0)", ft["kaiser_9_4"], np.kaiser(9, 4.0), rtol=1e-12, atol=1e-12)
+    v.check_array("dct(len=17, type=2)", ft["dct17"], sp_fft.dct(sig17, type=2), rtol=1e-11, atol=1e-12)
+    v.check_array("dst(len=17, type=2)", ft["dst17"], sp_fft.dst(sig17, type=2), rtol=1e-11, atol=1e-12)
+    v.check_array("hilbert(len=17)", [complex(z[0], z[1]) for z in ft["hilbert17"]], signal.hilbert(sig17), rtol=1e-11, atol=1e-12)
 
     print("\n=== 5. signal (vs scipy.signal & scipy.ndimage) ===")
     sg = data["signal"]
@@ -215,6 +251,8 @@ def verify_all(data: dict) -> Verifier:
     v.check_scalar("CubicSpline deriv(2.3)", ip["cubic_deriv"], float(cs_ref(2.3, 1)), rtol=1e-11)
     v.check_scalar("CubicSpline integrate", ip["cubic_integrate"], float(cs_ref.integrate(0.4, 4.7)), rtol=1e-11)
     v.check_array("PchipInterpolator eval", ip["pchip_eval"], pchip_ref(eval_pts), rtol=1e-11)
+    akima_ref = interpolate.Akima1DInterpolator(xs_i, ys_i)
+    v.check_array("Akima1DInterpolator eval", ip["akima_eval"], akima_ref(eval_pts), rtol=1e-11)
 
     print("\n=== 7. integrate (vs scipy.integrate) ===")
     ig = data["integrate"]
@@ -237,6 +275,11 @@ def verify_all(data: dict) -> Verifier:
     v.check_scalar("spearman_r", st["spearman_r"], float(stats.spearmanr(sx, sy).statistic), rtol=1e-12)
     v.check_array("linregress", st["linregress"], [lr_ref.slope, lr_ref.intercept, lr_ref.rvalue], rtol=1e-11)
     v.check_array("ttest_ind (Welch)", st["ttest_ind"], [tt_ref.statistic, tt_ref.pvalue], rtol=1e-10)
+    v.check_scalar("gamma_cdf(3, 2.5, 1.5)", st["gamma_cdf_3_2p5"], float(stats.gamma.cdf(3.0, 2.5, scale=1.5)), rtol=1e-11)
+    v.check_scalar("beta_cdf(0.4, 2, 3)", st["beta_cdf_0p4_2_3"], float(stats.beta.cdf(0.4, 2.0, 3.0)), rtol=1e-11)
+    v.check_scalar("weibull_cdf(2, 1.8, 2.5)", st["weibull_cdf_2_1p8"], float(stats.weibull_min.cdf(2.0, 1.8, scale=2.5)), rtol=1e-12)
+    v.check_scalar("poisson_cdf(4, 3.2)", st["poisson_cdf_4_3p2"], float(stats.poisson.cdf(4, 3.2)), rtol=1e-11)
+    v.check_scalar("binomial_cdf(3, 10, 0.35)", st["binomial_cdf_3_10_0p35"], float(stats.binom.cdf(3, 10, 0.35)), rtol=1e-11)
 
     print("\n=== 9. optimize (vs scipy.optimize) ===")
     op = data["optimize"]
@@ -255,7 +298,22 @@ def verify_all(data: dict) -> Verifier:
         ]
     rob_ref = integrate.solve_ivp(robertson, (0.0, 1.0), [1.0, 0.0, 0.0], method="BDF", rtol=1e-11, atol=1e-14)
     v.check_array("bdf_adaptive(BDF5) Robertson", od["robertson_t1"], rob_ref.y[:, -1], rtol=1e-4, atol=1e-7)
+    v.check_array("radau(IIA5) Robertson", od["radau_robertson_t1"], rob_ref.y[:, -1], rtol=1e-4, atol=1e-7)
     v.check_array("dop853 oscillator", od["dop853_osc"], [math.cos(2.5), -math.sin(2.5)], rtol=1e-9, atol=1e-10)
+
+    print("\n=== 11. v0.2 additions (poly_roots, linear_sum_assignment, real numpy.load .npy) ===")
+    v02 = data["v02"]
+    got_pr = sorted([complex(z[0], z[1]) for z in v02["poly_roots"]], key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    ref_pr = sorted(np.roots([1.0, -3.0, 3.0, -3.0, 2.0]), key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    v.check_array("poly_roots deg 4", got_pr, ref_pr, rtol=1e-12, atol=1e-12)
+    cost_m = np.array([[4.0, 1.0, 3.0, 5.0], [2.0, 0.0, 5.0, 1.0], [3.0, 2.0, 2.0, 4.0]])
+    ri, ci = optimize.linear_sum_assignment(cost_m)
+    v.check_scalar("linear_sum_assignment", v02["lsa_total_cost"], float(cost_m[ri, ci].sum()), rtol=1e-14)
+    npy_arr = np.load(io.BytesIO(bytes.fromhex(v02["npy_hex"])))
+    expected_arr = np.array([[1.25, -2.5, 3.75], [0.0, 42.125, -1.0e-9]], dtype=np.float64)
+    v.check_array("io.encode_npy -> numpy.load", npy_arr, expected_arr, rtol=0.0, atol=0.0)
+    cnpy_arr = np.load(io.BytesIO(bytes.fromhex(v02["cnpy_hex"])))
+    v.check_array("io.encode_npy_c16 -> numpy.load", cnpy_arr, h_mat, rtol=0.0, atol=0.0)
 
     return v
 
