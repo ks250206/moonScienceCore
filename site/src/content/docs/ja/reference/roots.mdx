@@ -1,0 +1,38 @@
+---
+title: roots — 二分法・Brent・Newton・割線法・多変数求根（Broyden）
+description: ks250206/moonScienceCore/roots の API リファレンス。1 変数挟み込み法（bisect, brentq）、微分・割線法（newton, secant）、多変数非線形連立方程式（newton_system, broyden）。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/roots`
+
+`roots` パッケージは 1 変数スカラー方程式 $f(x) = 0$ および $\mathbb{R}^n$ 上の多変数非線形連立方程式 $F(x) = 0$ を解き、構造化された収束診断（`RootResult`、`MultiRootResult`）を返します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn roots_example() -> Unit raise @numeric.NumericError {
+  let r = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
+  let sys = @roots.newton_system(
+    fn(v) { [v[0] * v[0] + v[1] * v[1] - 4.0, v[0] * v[1] - 1.0] },
+    [2.0, 0.5],
+  )
+  println("Dottie root = \{r.root}, system residual = \{sys.residual_norm}")
+}
+```
+
+## 関数リファレンス
+
+| 関数 | アルゴリズム |
+| --- | --- |
+| `bisect(f, a, b, tol?, max_iter?)` | 区間 $[a, b]$ での確実な収束を保証する二分法。 |
+| `brentq(f, a, b, tol?, max_iter?)` | 逆 2 次補間・割線法・二分法のハイブリッドである Brent 法（1 変数求根の推奨デフォルト）。 |
+| `newton(f, x0, df?, tol?, max_iter?)` | 解析微分 `df`（省略時は数値微分）を用いる Newton–Raphson 法。 |
+| `secant(f, x0, x1, tol?, max_iter?)` | 微分不要の 1 変数割線法。 |
+| `newton_system(f, x0, jac?, tol?, max_iter?)` | Armijo メリット関数バックトラッキング付き多変数減衰 Newton 法。 |
+| `broyden(f, x0, tol?, max_iter?)` | Sherman–Morrison ランク 1 更新による Good Broyden 準ニュートン多変数求根。 |

@@ -1,0 +1,91 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/interpolate"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bspline_basis_matrix(Array[Double], Int32, degree? : Int32) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn bspline_basis_row(Double, Int32, degree? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn interp1d_linear(Array[Double], Array[Double], Double) -> Double raise @numeric.NumericError
+
+pub fn interp1d_linear_array(Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct BicubicInterpolator {
+  ys : Array[Double]
+  row_splines : Array[CubicSpline]
+}
+pub fn BicubicInterpolator::eval(Self, Double, Double) -> Double raise @numeric.NumericError
+pub fn BicubicInterpolator::new(Array[Double], Array[Double], Array[Array[Double]]) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct BilinearInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  z : Array[Array[Double]]
+}
+pub fn BilinearInterpolator::eval(Self, Double, Double) -> Double
+pub fn BilinearInterpolator::new(Array[Double], Array[Double], Array[Array[Double]]) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct CubicSpline {
+  xs : Array[Double]
+  a : Array[Double]
+  b : Array[Double]
+  c : Array[Double]
+  d : Array[Double]
+}
+pub fn CubicSpline::deriv(Self, Double) -> Double
+pub fn CubicSpline::deriv2(Self, Double) -> Double
+pub fn CubicSpline::eval(Self, Double) -> Double
+pub fn CubicSpline::eval_array(Self, Array[Double]) -> Array[Double]
+pub fn CubicSpline::integrate(Self, Double, Double) -> Double
+pub fn CubicSpline::new(Array[Double], Array[Double], bc? : SplineBoundary) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct PchipInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+}
+pub fn PchipInterpolator::eval(Self, Double) -> Double
+pub fn PchipInterpolator::eval_array(Self, Array[Double]) -> Array[Double]
+pub fn PchipInterpolator::new(Array[Double], Array[Double]) -> Self raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct RbfInterpolator {
+  centers : Array[Array[Double]]
+  weights : Array[Double]
+  poly_coeffs : Array[Double]
+  kernel : RbfKernel
+}
+pub fn RbfInterpolator::eval(Self, Array[Double]) -> Double raise @numeric.NumericError
+pub fn RbfInterpolator::new(Array[Array[Double]], Array[Double], kernel? : RbfKernel, smoothing? : Double) -> Self raise @numeric.NumericError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RbfKernel {
+  ThinPlateSpline
+  Multiquadric(Double)
+  Gaussian(Double)
+  Cubic
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SplineBoundary {
+  Natural
+  NotAKnot
+  Clamped(Double, Double)
+}
+
+// Type aliases
+
+// Traits

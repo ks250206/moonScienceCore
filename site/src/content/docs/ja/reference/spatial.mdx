@@ -1,0 +1,42 @@
+---
+title: spatial — 周期境界 KD-Tree・凸包・Delaunay・Voronoi
+description: ks250206/moonScienceCore/spatial の API リファレンス。開放/周期/一般三斜晶格子対応 N 次元 KD-Tree（knn, radius_search）、Andrew 2D 凸包、Bowyer-Watson Delaunay 三角形分割、2D Voronoi 図。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/spatial`
+
+`spatial` パッケージは空間インデックスと計算幾何プリミティブを提供します。結晶構造の近接原子探索・配位多面体・動径分布関数（RDF）に直結する **$N$ 次元周期境界 KD-Tree**（`BoxSize::Open | Uniform(L) | Orthogonal(Ls) | Lattice(Mat3)`）に加え、2D 凸包、Bowyer–Watson Delaunay 三角形分割、および双対 Voronoi 図を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn spatial_example() -> Unit raise @numeric.NumericError {
+  // 単位立方体の周期境界 KD-Tree（最小像規約）
+  let pts = [[0.05, 0.05, 0.05], [0.95, 0.05, 0.05], [0.5, 0.5, 0.5]]
+  let tree = @spatial.KdTree::new(pts, boxsize=@spatial.BoxSize::Uniform(1.0))
+  let nn = tree.knn([0.05, 0.05, 0.05], 2) // インデックス 1 が周期距離 0.1 でヒット
+  let within = tree.radius_search([0.05, 0.05, 0.05], 0.15)
+  println("nearest dist = \{nn[1].distance}, within r=0.15: \{within.length()}")
+}
+```
+
+## 型・関数リファレンス
+
+| シンボル | 説明 |
+| --- | --- |
+| `KdTree::new(points, boxsize?, leaf_size?)` | フラット座標バッファ方式の $N$ 次元 KD-Tree を構築。`Open`、`Uniform(L)`、`Orthogonal(Ls)` に加え、三斜晶・単斜晶・六方晶セルの厳密 27 像最小像探索を行う 3 次元一般結晶格子 `Lattice(Mat3)` に対応。 |
+| `KdTree::from_flat(coords, dim, boxsize?, leaf_size?)` | 行優先のフラット座標配列（長さ `n * dim`）からネスト配列確保なしで直接構築。 |
+| `KdTree::knn(query, k)` | 距離昇順で $k$ 近傍の `Neighbor { index, distance }` を返却。 |
+| `KdTree::radius_search(query, radius)` | 最小像距離が `radius` 以内の全近傍を距離昇順で返却。 |
+| `KdTree::radius_search_indices(query, radius)` | ソートや `Neighbor` ボクシングを省略した高速インデックス返却版レンジ探索。 |
+| `convex_hull_2d(points : Array[Vec2]) -> Array[Int]` | Andrew の $O(N\log N)$ 単調鎖法による反時計回り凸包頂点インデックス。 |
+| `delaunay_2d(points : Array[Vec2]) -> Array[(Int, Int, Int)]` | Bowyer–Watson 逐次法による 2D Delaunay 三角形分割。 |
+| `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | 外心頂点および有限稜線からなる双対 2D Voronoi 図。 |
+| `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | 逐次ホライズン法による 3D 凸包（外向き三角形面・凸包頂点・表面積・体積を返却）。 |
+| `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | 3D Bowyer–Watson 法による Delaunay 四面体分割（正体積向き四面体リスト）。 |

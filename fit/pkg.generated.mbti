@@ -1,0 +1,169 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/fit"
+
+import {
+  "ks250206/moonScienceCore/autodiff",
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/optimize",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bootstrap_uncertainty(Model, Array[Double], Array[Double], Parameters, n_samples? : Int32, seed? : UInt64, weights? : Array[Double]) -> Map[String, BootstrapStats] raise @numeric.NumericError
+
+pub fn confidence_intervals(FitResult, level? : Double) -> Map[String, (Double, Double)] raise @numeric.NumericError
+
+pub fn constant_model(prefix? : String) -> Model
+
+pub fn custom_model(String, Array[String], (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError) -> Model
+
+pub fn doniach_sunjic_model(prefix? : String) -> Model
+
+pub fn ensemble_mcmc(Model, Array[Double], Array[Double], Parameters, n_walkers? : Int32, n_steps? : Int32, burn_in? : Int32, sigma_obs? : Double, stretch_a? : Double, seed? : UInt64) -> McmcResult raise @numeric.NumericError
+
+pub fn eval_expr(String, Map[String, Double]) -> Double raise @numeric.NumericError
+
+pub fn exponential_model(prefix? : String) -> Model
+
+pub fn fit(Model, Array[Double], Array[Double], Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+
+pub fn fit_array(Array[Parameter], (Array[Double]) -> Array[Double], weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32) -> ArrayFitResult raise @numeric.NumericError
+
+pub fn fit_complex((Array[Double], Map[String, Double]) -> Array[@complex.Complex] raise @numeric.NumericError, Array[Double], Array[@complex.Complex], Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+
+pub fn fit_multi(Array[Dataset], Parameters, solver? : FitMethod, loss? : @optimize.LossFunction, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+
+pub fn fit_residuals((Map[String, Double]) -> Array[Double] raise @numeric.NumericError, Parameters, weights? : Array[Double], solver? : FitMethod, loss? : @optimize.LossFunction, ftol? : Double, xtol? : Double, gtol? : Double, max_iter? : Int32, y_ref? : Array[Double]) -> FitResult raise @numeric.NumericError
+
+pub fn fit_with_autodiff((Array[Double], Array[@autodiff.Dual]) -> Array[@autodiff.Dual], Array[Double], Array[Double], Parameters, loss? : @optimize.LossFunction, max_iter? : Int32) -> FitResult raise @numeric.NumericError
+
+pub fn gaussian_model(prefix? : String) -> Model
+
+pub fn linear_model(prefix? : String) -> Model
+
+pub fn lorentzian_model(prefix? : String) -> Model
+
+pub fn mcmc_uncertainty(Model, Array[Double], Array[Double], Parameters, n_steps? : Int32, burn_in? : Int32, sigma_obs? : Double, proposal_scale? : Double, seed? : UInt64) -> McmcResult raise @numeric.NumericError
+
+pub fn polynomial_model(Int32, prefix? : String) -> Model
+
+pub fn power_law_model(prefix? : String) -> Model
+
+pub fn profile_confidence_intervals(Model, Array[Double], Array[Double], Parameters, level? : Double, weights? : Array[Double]) -> Map[String, (Double, Double)] raise @numeric.NumericError
+
+pub fn pseudo_voigt_model(prefix? : String) -> Model
+
+pub fn step_model(prefix? : String) -> Model
+
+pub fn voigt_model(prefix? : String) -> Model
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct ArrayFitResult {
+  values : Array[Double]
+  std_errors : Array[Double]
+  covariance : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  n_iter : Int32
+  n_fev : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct BootstrapStats {
+  mean : Double
+  std_dev : Double
+  ci_low : Double
+  ci_high : Double
+}
+
+pub struct Dataset {
+  model : Model
+  x : Array[Double]
+  y : Array[Double]
+  weights : Array[Double]?
+}
+pub fn Dataset::new(Model, Array[Double], Array[Double], weights? : Array[Double]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FitMethod {
+  LevenbergMarquardt
+  TrustRegion
+  NelderMead
+  Bfgs
+}
+
+#derive(@debug.Debug)
+pub struct FitResult {
+  best_values : Map[String, Double]
+  std_errors : Map[String, Double]
+  free_names : Array[String]
+  covariance : @matrix.Matrix?
+  correlation : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  r_squared : Double
+  rmse : Double
+  aic : Double
+  bic : Double
+  n_data : Int32
+  n_vary : Int32
+  dof : Int32
+  n_iter : Int32
+  n_fev : Int32
+  converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct McmcResult {
+  stats : Map[String, BootstrapStats]
+  acceptance_rate : Double
+  n_samples : Int32
+}
+
+pub struct Model {
+  name : String
+  param_names : Array[String]
+  eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+  eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError
+  components : Array[(String, (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError)]
+}
+pub fn Model::eval(Self, Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Model::eval_components(Self, Array[Double], Map[String, Double]) -> Map[String, Array[Double]] raise @numeric.NumericError
+pub fn Model::eval_into(Self, Array[Double], Map[String, Double], Array[Double], accumulate? : Bool) -> Unit raise @numeric.NumericError
+pub impl Add for Model
+pub impl Mul for Model
+
+#derive(@debug.Debug)
+pub struct Parameter {
+  name : String
+  value : Double
+  min : Double?
+  max : Double?
+  scale : Double?
+  vary : Bool
+  expr : String?
+}
+pub fn Parameter::new(String, Double, min? : Double, max? : Double, scale? : Double, vary? : Bool, expr? : String) -> Self
+
+#derive(@debug.Debug)
+pub struct Parameters {
+  order : Array[String]
+  items : Map[String, Parameter]
+}
+pub fn Parameters::add(Self, String, Double, min? : Double, max? : Double, scale? : Double, vary? : Bool, expr? : String) -> Unit
+pub fn Parameters::free_names(Self) -> Array[String]
+pub fn Parameters::get(Self, String) -> Parameter?
+pub fn Parameters::new() -> Self
+pub fn Parameters::resolve(Self, Array[String], Array[Double]) -> Map[String, Double] raise @numeric.NumericError
+
+// Type aliases
+
+// Traits

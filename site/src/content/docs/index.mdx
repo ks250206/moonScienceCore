@@ -1,0 +1,90 @@
+---
+title: moonScienceCore
+description: Pure MoonBit scientific computing foundation (26 packages across Phases 1–6) for moonMatlib and scientific computing.
+template: splash
+hero:
+  title: moonScienceCore
+  tagline: Pure MoonBit scientific computing core — 26 packages spanning mathematical primitives, dense & sparse linear algebra, optimization, FFT, signal processing, interpolation, quadrature, spatial geometry, statistics, autodiff, Bayesian optimization, ODE/PDE/FEM, and N-D tensors with zero external dependencies.
+  actions:
+    - text: Quick Start
+      link: /moonScienceCore/guides/getting-started/
+      icon: right-arrow
+      variant: primary
+    - text: API Reference
+      link: /moonScienceCore/reference/linalg/
+      icon: open-book
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/ks250206/moonScienceCore
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Pure-MoonBit Computed Showcase
+
+Both figures below were computed and rendered directly by [`examples/showcase`](https://github.com/ks250206/moonScienceCore/tree/main/examples/showcase) using pure MoonBit (`@fit`, `@special.wofz`, `@bayes.GaussianProcess::fit_auto`, `@spatial.voronoi_2d`) — zero Python or external plotting runtimes.
+
+<figure class="figure-card">
+  <img src="/moonScienceCore/figures/spectroscopy_fit.svg" alt="Voigt doublet composite fit and Complex EIS Randles Nyquist fit" />
+  <figcaption><strong>Figure 1.</strong> Experimental analysis showcase: (a) Voigt doublet + linear background composite fit (<code>@fit.voigt_model + @fit.linear_model</code> with tied <code>expr</code> widths and Faddeeva <code>wofz</code>); (b) Complex EIS Randles equivalent-circuit fit via <code>@fit.fit_complex</code>.</figcaption>
+</figure>
+
+<figure class="figure-card">
+  <img src="/moonScienceCore/figures/bayes_spatial_fem.svg" alt="Auto-LML Gaussian Process regression with 2-sigma band and 2D Delaunay/Voronoi/Convex Hull" />
+  <figcaption><strong>Figure 2.</strong> Surrogate modeling &amp; spatial geometry showcase: (a) Automatic log-marginal-likelihood <code>GaussianProcess::fit_auto</code> posterior mean with ±2σ credible band; (b) Bowyer–Watson Delaunay triangulation, dual Voronoi ridges, and Andrew monotone-chain Convex Hull.</figcaption>
+</figure>
+
+## Complete 26-Package Architecture (Phases 1–6)
+
+### Layer 1 — Mathematical Data Types (6 packages)
+
+<CardGrid>
+  <Card title="numeric & complex" icon="setting">
+    Unified `NumericError`, Kahan/Neumaier sums, `log_sum_exp`, finite differences, plus overflow-safe `Complex` arithmetic &amp; transcendental functions.
+    [numeric →](/moonScienceCore/reference/numeric/) · [complex →](/moonScienceCore/reference/complex/)
+  </Card>
+  <Card title="vector, matrix & geometry" icon="list-format">
+    Stack-friendly `Vec2`/`Vec3`/`Mat3`, contiguous `Vector`/`Matrix`, zero-copy `MatrixView`, unit `Quaternion` (SLERP), Rodrigues rotations, and `Transform3D`.
+    [vector →](/moonScienceCore/reference/vector/) · [matrix →](/moonScienceCore/reference/matrix/) · [geometry →](/moonScienceCore/reference/geometry/)
+  </Card>
+  <Card title="units — SI Dimensional Analysis" icon="star">
+    7-base SI `Dimension` &amp; `Quantity`, CODATA 2018/2022 constants, and spectroscopy/physics converters (eV, Å, nm, cm⁻¹, keV).
+    [Explore units →](/moonScienceCore/reference/units/)
+  </Card>
+</CardGrid>
+
+### Layer 2 — Numerical Algorithms (12 packages)
+
+<CardGrid>
+  <Card title="linalg & sparse" icon="bars">
+    LU, Cholesky, QR, SVD, `eigh`, Francis complex `eig_values`, `pinv`, `lstsq`, `null_space`, $O(N)$ banded solvers, plus COO/CSR/CSC and PCG/BiCGSTAB/GMRES.
+    [linalg →](/moonScienceCore/reference/linalg/) · [sparse →](/moonScienceCore/reference/sparse/)
+  </Card>
+  <Card title="optimize & roots" icon="rocket">
+    LM &amp; TRF (robust losses), BFGS, L-BFGS-B, Nelder–Mead, 1D Brent, LP, QP, SQP, plus scalar `bisect`/`brentq`/`newton`/`secant` and multivariate Newton/Broyden.
+    [optimize →](/moonScienceCore/reference/optimize/) · [roots →](/moonScienceCore/reference/roots/)
+  </Card>
+  <Card title="fft, signal & special" icon="document">
+    Arbitrary-length 1D/2D/3D FFT &amp; RFFT, Savitzky–Golay, 7 baselines (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), peaks/FWHM, Butterworth LP/HP/BP, Welch/STFT, Haar/DB4/Ricker/Morlet wavelets, Cody `erf`, Faddeeva `wofz`/Voigt, Gamma/Beta, Bessel.
+    [fft →](/moonScienceCore/reference/fft/) · [signal →](/moonScienceCore/reference/signal/) · [special →](/moonScienceCore/reference/special/)
+  </Card>
+  <Card title="interpolate, integrate, spatial, stats & random" icon="puzzle">
+    Cubic Spline &amp; monotone PCHIP, Simpson/Gauss–Legendre/adaptive G7–K15 `quad`, periodic KD-Tree/Convex Hull/Delaunay/Voronoi, distributions/PCA/t-tests, Xoshiro256\*\*/LHS/Sobol sequences.
+    [interpolate →](/moonScienceCore/reference/interpolate/) · [integrate →](/moonScienceCore/reference/integrate/) · [spatial →](/moonScienceCore/reference/spatial/) · [stats →](/moonScienceCore/reference/stats/) · [random →](/moonScienceCore/reference/random/)
+  </Card>
+</CardGrid>
+
+### Layer 3 & Phase 6 — Scientific Modeling, Simulation & Tensors (8 packages)
+
+<CardGrid>
+  <Card title="fit, autodiff, uncertainty & bayes" icon="approve-check">
+    `lmfit`-style composable fitting (multi-dataset, complex EIS, Bootstrap, MCMC), Forward/Reverse AD, `UFloat`/MC/Sobol sensitivity, Gaussian Processes, BayesOpt (EI/LCB), and Optuna-style TPE.
+    [fit →](/moonScienceCore/reference/fit/) · [autodiff →](/moonScienceCore/reference/autodiff/) · [uncertainty →](/moonScienceCore/reference/uncertainty/) · [bayes →](/moonScienceCore/reference/bayes/)
+  </Card>
+  <Card title="ode, mesh, pde & tensor" icon="magnifier">
+    RK4, adaptive RK45 (+events), DOP853, stiff BDF, structured/triangular meshes (`TriMesh2D`), FDM/FVM/P1 FEM PDE solvers, and general-rank `Tensor` (NDArray, broadcasting, batched `matmul`, `tensordot`).
+    [ode →](/moonScienceCore/reference/ode/) · [mesh →](/moonScienceCore/reference/mesh/) · [pde →](/moonScienceCore/reference/pde/) · [tensor →](/moonScienceCore/reference/tensor/)
+  </Card>
+</CardGrid>

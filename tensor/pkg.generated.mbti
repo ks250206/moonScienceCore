@@ -1,0 +1,64 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/tensor"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn broadcast_shape(Array[Int32], Array[Int32]) -> Array[Int32] raise @numeric.NumericError
+
+pub fn concat(Array[Tensor], Int32) -> Tensor raise @numeric.NumericError
+
+pub fn einsum(String, Array[Tensor]) -> Tensor raise @numeric.NumericError
+
+pub fn matmul(Tensor, Tensor) -> Tensor raise @numeric.NumericError
+
+pub fn outer(Tensor, Tensor) -> Tensor raise @numeric.NumericError
+
+pub fn stack(Array[Tensor], Int32) -> Tensor raise @numeric.NumericError
+
+pub fn tensordot(Tensor, Tensor, Array[Int32], Array[Int32]) -> Tensor raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct Tensor {
+  shape : Array[Int32]
+  strides : Array[Int32]
+  data : FixedArray[Double]
+}
+pub fn Tensor::add(Self, Self) -> Self raise @numeric.NumericError
+pub fn Tensor::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Tensor::broadcast_zip(Self, Self, (Double, Double) -> Double) -> Self raise @numeric.NumericError
+pub fn Tensor::div(Self, Self) -> Self raise @numeric.NumericError
+pub fn Tensor::from_matrix(@matrix.Matrix) -> Self
+pub fn Tensor::full(Array[Int32], Double) -> Self raise @numeric.NumericError
+pub fn Tensor::get(Self, Array[Int32]) -> Double raise @numeric.NumericError
+pub fn Tensor::map(Self, (Double) -> Double) -> Self
+pub fn Tensor::max_argmin_axis(Self, Int32, find_min? : Bool) -> (Self, Array[Int32]) raise @numeric.NumericError
+pub fn Tensor::mean(Self) -> Double raise @numeric.NumericError
+pub fn Tensor::mean_axis(Self, Int32, keepdims? : Bool) -> Self raise @numeric.NumericError
+pub fn Tensor::mul(Self, Self) -> Self raise @numeric.NumericError
+pub fn Tensor::ndim(Self) -> Int32
+pub fn Tensor::new(Array[Int32], Array[Double]) -> Self raise @numeric.NumericError
+pub fn Tensor::ones(Array[Int32]) -> Self raise @numeric.NumericError
+pub fn Tensor::reshape(Self, Array[Int32]) -> Self raise @numeric.NumericError
+pub fn Tensor::set_in_place(Self, Array[Int32], Double) -> Unit raise @numeric.NumericError
+pub fn Tensor::size(Self) -> Int32
+pub fn Tensor::slice_axis(Self, Int32, Int32, Int32) -> Self raise @numeric.NumericError
+pub fn Tensor::squeeze(Self) -> Self raise @numeric.NumericError
+pub fn Tensor::sub(Self, Self) -> Self raise @numeric.NumericError
+pub fn Tensor::sum(Self) -> Double
+pub fn Tensor::sum_axis(Self, Int32, keepdims? : Bool) -> Self raise @numeric.NumericError
+pub fn Tensor::to_matrix(Self) -> @matrix.Matrix raise @numeric.NumericError
+pub fn Tensor::transpose(Self, axes? : Array[Int32]) -> Self raise @numeric.NumericError
+pub fn Tensor::unsqueeze(Self, Int32) -> Self raise @numeric.NumericError
+pub fn Tensor::zeros(Array[Int32]) -> Self raise @numeric.NumericError
+
+// Type aliases
+
+// Traits

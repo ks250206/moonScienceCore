@@ -1,0 +1,104 @@
+---
+title: Practical Workflows & Recipes
+description: Ready-to-use scientific recipes for XPS doublet deconvolution, complex EIS circuit fitting, spectral denoising & PSD, and constrained optimization.
+---
+
+This guide provides practical recipes combining multiple `moonScienceCore` packages to solve recurring tasks in experimental and computational materials science.
+
+## Recipe 1 — XPS Spin-Orbit Doublet Fitting with Tied Constraints
+
+In XPS core-level spectroscopy (e.g., Ti $2p$, Co $2p$, Si $2p$), spin-orbit doublets obey a fixed branching ratio ($A_{1/2} = 0.5 A_{3/2}$) and energy splitting ($\Delta E = E_{1/2} - E_{3/2}$). Express these directly with `Parameters::add(..., expr=...)` and subtract an iterative Shirley background first:
+
+```moonbit
+fn xps_doublet_recipe(
+  be : Array[Double],
+  counts : Array[Double],
+) -> @fit.FitResult raise @numeric.NumericError {
+  let shirley = @signal.baseline_shirley(be, counts)
+  let model = @fit.voigt_model(prefix="p32_") + @fit.voigt_model(prefix="p12_")
+
+  let params = @fit.Parameters::new()
+  params.add("p32_amplitude", 1000.0, min=0.0)
+  params.add("p32_center", 458.5, min=456.0, max=461.0)
+  params.add("p32_sigma", 0.4, min=0.05)
+  params.add("p32_gamma", 0.2, min=0.01)
+  // Spin-orbit constraints: 2p1/2 area = 0.5 * 2p3/2 area, +5.7 eV shift
+  params.add("p12_amplitude", 500.0, expr="0.5 * p32_amplitude")
+  params.add("p12_center", 464.2, expr="p32_center + 5.7")
+  params.add("p12_sigma", 0.4, expr="p32_sigma")
+  params.add("p12_gamma", 0.4, min=0.01)
+
+  @fit.fit(model, be, shirley.corrected, params)
+}
+```
+
+---
+
+## Recipe 2 — Complex EIS Equivalent-Circuit Fitting (`fit_complex`)
+
+Electrochemical Impedance Spectroscopy measures complex impedance $Z(\omega) = Z'(\omega) + i Z''(\omega)$. Use `@fit.fit_complex` to jointly fit real and imaginary parts with exact covariance and Student-$t$ 95% confidence intervals:
+
+```moonbit
+fn fit_randles_eis(
+  omegas : Array[Double],
+  z_obs : Array[@complex.Complex],
+) -> (@fit.FitResult, Map[String, (Double, Double)]) raise @numeric.NumericError {
+  let params = @fit.Parameters::new()
+  params.add("rs", 10.0, min=0.0)
+  params.add("rct", 80.0, min=0.1)
+  params.add("cdl", 1.0e-4, min=1.0e-9)
+
+  let res = @fit.fit_complex(
+    (ws, vals) => {
+      let rs = vals["rs"]
+      let rct = vals["rct"]
+      let cdl = vals["cdl"]
+      Array::makei(ws.length(), fn(i) {
+        let denom = @complex.Complex::new(1.0, ws[i] * rct * cdl)
+        @complex.Complex::from_real(rs) + @complex.Complex::from_real(rct) / denom
+      })
+    },
+    omegas,
+    z_obs,
+    params,
+  )
+  let ci95 = @fit.confidence_intervals(res, level=0.95)
+  (res, ci95)
+}
+```
+
+---
+
+## Recipe 3 — Zero-Phase Butterworth Filtering & Welch PSD
+
+Eliminate high-frequency instrumentation noise without introducing phase shift using `@signal.butter_lowpass` + `@signal.filtfilt`, and inspect spectral power with `@signal.welch`:
+
+```moonbit
+fn denoise_and_psd(
+  sig : Array[Double],
+  fs : Double,
+) -> (Array[Double], Array[Double], Array[Double]) raise @numeric.NumericError {
+  let (b, a) = @signal.butter_lowpass(4, 0.2)
+  let clean = @signal.filtfilt(b, a, sig)
+  let (freqs, psd) = @signal.welch(clean, fs~, nperseg=256)
+  (clean, freqs, psd)
+}
+```
+
+---
+
+## Recipe 4 — Outlier-Resistant Regression & Constrained Optimization
+
+For experimental data corrupted by cosmic-ray spikes or detector glitches, swap `loss` to `Cauchy` or `Huber`:
+
+```moonbit
+let robust_fit = @fit.fit(
+  model,
+  x,
+  y_with_spikes,
+  params,
+  loss=@optimize.LossFunction::Cauchy(0.5),
+)
+```
+
+For thermodynamic convex-hull or phase-equilibrium constraints, solve LPs, QPs, or nonlinear constrained problems directly via `@optimize.linprog`, `@optimize.quadprog`, and `@optimize.sqp`.

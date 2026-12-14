@@ -1,0 +1,59 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/geometry"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn cartesian_to_cylindrical(@vector.Vec3) -> (Double, Double, Double)
+
+pub fn cartesian_to_spherical(@vector.Vec3) -> (Double, Double, Double)
+
+pub fn cylindrical_to_cartesian(Double, Double, Double) -> @vector.Vec3
+
+pub fn rodrigues_rotation(@vector.Vec3, Double) -> @matrix.Mat3 raise @numeric.NumericError
+
+pub fn spherical_to_cartesian(Double, Double, Double) -> @vector.Vec3
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Quaternion {
+  w : Double
+  x : Double
+  y : Double
+  z : Double
+}
+pub fn Quaternion::conj(Self) -> Self
+pub fn Quaternion::from_axis_angle(@vector.Vec3, Double) -> Self raise @numeric.NumericError
+pub fn Quaternion::from_euler_zyx(Double, Double, Double) -> Self
+pub fn Quaternion::from_rotation_matrix(@matrix.Mat3) -> Self raise @numeric.NumericError
+pub fn Quaternion::identity() -> Self
+pub fn Quaternion::inv(Self) -> Self raise @numeric.NumericError
+pub fn Quaternion::new(Double, Double, Double, Double) -> Self
+pub fn Quaternion::norm(Self) -> Double
+pub fn Quaternion::normalize(Self) -> Self raise @numeric.NumericError
+pub fn Quaternion::rotate_vec3(Self, @vector.Vec3) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Quaternion::slerp(Self, Self, Double) -> Self raise @numeric.NumericError
+pub fn Quaternion::to_rotation_matrix(Self) -> @matrix.Mat3 raise @numeric.NumericError
+pub impl Mul for Quaternion
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Transform3D {
+  linear : @matrix.Mat3
+  translation : @vector.Vec3
+}
+pub fn Transform3D::apply(Self, @vector.Vec3) -> @vector.Vec3
+pub fn Transform3D::compose(Self, Self) -> Self
+pub fn Transform3D::from_rotation_translation(Quaternion, @vector.Vec3) -> Self raise @numeric.NumericError
+pub fn Transform3D::identity() -> Self
+pub fn Transform3D::inverse(Self) -> Self raise @numeric.NumericError
+
+// Type aliases
+
+// Traits

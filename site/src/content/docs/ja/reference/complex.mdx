@@ -1,0 +1,39 @@
+---
+title: complex — 複素数・極形式・複素初等関数
+description: ks250206/moonScienceCore/complex の API リファレンス。オーバーフロー安全な Smith 除算、極形式、桁落ちしない主値 sqrt、複素指数・対数・三角・双曲線・逆三角関数。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/complex`
+
+`complex` パッケージは IEEE-754 倍精度複素数 $z = a + bi$ を提供します。`hypot` によるオーバーフロー安全な絶対値、Smith アルゴリズムによる安全な除算、全象限で桁落ちしない主値平方根、および複素初等関数群を備え、`fft`・`linalg`・`special`・`signal`・`fit`（EIS 複素インピーダンス解析）の共通型として利用されます。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn complex_example() -> Unit {
+  let z = @complex.Complex::from_polar(2.0, @numeric.PI / 3.0)
+  let w = @complex.Complex::new(1.0, -2.0)
+  let q = z / w // Smith オーバーフロー安全除算
+  let s = q.sqrt()
+  println("q = (\{q.re}, \{q.im}), |s| = \{s.norm()}")
+}
+```
+
+---
+
+## 型・メソッド一覧
+
+`pub(all) struct Complex { re : Double; im : Double }`（`Add`, `Sub`, `Mul`, `Div`, `Neg`, `Eq`, `Debug` 実装済み）
+
+| カテゴリ | メソッド | 説明 |
+| --- | --- | --- |
+| **コンストラクタ** | `new`, `zero`, `one`, `i`, `from_real`, `from_imag`, `from_polar(r, theta)` | 直交形式・極形式 $re^{i\theta}$ からの生成 |
+| **基本演算・極形式** | `conj`, `norm`, `norm_sq`, `arg`, `to_polar`, `scale`, `inv`, `is_finite`, `approx_eq` | 共役、絶対値、偏角 $\in (-\pi, \pi]$、逆数 |
+| **初等関数** | `exp`, `ln`, `sqrt`, `pow`, `pow_real` | 指数・主値対数・主値平方根・複素/実数べき乗 |
+| **三角・双曲線** | `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`, `asin`, `acos`, `atan` | 複素三角・双曲線・主値逆三角関数 |

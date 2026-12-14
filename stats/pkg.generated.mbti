@@ -1,0 +1,103 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/stats"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn chi2_cdf(Double, Double) -> Double raise @numeric.NumericError
+
+pub fn chi2_sf(Double, Double) -> Double raise @numeric.NumericError
+
+pub fn chi2_test(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
+
+pub fn cov_matrix(@matrix.Matrix, ddof? : Int32) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn covariance(Array[Double], Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
+
+pub fn f_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn kde_1d(Array[Double], Array[Double], bandwidth? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn ks_2samp(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
+
+pub fn linregress(Array[Double], Array[Double]) -> LinRegressResult raise @numeric.NumericError
+
+pub fn mann_whitney_u(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
+
+pub fn mean(Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn median(Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn normal_cdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
+
+pub fn normal_pdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
+
+pub fn normal_ppf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
+
+pub fn ols(@matrix.Matrix, Array[Double]) -> OlsResult raise @numeric.NumericError
+
+pub fn pca(@matrix.Matrix, n_components? : Int32) -> PcaResult raise @numeric.NumericError
+
+pub fn pearson_r(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn quantile(Array[Double], Double) -> Double raise @numeric.NumericError
+
+pub fn spearman_r(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn std_dev(Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
+
+pub fn student_t_cdf(Double, Double) -> Double raise @numeric.NumericError
+
+pub fn ttest_1samp(Array[Double], Double) -> TestResult raise @numeric.NumericError
+
+pub fn ttest_ind(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
+
+pub fn variance(Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct LinRegressResult {
+  slope : Double
+  intercept : Double
+  r_value : Double
+  p_value : Double
+  std_err : Double
+}
+
+#derive(@debug.Debug)
+pub struct OlsResult {
+  coefficients : Array[Double]
+  std_errors : Array[Double]
+  t_stats : Array[Double]
+  r_squared : Double
+  adj_r_squared : Double
+  f_statistic : Double
+  f_p_value : Double
+  residual_std : Double
+}
+
+#derive(@debug.Debug)
+pub struct PcaResult {
+  components : @matrix.Matrix
+  explained_variance : Array[Double]
+  explained_variance_ratio : Array[Double]
+  mean : Array[Double]
+  transformed : @matrix.Matrix
+}
+
+#derive(@debug.Debug)
+pub struct TestResult {
+  statistic : Double
+  p_value : Double
+  dof : Double
+}
+
+// Type aliases
+
+// Traits

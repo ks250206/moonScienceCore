@@ -1,0 +1,47 @@
+---
+title: ode — RK4, RK45 (+Events), DOP853 & Stiff BDF
+description: API reference for ks250206/moonScienceCore/ode covering fixed-step RK4, adaptive Dormand-Prince RK45 with cubic-Hermite event detection, high-order Bulirsch-Stoer DOP853, and implicit stiff BDF1/BDF2.
+---
+
+**Package:** `ks250206/moonScienceCore/ode`
+
+The `ode` package solves initial-value problems $\frac{dy}{dt} = f(t, y)$ across non-stiff, high-precision, and stiff regimes — including cubic-Hermite event zero-crossing detection.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn ode_example() -> Unit raise @numeric.NumericError {
+  // Harmonic oscillator with terminal event when y[0] crosses zero (t = pi/2)
+  let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+  let sol = @ode.rk45(
+    osc,
+    [1.0, 0.0],
+    0.0,
+    @numeric.PI,
+    rtol=1.0e-9,
+    event=fn(_t, y) { y[0] },
+    terminal_event=true,
+  )
+  // Stiff ODE integrated stably with implicit BDF
+  let stiff = fn(t : Double, y : Array[Double]) {
+    [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
+  }
+  let s_bdf = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.02)
+  println("event_t = \{sol.event_t}, stiff y(1) = \{s_bdf.y[s_bdf.y.length() - 1][0]}")
+}
+```
+
+## Solvers Reference
+
+| Solver | Method & Best Use Case |
+| --- | --- |
+| `rk4(f, y0, t0, t1, dt)` | Classic 4th-order fixed-step Runge–Kutta. |
+| `rk45` / `rk45_events` | Adaptive Dormand–Prince 5(4) with FSAL, single or multi-event directional (`EventSpec`) cubic-Hermite zero-crossing detection. |
+| `dop853(f, y0, t0, t1, rtol?, atol?, max_steps?)` | High-order adaptive Gragg–Bulirsch–Stoer extrapolation up to order 12 for tight tolerances ($\sim 10^{-12}$). |
+| `bdf` / `bdf_adaptive` | Fixed-step BDF1/BDF2 and variable-step, **adaptive-order BDF1–BDF5** (`max_order? = 5`) with exact variable-step Lagrange weights, modified Newton Jacobian reuse, and divided-difference LTE/order control for stiff multi-scale systems. |

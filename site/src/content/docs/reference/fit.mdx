@@ -1,0 +1,118 @@
+---
+title: fit — Unified lmfit-Style Composable Fitting Engine
+description: API reference for ks250206/moonScienceCore/fit covering composable Model algebra (+ / *), Parameters with bounds/fixing/expr constraints, multi-dataset and complex EIS fitting, covariance, AIC/BIC, Student-t CIs, and residual bootstrap.
+---
+
+**Package:** `ks250206/moonScienceCore/fit`
+
+The `fit` package is a unified, `lmfit`-inspired curve fitting engine designed to serve XPS peak deconvolution, XRR multilayer refinement, EIS complex impedance fitting, and XRD profile/Rietveld analysis with a single consistent API.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn fit_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, 20.0, 121)
+  let y = x.map(fn(t) {
+    @signal.gaussian(t, 40.0, 8.0, 1.0) +
+    @signal.lorentzian(t, 20.0, 11.0, 0.8) +
+    0.2 * t + 1.5
+  })
+
+  // Algebraic model composition
+  let model = @fit.gaussian_model(prefix="g_") +
+    @fit.lorentzian_model(prefix="l_") +
+    @fit.linear_model(prefix="bg_")
+
+  // Parameters with bounds and algebraic tying (`expr`)
+  let params = @fit.Parameters::new()
+  params.add("g_amplitude", 30.0, min=0.0)
+  params.add("g_center", 7.6, min=5.0, max=10.0)
+  params.add("g_sigma", 1.3, min=0.1)
+  params.add("l_amplitude", 15.0, expr="0.5 * g_amplitude")
+  params.add("l_center", 10.6, expr="g_center + 3.0")
+  params.add("l_gamma", 1.0, min=0.1)
+  params.add("bg_slope", 0.0)
+  params.add("bg_intercept", 1.0)
+
+  let res = @fit.fit(model, x, y, params, solver=@fit.FitMethod::LevenbergMarquardt)
+  let comps = model.eval_components(x, res.best_values)
+  let ci95 = @fit.confidence_intervals(res, level=0.95)
+  println("chi^2 = \{res.chi_sq}, AIC = \{res.aic}, BIC = \{res.bic}, comps = \{comps.length()}, ci = \{ci95.length()}")
+}
+```
+
+---
+
+## Parameter System (`Parameter`, `Parameters`)
+
+```moonbit
+params.add(
+  name,
+  value,
+  min?=...,    // Optional lower bound
+  max?=...,    // Optional upper bound
+  scale?=...,  // Optional characteristic parameter scale for FD step & Jacobian scaling
+  vary=true,   // Set false to fix parameter
+  expr?=...,   // Algebraic constraint expression, e.g. "0.5 * p1_amplitude"
+)
+```
+
+The built-in recursive-descent expression evaluator (`eval_expr`) supports `+`, `-`, `*`, `/`, `^`, parentheses, unary signs, parameter references, constants (`pi`, `e`), and functions (`sqrt`, `exp`, `ln`/`log`, `abs`, `sin`, `cos`, `tan`). Uncertainties for `expr`-derived parameters are automatically propagated from the free-parameter covariance matrix via $\operatorname{Var}(g) = \nabla g^T \Sigma \nabla g$.
+
+---
+
+## Composable Model Library (`Model`)
+
+Models compose via `m1 + m2` (additive, preserving individual components for `model.eval_components(x, best_values)`) and `m1 * m2` (multiplicative):
+
+| Constructor | Parameters (with `prefix`) | Formula |
+| --- | --- | --- |
+| `constant_model(prefix?)` | `c` | $c$ |
+| `linear_model(prefix?)` | `slope`, `intercept` | $m x + b$ |
+| `polynomial_model(degree, prefix?)` | `c0` .. `c{d}` | $\sum_{k=0}^d c_k x^k$ |
+| `gaussian_model(prefix?)` | `amplitude`, `center`, `sigma` | Area-normalized Gaussian |
+| `lorentzian_model(prefix?)` | `amplitude`, `center`, `gamma` | Area-normalized Lorentzian |
+| `voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `gamma` | Exact Voigt via Faddeeva $w(z)$ |
+| `pseudo_voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `fraction` | $(1-\eta)G + \eta L$ |
+| `exponential_model(prefix?)` | `amplitude`, `decay` | $A e^{-x/\tau}$ |
+| `doniach_sunjic_model(prefix?)` | `amplitude`, `center`, `gamma`, `alpha` | Asymmetric XPS metallic lineshape |
+| `power_law_model(prefix?)` | `amplitude`, `exponent` | $A x^p$ |
+| `step_model(prefix?)` | `amplitude`, `center`, `sigma` | Smooth erf step function |
+| `custom_model(name, param_names, eval_fn)` | User-defined | Arbitrary custom physics model |
+
+---
+
+## Fitting Entry Points & Uncertainty Quantification
+
+| Function | Use Case |
+| --- | --- |
+| `fit(model, x, y, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | Single 1D dataset with optional point weights and robust loss (`Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan`). |
+| `fit_with_autodiff(dual_model, x, y, params, loss?, max_iter?)` | Exact forward-mode `@autodiff` Jacobian Levenberg–Marquardt fitting. |
+| `fit_multi(datasets, params, solver?, loss?, max_iter?)` | Simultaneous fitting of multiple `Dataset`s with shared or tied parameters. |
+| `fit_complex(model_fn, x, y_complex, params, weights?, solver?, loss?, max_iter?)` | Complex-valued residual minimization for EIS impedance spectroscopy. |
+| `fit_residuals(residual_fn, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | Generic map-keyed residual engine for custom forward models. |
+| `fit_array(params, residual_fn, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | High-throughput positional-array nonlinear least-squares solver (`ArrayFitResult`) with no parameter-count limit, bounds, fixed-parameter elimination, and covariance/ESD propagation (ideal for XRD Rietveld/Le Bail, XRR, XPS, Raman, XAFS, EIS). |
+| `confidence_intervals(result, level?)` | Two-sided Student-$t$ confidence intervals using exact `@special.betainc` quantiles. |
+| `profile_confidence_intervals(model, x, y, params, level?, weights?)` | Asymmetric profile-likelihood F-test confidence intervals (`lmfit.conf_interval` style). |
+| `bootstrap_uncertainty(model, x, y, params, n_samples?, seed?, weights?)` | Deterministic residual bootstrap returning `BootstrapStats { mean, std_dev, ci_low, ci_high }`. |
+| `mcmc_uncertainty(model, x, y, params, n_steps?, burn_in?, sigma_obs?, seed?)` | Cholesky-preconditioned Metropolis–Hastings MCMC posterior sampling. |
+| `ensemble_mcmc(model, x, y, params, n_walkers?, n_steps?, burn_in?, seed?)` | Goodman–Weare Affine-Invariant Ensemble MCMC (`emcee`-style) for strongly correlated posteriors. |
+
+## Statistical Diagnostics (`FitResult`)
+
+Every fit reports:
+
+- `best_values`, `std_errors` (all parameters including `expr`-constrained)
+- `covariance` ($\hat{\sigma}^2 (J^T J)^+$ via SVD pseudoinverse) and `correlation` ($\rho_{ij} = \Sigma_{ij}/\sqrt{\Sigma_{ii}\Sigma_{jj}}$)
+- $\chi^2 = \sum r_i^2$, reduced $\chi_\nu^2 = \chi^2 / \nu$, $R^2$, $\text{RMSE}$
+- $\text{AIC} = N \ln(\chi^2 / N) + 2 k$ and $\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
+- `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`

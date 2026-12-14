@@ -1,0 +1,50 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/pde"
+
+import {
+  "ks250206/moonScienceCore/mesh",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn solve_advection_diffusion_1d(@mesh.Grid1D, Double, Double, Array[Double], Double, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_diffusion_1d_fvm(@mesh.Grid1D, Array[Double], Array[Double], Double, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_heat_1d_crank_nicolson(@mesh.Grid1D, Array[Double], Double, Double, Int32, Double, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_heat_2d_fdm(@mesh.Grid2D, Array[Double], Double, Double, Int32, (Double, Double) -> Double, tol? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_heat_3d_fem(@mesh.TetMesh3D, Array[Double], Double, Double, Int32, (Double, Double, Double) -> Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_poisson_1d_fdm(@mesh.Grid1D, Array[Double], BoundaryCond, BoundaryCond) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_poisson_2d_fdm(@mesh.Grid2D, (Double, Double) -> Double, (Double, Double) -> Double, tol? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_poisson_2d_fem(@mesh.TriMesh2D, (Double, Double) -> Double, (Double, Double) -> Double, tol? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_poisson_2d_fem_mixed(@mesh.TriMesh2D, (Double, Double) -> Double, Array[Int32], (Double, Double) -> Double, Array[RobinEdge], tol? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn solve_poisson_3d_fem(@mesh.TetMesh3D, (Double, Double, Double) -> Double, (Double, Double, Double) -> Double, tol? : Double) -> Array[Double] raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BoundaryCond {
+  Dirichlet(Double)
+  Neumann(Double)
+}
+
+#derive(@debug.Debug)
+pub(all) struct RobinEdge {
+  n0 : Int32
+  n1 : Int32
+  gamma : Double
+  flux : Double
+}
+
+// Type aliases
+
+// Traits

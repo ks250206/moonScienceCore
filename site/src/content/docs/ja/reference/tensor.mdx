@@ -1,0 +1,44 @@
+---
+title: tensor — NDArray・ブロードキャスト・バッチ Matmul・Tensordot・Einsum
+description: ks250206/moonScienceCore/tensor の API リファレンス。任意階数 NDArray、NumPy 互換ブロードキャスト、軸操作・リダクション、バッチ N 次元 matmul、tensordot、outer、einsum 縮約。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/tensor`
+
+`tensor` パッケージ（Phase 6）は `moonScienceCore` の上に汎用階数 `NDArray`（`Tensor { shape, strides, data }`）を提供します。NumPy 互換の右揃えブロードキャスト、任意軸転置・スライス・結合、軸リダクション、バッチ $N$ 次元 `matmul`、外積 `outer`、汎用 `tensordot`、およびアインシュタイン縮約 `einsum` を備えています。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn tensor_example() -> Unit raise @numeric.NumericError {
+  // ブロードキャスト [2, 3] + [1, 3] -> [2, 3]
+  let a = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  let bias = @tensor.Tensor::new([1, 3], [10.0, 20.0, 30.0])
+  let shifted = a.add(bias)
+
+  // バッチ行列積: [2, 2, 3] @ [1, 3, 2] -> [2, 2, 2]
+  let ba = @tensor.Tensor::ones([2, 2, 3])
+  let bb = @tensor.Tensor::ones([1, 3, 2])
+  let bc = @tensor.matmul(ba, bb)
+
+  // tensordot による一般縮約（Frobenius ノルム二乗）
+  let frob_sq = @tensor.tensordot(a, a, [0, 1], [0, 1]).get([])
+  println("shifted[1,2] = \{shifted.get([1, 2])}, bc shape = \{bc.shape}, ||a||_F^2 = \{frob_sq}")
+}
+```
+
+## リファレンス
+
+| カテゴリ | メソッド / 関数 |
+| --- | --- |
+| **生成・相互変換** | `Tensor::new`, `zeros`, `ones`, `full`, `from_matrix`, `to_matrix` |
+| **形状・添字・結合** | `ndim`, `size`, `get(indices)`, `set_in_place(indices, val)`, `reshape`, `transpose(axes?)`, `squeeze`, `unsqueeze`, `slice_axis`, `concat`, `stack` |
+| **ブロードキャスト演算** | `broadcast_shape`, `broadcast_zip`, `add`, `sub`, `mul`, `div`, `map`, `approx_eq` |
+| **軸リダクション** | `sum`, `mean`, `sum_axis(axis, keepdims?)`, `mean_axis(axis, keepdims?)`, `max_argmin_axis(axis, find_min?)` |
+| **縮約演算** | `matmul(a, b)`（1D・2D・バッチ $N$ 次元）, `tensordot(a, b, axes_a, axes_b)`, `outer(a, b)`, `einsum(subscripts, operands)` |

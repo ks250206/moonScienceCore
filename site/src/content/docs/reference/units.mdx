@@ -1,0 +1,36 @@
+---
+title: units — SI Dimensions, CODATA & Conversions
+description: API reference for ks250206/moonScienceCore/units covering SI 7-base dimensional analysis, Quantity, CODATA 2018/2022 constants, and spectroscopy/physics unit conversions.
+---
+
+**Package:** `ks250206/moonScienceCore/units`
+
+The `units` package provides runtime-checked SI dimensional analysis (`Dimension`, `Quantity`), exact CODATA 2018/2022 fundamental physical constants, and direct scientific unit converters (eV, Å, nm, cm⁻¹, keV, K/°C, degrees/radians).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn units_example() -> Unit raise @numeric.NumericError {
+  // Ohm * Farad = Time (seconds)
+  let tau = @units.ohms(1000.0) * @units.farads(1.0e-6)
+  let ms = tau.in_unit(@units.seconds(1.0)) * 1000.0 // 1.0 ms
+  // Cu K-alpha 1.5406 A -> 8.0478 keV
+  let kev = @units.wavelength_angstrom_to_kev(1.5406)
+  println("tau = \{ms} ms, Cu Ka = \{kev} keV")
+}
+```
+
+## Reference
+
+| Category | Symbols |
+| --- | --- |
+| **Dimensional Types** | `Dimension { length, mass, time, current, temperature, amount, luminous }`, `Quantity { value, dim }` with dimension-checked `add`/`sub`/`in_unit` and `Mul`/`Div`/`Neg` |
+| **Unit Constructors** | `meters`, `nanometers`, `angstroms`, `kilograms`, `seconds`, `hertz`, `joules`, `electron_volts`, `pascals`, `gigapascals`, `kelvin`, `ohms`, `farads` |
+| **CODATA Constants** | `SPEED_OF_LIGHT`, `PLANCK_H`, `HBAR`, `ELEMENTARY_CHARGE`, `BOLTZMANN_K`, `AVOGADRO`, `GAS_CONSTANT_R`, `FARADAY`, `ELECTRON_MASS`, `PROTON_MASS`, `ATOMIC_MASS_UNIT`, `VACUUM_PERMITTIVITY`, `BOHR_RADIUS`, `HARTREE_TO_EV` |
+| **Direct Converters** | `ev_to_joule`, `joule_to_ev`, `ev_to_wavelength_nm`, `wavelength_angstrom_to_kev`, `ev_to_wavenumber_cm1`, `celsius_to_kelvin`, `kelvin_to_celsius`, `deg_to_rad`, `rad_to_deg` |

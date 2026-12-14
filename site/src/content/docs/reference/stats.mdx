@@ -1,0 +1,35 @@
+---
+title: stats — Distributions, Regression, PCA & Tests
+description: API reference for ks250206/moonScienceCore/stats covering descriptive statistics, covariance, Normal/Student-t/Chi2 distributions, linear regression, SVD PCA, and hypothesis tests.
+---
+
+**Package:** `ks250206/moonScienceCore/stats`
+
+The `stats` package provides descriptive statistics, multivariate covariance, continuous probability distributions, OLS simple linear regression, SVD-based Principal Component Analysis (PCA), and classical parametric hypothesis tests.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn stats_example() -> Unit raise @numeric.NumericError {
+  let lr = @stats.linregress([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0])
+  let tt = @stats.ttest_ind([1.0, 1.1, 0.9], [5.0, 5.1, 4.9])
+  let data = @matrix.Matrix::from_rows([[-2.0, -4.0], [0.0, 0.0], [2.0, 4.0]])
+  let p = @stats.pca(data, n_components=2)
+  println("slope = \{lr.slope}, p_val = \{tt.p_value}, PC1 ratio = \{p.explained_variance_ratio[0]}")
+}
+```
+
+## Reference
+
+| Category | Functions |
+| --- | --- |
+| **Descriptive & Covariance** | `mean`, `variance(ddof?)`, `std_dev(ddof?)`, `quantile`, `median`, `covariance`, `pearson_r`, `spearman_r`, `cov_matrix(Matrix)`, `kde_1d` |
+| **Distributions** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
+| **Regression & PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
+| **Hypothesis Testing** | `ttest_1samp`, `ttest_ind` (Welch), `chi2_test`, `mann_whitney_u`, `ks_2samp` -> `TestResult { statistic, p_value, dof }` |

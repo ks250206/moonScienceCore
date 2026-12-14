@@ -1,0 +1,52 @@
+---
+title: 実践ワークフロー・レシピ集
+description: XPS ダブレット分離、複素 EIS フィッティング、三斜晶/六方晶周期 KD-Tree、自動調整ガウス過程、2D 混合境界 FEM の実践コード集。
+---
+
+## レシピ 1 — XPS スピン軌道ダブレット分離（`signal` + `fit` + Goodman–Weare Ensemble MCMC）
+
+```moonbit
+fn xps_pipeline(be : Array[Double], counts : Array[Double]) -> Unit raise @numeric.NumericError {
+  let sh = @signal.baseline_shirley(be, counts)
+  let model = @fit.voigt_model(prefix="p32_") + @fit.voigt_model(prefix="p12_")
+  let params = @fit.Parameters::new()
+  params.add("p32_amplitude", 1000.0, min=0.0)
+  params.add("p32_center", 458.5, min=456.0, max=461.0)
+  params.add("p32_sigma", 0.4, min=0.05)
+  params.add("p32_gamma", 0.2, min=0.01)
+  params.add("p12_amplitude", 500.0, expr="0.5 * p32_amplitude")
+  params.add("p12_center", 464.2, expr="p32_center + 5.7")
+  params.add("p12_sigma", 0.4, expr="p32_sigma")
+  params.add("p12_gamma", 0.4, min=0.01)
+
+  let res = @fit.fit(model, be, sh.corrected, params)
+  // 非対称プロファイル尤度信頼区間 & Affine-Invariant Ensemble MCMC
+  let ci = @fit.profile_confidence_intervals(model, be, sh.corrected, params)
+  let mcmc = @fit.ensemble_mcmc(model, be, sh.corrected, params, n_steps=300, burn_in=100)
+  println("R^2 = \{res.r_squared}, CI keys = \{ci.length()}, MCMC accept = \{mcmc.acceptance_rate}")
+}
+```
+
+## レシピ 2 — 非直交結晶格子（六方晶・三斜晶）の周期近接原子探索（`spatial`）
+
+```moonbit
+fn hexagonal_neighbors() -> Unit raise @numeric.NumericError {
+  let s3 = (3.0).sqrt()
+  let lattice = @matrix.Mat3::from_cols(
+    @vector.Vec3::new(4.0, 0.0, 0.0),
+    @vector.Vec3::new(2.0, 2.0 * s3, 0.0),
+    @vector.Vec3::new(0.0, 0.0, 6.0),
+  )
+  let tree = @spatial.KdTree::new(
+    [[0.0, 0.0, 0.0], [5.7, 1.9 * s3, 0.0]],
+    boxsize=@spatial.BoxSize::Lattice(lattice),
+  )
+  let hits = tree.radius_search([0.0, 0.0, 0.0], 0.5)
+  println("within 0.5 A: \{hits.length()} atoms")
+}
+```
+
+## レシピ 3 — 多峰性大域最適化 + 自動調整ガウス過程（`optimize` + `bayes`）
+
+- 初期値依存の強い多層膜 XRR や EIS は `@optimize.differential_evolution` で大域探索してから `@optimize.levenberg_marquardt` で局所精密化。
+- 高コストな DFT / 実験条件探索は `@bayes.GaussianProcess::fit_auto` + `@bayes.bayesian_optimize` / `@bayes.tpe_optimize` を活用。

@@ -1,0 +1,44 @@
+---
+title: uncertainty — 誤差伝播・モンテカルロ・Bootstrap・Sobol 感度解析
+description: ks250206/moonScienceCore/uncertainty の API リファレンス。UFloat 解析的誤差伝播、相関共分散伝播、モンテカルロ法、ノンパラメトリック Bootstrap、Sobol 大域感度解析。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/uncertainty`
+
+`uncertainty` パッケージは測定値・物理モデルの不確かさを多角的に定量化します。1 次解析的誤差伝播（`UFloat` および相関共分散伝播 $\sigma_f^2 = \nabla f^T \Sigma \nabla f$）、モンテカルロ伝播、ノンパラメトリック Bootstrap、および分散ベース **Sobol 大域感度解析**（1 次指標 $S_i$・全効果指標 $S_{T_i}$）を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn uncertainty_example() -> Unit raise @numeric.NumericError {
+  let r = @uncertainty.UFloat::new(10.0, 0.1) / @uncertainty.UFloat::new(2.0, 0.05)
+  let mc = @uncertainty.monte_carlo_propagate(
+    fn(p) { p[0] / p[1] },
+    [10.0, 2.0],
+    [0.1, 0.05],
+    n_samples=3000,
+  )
+  let sob = @uncertainty.sobol_sensitivity(
+    fn(p) { 3.0 * p[0] + p[1] },
+    [0.0, 0.0],
+    [1.0, 1.0],
+  )
+  println("R = \{r.nominal} +/- \{r.std_dev} (MC std = \{mc.std_dev}), S_0 = \{sob.first_order[0]}")
+}
+```
+
+## リファレンス
+
+| シンボル | 説明 |
+| --- | --- |
+| `UFloat { nominal, std_dev }` | 独立ガウス誤差伝播型（`Add`/`Sub`/`Mul`/`Div`/`Neg`, `pow`, `sqrt`, `exp`, `ln` 対応）。 |
+| `propagate_correlated(f, means, cov)` | 相関のある多変数線形誤差伝播 $\operatorname{Var}(f) = \nabla f^T \Sigma \nabla f$。 |
+| `monte_carlo_propagate(f, means, stds, n_samples?, seed?)` | モンテカルロ伝播（`UncertaintySummary { mean, std_dev, median, ci_low, ci_high }`）。 |
+| `bootstrap_statistic(data, stat_fn, n_resamples?, seed?)` | 任意のスカラー統計量に対するノンパラメトリック Bootstrap 分布。 |
+| `sobol_sensitivity(f, lower, upper, n_base?, seed?)` | Saltelli / Jansen 推定量による Sobol 1 次感度指標（`first_order`）および全効果指標（`total_order`）。 |

@@ -1,0 +1,63 @@
+---
+title: geometry — Quaternions, Rotations & Transforms
+description: API reference for ks250206/moonScienceCore/geometry covering unit Quaternions, SLERP, Rodrigues rotation matrices, Transform3D, and spherical coordinate conversions.
+---
+
+**Package:** `ks250206/moonScienceCore/geometry`
+
+The `geometry` package provides 3D orientation and coordinate-frame primitives built on `@vector.Vec3` and `@matrix.Mat3`: unit quaternions with Shepperd's matrix conversion and SLERP, Rodrigues axis-angle rotation matrices, composable rigid/affine `Transform3D` frames, and spherical/Cartesian coordinate conversions.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn geometry_example() -> Unit raise @numeric.NumericError {
+  let q = @geometry.Quaternion::from_axis_angle(
+    @vector.Vec3::unit_z(),
+    @numeric.PI * 0.5,
+  )
+  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // ~= (0, 1, 0)
+  let half_q = @geometry.Quaternion::identity().slerp(q, 0.5)
+  let tf = @geometry.Transform3D::from_rotation_translation(
+    half_q,
+    @vector.Vec3::new(1.0, 2.0, 3.0),
+  )
+  let p = tf.apply(rotated)
+  println("p = (\{p.x}, \{p.y}, \{p.z})")
+}
+```
+
+---
+
+## Types & Functions Reference
+
+### `Quaternion`
+
+Represents $q = w + xi + yj + zk$. Implements `Mul` (Hamilton product), `Eq`, and `Debug`.
+
+| Method | Description |
+| --- | --- |
+| `new`, `identity`, `norm`, `normalize`, `conj`, `inv` | Basic quaternion algebra. |
+| `from_axis_angle(axis, angle)` | Unit rotation quaternion $\cos(\theta/2) + \hat{u}\sin(\theta/2)$. |
+| `from_euler_zyx(yaw, pitch, roll)` | Intrinsic ZYX Euler conversion. |
+| `from_rotation_matrix(m)` | Numerically stable Shepperd extraction from `Mat3`. |
+| `to_rotation_matrix()` | Converts unit quaternion to proper orthogonal `Mat3`. |
+| `rotate_vec3(v)` | Fast vector rotation $v + 2w(u \times v) + 2(u \times (u \times v))$. |
+| `slerp(other, t)` | Shortest-arc spherical linear interpolation for $t \in [0, 1]$. |
+
+### `Transform3D` & Coordinate Helpers
+
+| Symbol | Description |
+| --- | --- |
+| `Transform3D { linear : Mat3, translation : Vec3 }` | Rigid/affine 3D frame: `identity`, `from_rotation_translation`, `apply`, `compose`, `inverse`. |
+| `rodrigues_rotation(axis, angle) -> Mat3` | $3 \times 3$ rotation matrix about an arbitrary axis. |
+| `spherical_to_cartesian(r, theta, phi) -> Vec3` | Physics convention: polar $\theta \in [0, \pi]$, azimuth $\phi \in (-\pi, \pi]$. |
+| `cartesian_to_spherical(v) -> (Double, Double, Double)` | Inverse conversion returning `(r, theta, phi)`. |

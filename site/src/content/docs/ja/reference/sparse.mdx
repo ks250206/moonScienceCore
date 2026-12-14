@@ -1,0 +1,45 @@
+---
+title: sparse — COO/CSR/CSC 疎行列と CG/BiCGSTAB/GMRES
+description: ks250206/moonScienceCore/sparse の API リファレンス。COO/CSR/CSC 疎行列形式、SpGEMM 行列積、ILU(0) 前処理、CG・BiCGSTAB・リスタート GMRES 反復解法。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/sparse`
+
+`sparse` パッケージは疎行列格納形式（`CooMatrix`、`CsrMatrix`、`CscMatrix`）、疎行列演算（転置・線形結合・SpGEMM 積）、ゼロフィルイン不完全 LU 前処理 `ilu0`、および Krylov 部分空間反復ソルバ（`cg`、`bicgstab`、`bicgstab_ilu`、`gmres`）を提供します。大規模な PDE・FEM・グラフ計算の基盤となります。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn sparse_example() -> Unit raise @numeric.NumericError {
+  let coo = @sparse.CooMatrix::new(20, 20)
+  for i = 0; i < 20; i = i + 1 {
+    coo.push(i, i, 2.0)
+    if i > 0 { coo.push(i, i - 1, -1.0) }
+    if i < 19 { coo.push(i, i + 1, -1.0) }
+  }
+  let csr = coo.to_csr()
+  let res = @sparse.cg(csr, Array::make(20, 1.0), tol=1.0e-10)
+  println("converged = \{res.converged}, iters = \{res.n_iter}, res = \{res.residual_norm}")
+}
+```
+
+## リファレンス
+
+| シンボル | 説明 |
+| --- | --- |
+| `CooMatrix` | トリプレット形式の逐次アセンブリ（`new`, `push`, `nnz`, `to_csr`, `to_csc`）。重複エントリは自動合算。 |
+| `CsrMatrix` | 行圧縮形式（`from_dense`, `nnz`, `mat_vec`, `diag`, `transpose`, `add_scaled`, `mat_mul`（SpGEMM）, `to_dense`）。 |
+| `CscMatrix` | 列圧縮形式（`mat_vec`）。 |
+| `ilu0(a)` / `Ilu0Preconditioner::apply` | CSR 疎構造を保持するゼロフィルイン不完全 LU 前処理。 |
+| `ic0(a)` / `Ic0Preconditioner::apply` | 対称正定値行列向けのゼロフィルイン不完全 Cholesky 前処理（$L L^T \approx A$）。 |
+| `sparse_lu` / `sparse_lu_solve` | 部分ピボット付き Gilbert–Peierls 直接疎 LU 分解（$P A = L U$）および再利用可能な `SparseLuFactor::solve`。 |
+| `sparse_cholesky` / `sparse_cholesky_solve` | Reverse Cuthill–McKee（`rcm_ordering`）帯幅縮小付き直接疎 Cholesky 分解（$P A P^T = L L^T$）。 |
+| `cg` / `cg_ic0` | 対称正定値系向けの Jacobi 前処理付き CG および IC(0) 前処理付き CG（2D/3D Poisson FDM・FEM で標準使用）。 |
+| `bicgstab` / `bicgstab_ilu` | 非対称系向け BiCGSTAB および硬い系向け右前処理 ILU(0)-BiCGSTAB。 |
+| `gmres` / `gmres_ilu` | 修正 Gram–Schmidt Arnoldi + Givens 回転によるリスタート GMRES($m$) および右前処理 ILU(0)-GMRES($m$)。 |

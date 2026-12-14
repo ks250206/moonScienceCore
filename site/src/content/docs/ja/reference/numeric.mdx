@@ -1,0 +1,53 @@
+---
+title: numeric — 共通エラー・定数・安定和・数値微分
+description: ks250206/moonScienceCore/numeric の API リファレンス。統一エラー型 NumericError、機械イプシロン、Kahan/Neumaier 補正和、log_sum_exp、グリッド生成、台形積分、中心差分勾配・ヤコビアン。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/numeric`
+
+`numeric` パッケージは全レイヤーで共有する統一エラー型 `NumericError`、IEEE-754 `Double` 定数・許容誤差、浮動小数点丸め誤差を抑える補正和、対数和指数 `log_sum_exp`、グリッド生成、台形積分、中心差分による数値勾配・ヤコビアンを提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・外部依存なし |
+
+## クイックスタート
+
+```moonbit
+fn numeric_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, @numeric.PI, 1001)
+  let y = x.map(fn(t) { @math.sin(t) })
+  let area = @numeric.trapz(y, x) // ~= 2.0
+  let dy = @numeric.gradient_1d(y, x) // ~= cos(x)
+  let lse = @numeric.log_sum_exp([1000.0, 1000.0, 1000.0]) // 1000 + ln(3)
+  println("area = \{area}, dy[0] = \{dy[0]}, lse = \{lse}")
+}
+```
+
+---
+
+## エラー型 `NumericError`
+
+| バリアント | 送出される条件 |
+| --- | --- |
+| `InvalidDimension(String)` | 行列・ベクトル・配列の次元不一致や負のサイズ |
+| `SingularMatrix(String)` | LU・QR・`Mat3::inv`・帯行列ソルバでのゼロピボット（特異行列） |
+| `NotPositiveDefinite(String)` | Cholesky・五重対角 $LDL^T$ での非正ピボット |
+| `NonConvergence(String)` | 反復解法が最大反復回数以内に収束しない場合 |
+| `InvalidInput(String)` | 領域違反引数（偶数ウィンドウ幅、空配列など） |
+| `NumericalInstability(String)` | 桁落ち・オーバーフロー等の数値不安定性 |
+| `BoundsError(String)` | 配列・行列・View の範囲外アクセス |
+| `OutOfRange(String)` | 数学関数の定義域外入力（例: `erfinv` への $[-1, 1]$ 外入力） |
+
+---
+
+## 主要定数・関数一覧
+
+| カテゴリ | シンボル | 説明 |
+| --- | --- | --- |
+| **定数** | `EPSILON`, `SQRT_EPS`, `CBRT_EPS`, `DEFAULT_RTOL`, `DEFAULT_ATOL`, `PI`, `TAU`, `SQRT_2`, `SQRT_PI`, `LN_2`, `LN_10`, `E` | 倍精度定数・許容誤差 |
+| **比較・丸め** | `is_finite`, `approx_eq`, `all_close`, `clamp`, `sign`, `hypot` | 許容誤差比較 $\lvert a-b \rvert \le \text{atol} + \text{rtol}\max(\lvert a \rvert,\lvert b \rvert)$ |
+| **安定和・グリッド** | `kahan_sum`, `neumaier_sum`, `dot_kahan`, `log_sum_exp`, `linspace`, `logspace`, `diff`, `trapz`, `cumtrapz` | 桁落ち対策の総和・内積・グリッド・台形積分 |
+| **数値微分** | `gradient_1d`, `central_diff`, `numerical_gradient`, `numerical_jacobian` | 非一様格子対応 2 次精度微分・中心差分勾配/ヤコビアン |

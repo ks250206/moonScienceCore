@@ -1,0 +1,40 @@
+---
+title: vector — Vec2・Vec3・密ベクトル
+description: ks250206/moonScienceCore/vector の API リファレンス。結晶・回折向けの軽量 Vec2/Vec3 と、連続メモリ FixedArray[Double] ベースの密ベクトル Vector。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/vector`
+
+`vector` パッケージは、結晶格子・逆格子・3D 幾何向けの軽量値型 `Vec2` / `Vec3` と、連続メモリ `FixedArray[Double]` 上に確保される汎用 $N$ 次元密ベクトル `Vector` を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn vector_example() -> Unit raise @numeric.NumericError {
+  let a = @vector.Vec3::new(1.0, 0.0, 0.0)
+  let b = @vector.Vec3::new(0.0, 1.0, 0.0)
+  let c = a.cross(b) // (0, 0, 1)
+  let angle = a.angle(b) // pi / 2
+
+  let v = @vector.Vector::new([3.0, -4.0, 0.0])
+  let u = v.copy()
+  u.axpy_in_place(2.0, @vector.Vector::ones(3))
+  println("|c| = \{c.norm()}, angle = \{angle}, |v|_2 = \{v.norm_l2()}")
+}
+```
+
+---
+
+## 型・メソッド一覧
+
+| 型 | 主なメソッド | 説明 |
+| --- | --- | --- |
+| **`Vec2`** | `new`, `zero`, `unit_x`, `unit_y`, `Add`/`Sub`/`Neg`, `scale`, `dot`, `cross`, `norm`, `norm_sq`, `normalize`, `distance`, `rotate`, `lerp`, `approx_eq` | 2 次元ユークリッドベクトル（2D 回転・スカラー外積対応） |
+| **`Vec3`** | `new`, `zero`, `unit_x`/`y`/`z`, `Add`/`Sub`/`Neg`, `scale`, `dot`, `cross`, `triple_product`, `norm`, `norm_sq`, `normalize`, `distance`, `angle`, `project`, `lerp`, `to_array`, `approx_eq` | 3 次元ベクトル（$\operatorname{atan2}$ による数値安定ななす角・スカラー三重積対応） |
+| **`Vector`** | `new`, `from_fixed`, `zeros`, `ones`, `filled`, `from_fn`, `len`, `get`, `with_set`, `set_in_place`, `add`, `sub`, `Neg`, `scale`, `scale_in_place`, `axpy_in_place`, `hadamard`, `dot`, `norm_l1`, `norm_l2`, `norm_inf`, `normalize`, `sum`, `mean`, `to_array`, `approx_eq` | `FixedArray[Double]` 密ベクトル（スケーリング $L_2$ ノルム・補正内積・in-place BLAS AXPY） |

@@ -1,0 +1,86 @@
+---
+title: optimize — LM, TRF, BFGS, L-BFGS-B, LP, QP & SQP
+description: API reference for ks250206/moonScienceCore/optimize covering Levenberg-Marquardt, Trust-Region Reflective with robust losses, BFGS, L-BFGS-B, Nelder-Mead, Brent 1D, Two-Phase Simplex LP, Active-Set QP, and SQP.
+---
+
+**Package:** `ks250206/moonScienceCore/optimize`
+
+The `optimize` package provides scalar, nonlinear least-squares, box-constrained, linear, quadratic, and nonlinear constrained optimization algorithms with structured numerical diagnostics (`OptimizeResult`, `LeastSquaresResult`, `TerminationReason`).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn optimize_example() -> Unit raise @numeric.NumericError {
+  // Nonlinear least squares with outlier-resistant Cauchy loss
+  let ts = @numeric.linspace(0.0, 4.0, 25)
+  let ys = ts.map(fn(t) { 2.5 * @math.exp(-1.3 * t) + 0.5 })
+  let res = @optimize.levenberg_marquardt(
+    fn(p) {
+      Array::makei(ts.length(), fn(i) {
+        p[0] * @math.exp(-p[1] * ts[i]) + p[2] - ys[i]
+      })
+    },
+    [1.0, 0.5, 0.0],
+    loss=@optimize.LossFunction::Cauchy(0.5),
+  )
+  println("converged = \{res.converged}, x = \{res.x}, cost = \{res.cost}")
+}
+```
+
+---
+
+## Robust Loss Functions
+
+For nonlinear least squares, `levenberg_marquardt` and `trust_region_reflective` minimize
+
+$$\Phi(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)$$
+
+via Iteratively Reweighted Least Squares (IRLS) with weights $w_i = \rho'(r_i^2)$:
+
+| `LossFunction` | $\rho(z)$ for $z = r^2$ | Use Case |
+| --- | --- | --- |
+| `Linear` | $z$ | Standard Gaussian-noise least squares. |
+| `SoftL1(c)` | $2 c^2 (\sqrt{1 + z/c^2} - 1)$ | Smooth $L_1$ approximation for moderate outliers. |
+| `Huber(delta)` | $z$ if $z \le \delta^2$, else $2\delta\sqrt{z} - \delta^2$ | Standard Huber M-estimator. |
+| `Cauchy(c)` | $c^2 \ln(1 + z/c^2)$ | Strong suppression of cosmic-ray spikes / heavy outliers. |
+| `Arctan(c)` | $c^2 \arctan(z/c^2)$ | Bounded-influence severe outlier rejection. |
+
+---
+
+## Solvers Reference
+
+### Nonlinear Least Squares
+
+| Function | Description |
+| --- | --- |
+| `levenberg_marquardt(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Damped Gauss–Newton with Marquardt diagonal scaling, bounds-safe finite differences, active-bound freezing, parameter scaling `x_scale`, and IRLS robust losses. Returns `LeastSquaresResult` including final Jacobian. |
+| `trust_region_reflective(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Powell dogleg / SVD Gauss–Newton trust-region solver with adaptive radius $\Delta$, bounds-safe finite differences, active-bound freezing, and `x_scale`. |
+| `nnls(a, b, free_cols?, tol?, max_iter?)` | Lawson–Hanson active-set non-negative least squares $\min \|Ax - b\|_2^2$ s.t. $x_j \ge 0$ (with optional unconstrained indices `free_cols` for EIS DRT / XANES LCF). |
+
+### Scalar & Box-Constrained Optimization
+
+| Function | Description |
+| --- | --- |
+| `brent_minimize(f, a, b, tol?, max_iter?)` | 1D Brent golden-section + parabolic interpolation minimizer. |
+| `nelder_mead(f, x0, tol?, max_iter?)` | Derivative-free simplex search. |
+| `bfgs(f, x0, grad?, gtol?, max_iter?)` | Quasi-Newton BFGS with Armijo backtracking and curvature guard. |
+| `l_bfgs_b(f, x0, bounds, grad?, m?, gtol?, max_iter?)` | Limited-memory BFGS with box bounds (`Bounds::new(lower, upper)`) and projected gradient stopping criterion. |
+
+### Linear, Quadratic & Nonlinear Constrained Programming
+
+| Function | Mathematical Problem |
+| --- | --- |
+| `linprog(c, a_ub, b_ub, a_eq?, b_eq?, max_iter?)` | Two-Phase Simplex with Bland's anti-cycling rule: $\min c^T x$ s.t. $A_{\text{ub}} x \le b_{\text{ub}},\; A_{\text{eq}} x = b_{\text{eq}},\; x \ge 0$. |
+| `linprog_bounded(c, a_ub, b_ub, bounds, a_eq?, b_eq?, max_iter?)` | General LP supporting arbitrary negative, box, or free variable bounds. |
+| `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | Primal Active-Set QP: $\min \frac{1}{2} x^T H x + c^T x$ s.t. linear equalities & inequalities. |
+| `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Sequential Quadratic Programming with Powell-damped Lagrangian BFGS Hessian, QP subproblems, and $L_1$ merit line search. |
+| `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | Global derivative-free evolutionary optimizer for multimodal XRR/EIS/Rietveld problems. |

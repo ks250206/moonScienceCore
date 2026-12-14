@@ -1,0 +1,111 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/matrix"
+
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Mat3 {
+  m00 : Double
+  m01 : Double
+  m02 : Double
+  m10 : Double
+  m11 : Double
+  m12 : Double
+  m20 : Double
+  m21 : Double
+  m22 : Double
+}
+pub fn Mat3::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Mat3::col(Self, Int32) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Mat3::det(Self) -> Double
+pub fn Mat3::diag(Double, Double, Double) -> Self
+pub fn Mat3::frobenius_norm(Self) -> Double
+pub fn Mat3::from_cols(@vector.Vec3, @vector.Vec3, @vector.Vec3) -> Self
+pub fn Mat3::from_rows(@vector.Vec3, @vector.Vec3, @vector.Vec3) -> Self
+pub fn Mat3::identity() -> Self
+pub fn Mat3::inv(Self) -> Self raise @numeric.NumericError
+pub fn Mat3::mul_vec3(Self, @vector.Vec3) -> @vector.Vec3
+pub fn Mat3::new(Double, Double, Double, Double, Double, Double, Double, Double, Double) -> Self
+pub fn Mat3::row(Self, Int32) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Mat3::scale(Self, Double) -> Self
+pub fn Mat3::solve(Self, @vector.Vec3) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Mat3::to_matrix(Self) -> Matrix
+pub fn Mat3::trace(Self) -> Double
+pub fn Mat3::transpose(Self) -> Self
+pub fn Mat3::zero() -> Self
+pub impl Add for Mat3
+pub impl Mul for Mat3
+pub impl Neg for Mat3
+pub impl Sub for Mat3
+
+#derive(Eq, @debug.Debug)
+pub struct Matrix {
+  rows : Int32
+  cols : Int32
+  data : FixedArray[Double]
+}
+pub fn Matrix::add(Self, Self) -> Self raise @numeric.NumericError
+pub fn Matrix::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Matrix::cols(Self) -> Int32
+pub fn Matrix::copy(Self) -> Self
+pub fn Matrix::diag(Array[Double]) -> Self
+pub fn Matrix::frobenius_norm(Self) -> Double
+pub fn Matrix::from_fixed(Int32, Int32, FixedArray[Double]) -> Self raise @numeric.NumericError
+pub fn Matrix::from_fn(Int32, Int32, (Int32, Int32) -> Double) -> Self raise @numeric.NumericError
+pub fn Matrix::from_rows(Array[Array[Double]]) -> Self raise @numeric.NumericError
+pub fn Matrix::get(Self, Int32, Int32) -> Double raise @numeric.NumericError
+pub fn Matrix::get_col(Self, Int32) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::get_row(Self, Int32) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::identity(Int32) -> Self raise @numeric.NumericError
+pub fn Matrix::is_square(Self) -> Bool
+pub fn Matrix::is_symmetric(Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Matrix::mat_mul(Self, Self) -> Self raise @numeric.NumericError
+pub fn Matrix::mat_mul_into(Self, Self, Self) -> Unit raise @numeric.NumericError
+pub fn Matrix::mat_vec(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::mul_vector(Self, @vector.Vector) -> @vector.Vector raise @numeric.NumericError
+pub fn Matrix::new(Int32, Int32, Array[Double]) -> Self raise @numeric.NumericError
+pub fn Matrix::norm_1(Self) -> Double
+pub fn Matrix::norm_inf(Self) -> Double
+pub fn Matrix::ones(Int32, Int32) -> Self raise @numeric.NumericError
+pub fn Matrix::raw_data(Self) -> FixedArray[Double]
+pub fn Matrix::rows(Self) -> Int32
+pub fn Matrix::scale(Self, Double) -> Self
+pub fn Matrix::set_in_place(Self, Int32, Int32, Double) -> Unit raise @numeric.NumericError
+pub fn Matrix::shape(Self) -> (Int32, Int32)
+pub fn Matrix::sub(Self, Self) -> Self raise @numeric.NumericError
+pub fn Matrix::to_rows(Self) -> Array[Array[Double]]
+pub fn Matrix::trace(Self) -> Double raise @numeric.NumericError
+pub fn Matrix::transpose(Self) -> Self
+pub fn Matrix::unsafe_get(Self, Int32, Int32) -> Double
+pub fn Matrix::unsafe_set(Self, Int32, Int32, Double) -> Unit
+pub fn Matrix::view(Self, Int32, Int32, Int32, Int32) -> MatrixView raise @numeric.NumericError
+pub fn Matrix::with_set(Self, Int32, Int32, Double) -> Self raise @numeric.NumericError
+pub fn Matrix::zeros(Int32, Int32) -> Self raise @numeric.NumericError
+pub impl Neg for Matrix
+
+pub struct MatrixView {
+  row_offset : Int32
+  col_offset : Int32
+  rows : Int32
+  cols : Int32
+  stride : Int32
+  data : FixedArray[Double]
+}
+pub fn MatrixView::cols(Self) -> Int32
+pub fn MatrixView::get(Self, Int32, Int32) -> Double raise @numeric.NumericError
+pub fn MatrixView::rows(Self) -> Int32
+pub fn MatrixView::subview(Self, Int32, Int32, Int32, Int32) -> Self raise @numeric.NumericError
+pub fn MatrixView::to_matrix(Self) -> Matrix
+
+// Type aliases
+
+// Traits

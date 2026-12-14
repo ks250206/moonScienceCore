@@ -1,0 +1,42 @@
+---
+title: spatial — Periodic KD-Tree, Convex Hull, Delaunay & Voronoi
+description: API reference for ks250206/moonScienceCore/spatial covering N-dimensional open/periodic KD-Tree (knn, radius_search), Andrew's 2D Convex Hull, Bowyer-Watson Delaunay triangulation, and 2D Voronoi diagram.
+---
+
+**Package:** `ks250206/moonScienceCore/spatial`
+
+The `spatial` package provides spatial indexing and computational geometry primitives, including an $N$-dimensional **periodic-boundary KD-Tree** (`BoxSize::Open | Uniform(L) | Orthogonal(Ls)`) suitable for crystallographic neighbor lists, coordination polyhedra, and radial distribution functions — alongside 2D Convex Hull, Bowyer–Watson Delaunay triangulation, and Voronoi diagrams.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn spatial_example() -> Unit raise @numeric.NumericError {
+  // Periodic unit-cube KD-Tree (minimum-image convention)
+  let pts = [[0.05, 0.05, 0.05], [0.95, 0.05, 0.05], [0.5, 0.5, 0.5]]
+  let tree = @spatial.KdTree::new(pts, boxsize=@spatial.BoxSize::Uniform(1.0))
+  let nn = tree.knn([0.05, 0.05, 0.05], 2) // index 1 at periodic distance 0.1
+  let within = tree.radius_search([0.05, 0.05, 0.05], 0.15)
+  println("nearest dist = \{nn[1].distance}, within r=0.15: \{within.length()}")
+}
+```
+
+## Types & Functions Reference
+
+| Symbol | Description |
+| --- | --- |
+| `KdTree::new(points, boxsize?, leaf_size?)` | Builds flat-buffer $N$-D KD-Tree supporting `Open`, `Uniform(L)`, `Orthogonal(Ls)`, and general 3D non-orthogonal crystal `Lattice(Mat3)` (exact 27-image minimum-image search for triclinic/monoclinic/hexagonal cells). |
+| `KdTree::from_flat(coords, dim, boxsize?, leaf_size?)` | Zero-nested-allocation constructor directly from a row-major flat coordinate array of length `n * dim`. |
+| `KdTree::knn(query, k)` | Returns $k$ nearest `Neighbor { index, distance }` sorted ascending. |
+| `KdTree::radius_search(query, radius)` | Returns all neighbors within minimum-image `radius` sorted ascending by distance. |
+| `KdTree::radius_search_indices(query, radius)` | Unsorted fast radius query returning matching point indices without per-query sorting or `Neighbor` boxing. |
+| `convex_hull_2d(points : Array[Vec2]) -> Array[Int]` | Andrew's $O(N\log N)$ monotone-chain counter-clockwise hull indices. |
+| `delaunay_2d(points : Array[Vec2]) -> Array[(Int, Int, Int)]` | Bowyer–Watson incremental 2D Delaunay triangulation. |
+| `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | Dual Voronoi circumcenter vertices and finite ridges. |
+| `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | Exact incremental 3D Convex Hull returning outward-oriented triangular faces, hull vertices, surface area, and enclosed volume. |
+| `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | Bowyer–Watson 3D Delaunay tetrahedralization returning positively oriented tetrahedra. |

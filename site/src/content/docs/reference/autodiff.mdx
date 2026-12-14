@@ -1,0 +1,43 @@
+---
+title: autodiff — Forward Dual & Reverse Wengert Tape
+description: API reference for ks250206/moonScienceCore/autodiff covering forward-mode Dual numbers (gradients, Jacobians, Hessians) and reverse-mode Wengert Tape backpropagation.
+---
+
+**Package:** `ks250206/moonScienceCore/autodiff`
+
+The `autodiff` package implements both **Forward-mode** (`Dual`) and **Reverse-mode** (`Tape`, `Var`) exact automatic differentiation to machine precision — enabling exact Jacobians and Hessians for optimization, curve fitting, and inverse problems.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn autodiff_example() -> Unit raise @numeric.NumericError {
+  // Forward-mode exact gradient via Dual numbers
+  let (val, grad_f) = @autodiff.forward_gradient(
+    fn(v) { (v[0] * v[1]).exp() + v[0].sin() * (v[1] * v[1]) },
+    [1.2, -0.7],
+  )
+  // Reverse-mode O(1)-pass gradient via Wengert Tape
+  let (_, grad_r) = @autodiff.reverse_gradient(
+    fn(t, v) { t.add(t.exp(t.mul(v[0], v[1])), t.mul(t.sin(v[0]), t.mul(v[1], v[1]))) },
+    [1.2, -0.7],
+  )
+  let h = @autodiff.hessian(
+    fn(v) { v[0] * v[0] + (v[0] * v[1]).scale(3.0) + (v[1] * v[1]).scale(4.0) },
+    [1.0, 2.0],
+  )
+  println("val = \{val}, df/dx (fwd/rev) = \{grad_f[0]} / \{grad_r[0]}, H[0,1] = \{h.get(0, 1)}")
+}
+```
+
+## Reference
+
+| Mode | Symbols |
+| --- | --- |
+| **Forward Mode (`Dual`)** | `Dual { val, der }` (`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`), `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
+| **Reverse Mode (`Tape`)** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |

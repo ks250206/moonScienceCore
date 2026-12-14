@@ -1,0 +1,100 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/vector"
+
+import {
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Vec2 {
+  x : Double
+  y : Double
+}
+pub fn Vec2::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Vec2::cross(Self, Self) -> Double
+pub fn Vec2::distance(Self, Self) -> Double
+pub fn Vec2::dot(Self, Self) -> Double
+pub fn Vec2::lerp(Self, Self, Double) -> Self
+pub fn Vec2::new(Double, Double) -> Self
+pub fn Vec2::norm(Self) -> Double
+pub fn Vec2::norm_sq(Self) -> Double
+pub fn Vec2::normalize(Self) -> Self raise @numeric.NumericError
+pub fn Vec2::rotate(Self, Double) -> Self
+pub fn Vec2::scale(Self, Double) -> Self
+pub fn Vec2::unit_x() -> Self
+pub fn Vec2::unit_y() -> Self
+pub fn Vec2::zero() -> Self
+pub impl Add for Vec2
+pub impl Neg for Vec2
+pub impl Sub for Vec2
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Vec3 {
+  x : Double
+  y : Double
+  z : Double
+}
+pub fn Vec3::angle(Self, Self) -> Double raise @numeric.NumericError
+pub fn Vec3::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Vec3::cross(Self, Self) -> Self
+pub fn Vec3::distance(Self, Self) -> Double
+pub fn Vec3::dot(Self, Self) -> Double
+pub fn Vec3::lerp(Self, Self, Double) -> Self
+pub fn Vec3::new(Double, Double, Double) -> Self
+pub fn Vec3::norm(Self) -> Double
+pub fn Vec3::norm_sq(Self) -> Double
+pub fn Vec3::normalize(Self) -> Self raise @numeric.NumericError
+pub fn Vec3::project(Self, Self) -> Self raise @numeric.NumericError
+pub fn Vec3::scale(Self, Double) -> Self
+pub fn Vec3::to_array(Self) -> Array[Double]
+pub fn Vec3::triple_product(Self, Self, Self) -> Double
+pub fn Vec3::unit_x() -> Self
+pub fn Vec3::unit_y() -> Self
+pub fn Vec3::unit_z() -> Self
+pub fn Vec3::zero() -> Self
+pub impl Add for Vec3
+pub impl Neg for Vec3
+pub impl Sub for Vec3
+
+#derive(Eq, @debug.Debug)
+pub struct Vector {
+  data : FixedArray[Double]
+}
+pub fn Vector::add(Self, Self) -> Self raise @numeric.NumericError
+pub fn Vector::approx_eq(Self, Self, rtol? : Double, atol? : Double) -> Bool
+pub fn Vector::axpy_in_place(Self, Double, Self) -> Unit raise @numeric.NumericError
+pub fn Vector::copy(Self) -> Self
+pub fn Vector::dot(Self, Self) -> Double raise @numeric.NumericError
+pub fn Vector::filled(Int32, Double) -> Self raise @numeric.NumericError
+pub fn Vector::from_fixed(FixedArray[Double]) -> Self
+pub fn Vector::from_fn(Int32, (Int32) -> Double) -> Self raise @numeric.NumericError
+pub fn Vector::get(Self, Int32) -> Double raise @numeric.NumericError
+pub fn Vector::hadamard(Self, Self) -> Self raise @numeric.NumericError
+pub fn Vector::len(Self) -> Int32
+pub fn Vector::mean(Self) -> Double raise @numeric.NumericError
+pub fn Vector::new(Array[Double]) -> Self
+pub fn Vector::norm_inf(Self) -> Double
+pub fn Vector::norm_l1(Self) -> Double
+pub fn Vector::norm_l2(Self) -> Double
+pub fn Vector::normalize(Self) -> Self raise @numeric.NumericError
+pub fn Vector::ones(Int32) -> Self raise @numeric.NumericError
+pub fn Vector::scale(Self, Double) -> Self
+pub fn Vector::scale_in_place(Self, Double) -> Unit
+pub fn Vector::set_in_place(Self, Int32, Double) -> Unit raise @numeric.NumericError
+pub fn Vector::sub(Self, Self) -> Self raise @numeric.NumericError
+pub fn Vector::sum(Self) -> Double
+pub fn Vector::to_array(Self) -> Array[Double]
+pub fn Vector::unsafe_get(Self, Int32) -> Double
+pub fn Vector::with_set(Self, Int32, Double) -> Self raise @numeric.NumericError
+pub fn Vector::zeros(Int32) -> Self raise @numeric.NumericError
+pub impl Neg for Vector
+
+// Type aliases
+
+// Traits

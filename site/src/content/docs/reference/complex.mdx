@@ -1,0 +1,82 @@
+---
+title: complex — Overflow-Safe Complex Arithmetic
+description: API reference for ks250206/moonScienceCore/complex covering Complex, polar conversions, Smith division, cancellation-free sqrt, and elementary complex functions.
+---
+
+**Package:** `ks250206/moonScienceCore/complex`
+
+The `complex` package provides IEEE-754 `Double` complex arithmetic $z = a + bi$ with overflow-safe modulus (`hypot`), Smith's division algorithm, cancellation-free principal square roots, and full elementary transcendental functions — serving as the shared complex type for `fft`, `linalg`, `special`, `signal`, and `fit` (including EIS complex impedance fitting).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn complex_example() -> Unit {
+  let z = @complex.Complex::from_polar(2.0, @numeric.PI / 3.0)
+  let w = @complex.Complex::new(1.0, -2.0)
+  let q = z / w // Smith's overflow-safe division
+  let s = q.sqrt()
+  println("q = (\{q.re}, \{q.im}), |s| = \{s.norm()}")
+}
+```
+
+---
+
+## Types Reference
+
+### `Complex`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct Complex {
+  re : Double
+  im : Double
+}
+```
+
+Implements `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Eq`, and `Debug`.
+
+---
+
+## Methods Reference
+
+### Constructors & Polar Form
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| `Complex::new` | `(Double, Double) -> Complex` | Constructs $a + bi$. |
+| `Complex::zero` / `one` / `i` | `() -> Complex` | Constants $0$, $1$, and $i$. |
+| `Complex::from_real` / `from_imag` | `(Double) -> Complex` | Real ($x + 0i$) or purely imaginary ($0 + yi$). |
+| `Complex::from_polar` | `(Double, Double) -> Complex` | $r e^{i\theta} = r(\cos\theta + i\sin\theta)$. |
+| `to_polar` | `(Complex) -> (Double, Double)` | Returns $(|z|, \arg z)$. |
+
+### Algebraic & Norm Operations
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| `conj` | `(Complex) -> Complex` | Complex conjugate $\bar{z} = a - bi$. |
+| `norm` / `norm_sq` | `(Complex) -> Double` | Overflow-safe $|z| = \operatorname{hypot}(a, b)$ and $|z|^2$. |
+| `arg` | `(Complex) -> Double` | Principal argument $\operatorname{atan2}(b, a) \in (-\pi, \pi]$. |
+| `scale` | `(Complex, Double) -> Complex` | Real scalar product $s z$. |
+| `inv` | `(Complex) -> Complex` | Multiplicative inverse $1/z$ via Smith's formula. |
+| `is_finite` / `approx_eq` | — | Finiteness and tolerance-based comparison. |
+
+### Elementary Transcendental Functions
+
+| Method | Formula / Branch |
+| --- | --- |
+| `exp` | $e^{a+bi} = e^a (\cos b + i\sin b)$ |
+| `ln` | Principal branch $\ln|z| + i\arg(z)$ |
+| `sqrt` | Principal square root ($\operatorname{Re}\sqrt{z} \ge 0$), cancellation-free across all quadrants |
+| `pow` / `pow_real` | $z^w = \exp(w\ln z)$ and $z^p = r^p e^{ip\theta}$ |
+| `sin`, `cos`, `tan` | Circular trigonometric functions |
+| `sinh`, `cosh`, `tanh` | Hyperbolic functions |
+| `asin`, `acos`, `atan` | Principal inverse trigonometric functions |

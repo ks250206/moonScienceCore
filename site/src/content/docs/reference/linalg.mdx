@@ -1,0 +1,76 @@
+---
+title: linalg — LU, Cholesky, QR, SVD, Eigen & Banded
+description: API reference for ks250206/moonScienceCore/linalg covering LU, Cholesky, Householder QR, Hestenes-Jacobi SVD, symmetric eigh, Francis double-shift complex eig_values, pinv, lstsq, cond, and O(N) banded solvers.
+---
+
+**Package:** `ks250206/moonScienceCore/linalg`
+
+The `linalg` package implements dense and banded linear algebra algorithms in pure MoonBit: LU with partial pivoting, Cholesky, Householder QR, one-sided Hestenes–Jacobi SVD, cyclic Jacobi symmetric eigendecomposition, Francis double-shift QR general complex eigenvalues, Moore–Penrose pseudoinverse, minimum-norm SVD least squares, numerical rank, 2-norm condition number, and $O(N)$ tridiagonal & symmetric pentadiagonal solvers.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit, zero LAPACK/BLAS FFI |
+
+## Quick Start
+
+```moonbit
+fn linalg_example() -> Unit raise @numeric.NumericError {
+  let a = @matrix.Matrix::from_rows([
+    [1.0, 1.0],
+    [1.0, 2.0],
+    [1.0, 3.0],
+    [1.0, 4.0],
+  ])
+  let b = [3.0, 5.0, 7.0, 9.0]
+
+  // Overdetermined least-squares via SVD
+  let ls = @linalg.lstsq(a, b) // x ~= [1.0, 2.0], rank = 2
+  let kappa = @linalg.cond(a)
+
+  // Symmetric eigendecomposition A = V * diag(w) * V^T
+  let sym = @matrix.Matrix::from_rows([
+    [3.0, 1.0, 0.0],
+    [1.0, 3.0, 1.0],
+    [0.0, 1.0, 3.0],
+  ])
+  let eig = @linalg.eigh(sym) // [3 - sqrt(2), 3, 3 + sqrt(2)]
+  println("slope = \{ls.x[1]}, cond = \{kappa}, min eig = \{eig.eigenvalues[0]}")
+}
+```
+
+---
+
+## Decompositions & Solvers
+
+| Function | Factorization / Problem | Return Type |
+| --- | --- | --- |
+| `lu(a)` | $P A = L U$ (partial pivoting) | `LuResult { l, u, perm, sign }` |
+| `lu_solve(fac, b)` / `solve(a, b)` / `solve_vector(a, b)` | Solve square $A x = b$ | `Array[Double]` / `@vector.Vector` |
+| `det(a)` / `inv(a)` | Determinant & matrix inverse via LU | `Double` / `Matrix` |
+| `cholesky(a)` / `cholesky_solve(fac, b)` | $A = L L^T$ for SPD matrices | `CholeskyResult { l }` / `Array[Double]` |
+| `qr(a)` / `qr_solve(fac, b)` | Reduced Householder $A = Q R$ | `QrResult { q, r }` / `Array[Double]` |
+| `svd(a, max_sweeps?)` | Thin $A = U \operatorname{diag}(s) V^T$ (sorted $s_0 \ge s_1 \ge \dots \ge 0$) | `SvdResult { u, s, vt }` |
+| `eigh(a, max_sweeps?)` | Symmetric $A = V \operatorname{diag}(\lambda) V^T$ (sorted ascending) | `EighResult { eigenvalues, eigenvectors }` |
+| `eig_values(a, max_iter?)` | General real matrix eigenvalues via Hessenberg + Francis QR | `Array[@complex.Complex]` |
+| `schur(a, max_iter?)` | Canonical Real Schur decomposition $A = Z T Z^T$ (`Z` orthogonal, `T` quasi-upper-triangular) | `SchurResult { t, z, eigenvalues }` |
+| `eig(a, max_iter?)` | General non-symmetric eigenvalues & normalized complex right eigenvectors $A v_k = \lambda_k v_k$ via Real Schur back-substitution | `EigResult { eigenvalues, eigenvectors }` |
+| `pinv(a, rcond?)` | Moore–Penrose pseudoinverse $A^+ = V \Sigma^+ U^T$ | `Matrix` |
+| `lstsq(a, b, rcond?)` | Minimum-norm $\min_x \|Ax - b\|_2$ via SVD | `LstsqResult { x, residual_norm, rank, singular_values }` |
+| `rank(a, rcond?)` / `cond(a)` | Numerical rank and $\kappa_2(A) = \sigma_{\max}/\sigma_{\min}$ | `Int` / `Double` |
+| `null_space(a, rcond?)` | Orthonormal basis of right null space $\{x : Ax=0\}$ | `Matrix` |
+| `solve_matrix(a, b)` | Multi-RHS linear solve $A X = B$ via single LU | `Matrix` |
+| `eigh_generalized(a, b)` | Generalized symmetric eigenproblem $A v = \lambda B v$ (SPD $B$, $B$-orthonormal $V$) | `EighResult` |
+| `expm(a)` | Matrix exponential $e^A$ via Higham scaling-and-squaring Padé(6,6) | `Matrix` |
+| `sqrtm(a, max_iter?)` | Principal real matrix square root $X^2 = A$ via Björck–Hammarling on Real Schur form | `Matrix` |
+
+## $O(N)$ Banded Solvers
+
+| Function | Algorithm & Complexity |
+| --- | --- |
+| `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas algorithm in $O(N)$ time and $O(N)$ memory. |
+| `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | Banded $L D L^T$ factorization in $O(N)$ time; powers $O(N)$ Whittaker smoothing and ALS/arPLS/airPLS baseline estimation in `signal`. |

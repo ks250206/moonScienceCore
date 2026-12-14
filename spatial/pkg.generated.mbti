@@ -1,0 +1,70 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/spatial"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/vector",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn convex_hull_2d(Array[@vector.Vec2]) -> Array[Int32]
+
+pub fn convex_hull_3d(Array[@vector.Vec3]) -> ConvexHull3D raise @numeric.NumericError
+
+pub fn delaunay_2d(Array[@vector.Vec2]) -> Array[(Int32, Int32, Int32)] raise @numeric.NumericError
+
+pub fn delaunay_3d(Array[@vector.Vec3]) -> Array[(Int32, Int32, Int32, Int32)] raise @numeric.NumericError
+
+pub fn voronoi_2d(Array[@vector.Vec2]) -> Voronoi2D raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BoxSize {
+  Open
+  Uniform(Double)
+  Orthogonal(Array[Double])
+  Lattice(@matrix.Mat3)
+}
+
+#derive(@debug.Debug)
+pub struct ConvexHull3D {
+  vertices : Array[Int32]
+  faces : Array[(Int32, Int32, Int32)]
+  area : Double
+  volume : Double
+}
+
+pub struct KdTree {
+  points : Array[Array[Double]]
+  dim : Int32
+  box : Array[Double]?
+  lattice : @matrix.Mat3?
+  lattice_inv : @matrix.Mat3?
+  // private fields
+}
+pub fn KdTree::from_flat(FixedArray[Double], Int32, boxsize? : BoxSize, leaf_size? : Int32) -> Self raise @numeric.NumericError
+pub fn KdTree::knn(Self, Array[Double], Int32) -> Array[Neighbor] raise @numeric.NumericError
+pub fn KdTree::new(Array[Array[Double]], boxsize? : BoxSize, leaf_size? : Int32) -> Self raise @numeric.NumericError
+pub fn KdTree::radius_search(Self, Array[Double], Double) -> Array[Neighbor] raise @numeric.NumericError
+pub fn KdTree::radius_search_indices(Self, Array[Double], Double) -> Array[Int32] raise @numeric.NumericError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Neighbor {
+  index : Int32
+  distance : Double
+}
+
+#derive(@debug.Debug)
+pub struct Voronoi2D {
+  vertices : Array[@vector.Vec2]
+  ridges : Array[(Int32, Int32)]
+  triangles : Array[(Int32, Int32, Int32)]
+}
+
+// Type aliases
+
+// Traits

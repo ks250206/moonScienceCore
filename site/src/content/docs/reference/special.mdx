@@ -1,0 +1,63 @@
+---
+title: special — erf, Faddeeva/Voigt, Gamma, Beta & Bessel
+description: API reference for ks250206/moonScienceCore/special covering Cody erf/erfc/erfcx/erfinv, Weideman Faddeeva wofz and exact Voigt profile, Lanczos Gamma/Beta, incomplete Gamma/Beta, Bessel functions, and orthogonal polynomials.
+---
+
+**Package:** `ks250206/moonScienceCore/special`
+
+The `special` package provides double-precision special mathematical functions verified against `scipy.special` and `mpmath` — including Cody's full-precision error functions, Weideman's $N=36$ complex Faddeeva function $w(z)$ powering exact Voigt lineshapes, regularized incomplete Gamma and Beta functions powering statistical distributions and confidence intervals, Bessel functions, and orthogonal polynomials.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn special_example() -> Unit raise @numeric.NumericError {
+  let w = @special.wofz(@complex.Complex::new(1.0, 1.0))
+  let v = @special.voigt_profile(0.0, 0.5, 0.25)
+  let p = @special.gammainc(3.5, 4.2)
+  let j2 = @special.bessel_jn(2, 2.0)
+  println("w(1+i) = (\{w.re}, \{w.im}), voigt(0) = \{v}, P(3.5, 4.2) = \{p}, J_2(2) = \{j2}")
+}
+```
+
+---
+
+## Functions Reference
+
+### Error & Faddeeva / Voigt Functions
+
+| Function | Mathematical Definition / Algorithm |
+| --- | --- |
+| `erf(x)`, `erfc(x)`, `erfcx(x)`, `erf_array(xs)` | Cody's rational Chebyshev approximation across all real $x$ ($\sim 10^{-15}$ accuracy); `erfcx(x) = exp(x^2) * erfc(x)` and batch `erf_array`. |
+| `erfinv(y)`, `erfcinv(y)` | Winitzki seed + Halley refinement to machine precision. |
+| `wofz(z : Complex) -> Complex` | Faddeeva function $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$ via Weideman $N=36$ rational expansion, Laplace continued fraction for $|z| > 15$, and reflection for $\operatorname{Im}(z) < 0$. |
+| `voigt_profile(x, sigma, gamma)`, `voigt_profile_array(xs, sigma, gamma)` | Exact unit-area Voigt $V(x; \sigma, \gamma) = \frac{\operatorname{Re}[w((x + i\gamma)/(\sigma\sqrt{2}))]}{\sigma\sqrt{2\pi}}$ (scalar & hoisted-invariant batch array), matching `scipy.special.voigt_profile`. |
+
+### Gamma, Beta & Incomplete Functions
+
+| Function | Definition |
+| --- | --- |
+| `gamma(x)`, `lgamma(x)` | Lanczos ($g=7$, 9-term) approximation with Euler reflection formula for $x < 0.5$. |
+| `digamma(x)` | $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$ via recurrence shift + Bernoulli asymptotic series. |
+| `beta(a, b)`, `lbeta(a, b)` | Euler Beta $B(a, b) = \Gamma(a)\Gamma(b)/\Gamma(a+b)$. |
+| `gammainc(a, x)`, `gammaincc(a, x)` | Regularized lower $P(a, x)$ and upper $Q(a, x) = 1 - P(a, x)$ incomplete Gamma via power series & Lentz continued fraction. |
+| `betainc(a, b, x)` | Regularized incomplete Beta $I_x(a, b)$ via Lentz continued fraction with symmetry reflection. |
+
+### Bessel Functions & Orthogonal Polynomials
+
+| Function | Definition |
+| --- | --- |
+| `bessel_j0`, `bessel_j1`, `bessel_jn(n, x)` | First-kind Bessel functions $J_n(x)$ (exact power series for $|x| \le 4$, rational approximation, upward & Miller downward recurrences). |
+| `bessel_y0`, `bessel_y1` | Second-kind Bessel functions $Y_0(x), Y_1(x)$ for $x > 0$. |
+| `bessel_i0`, `bessel_i1` | Modified first-kind Bessel functions $I_0(x), I_1(x)$. |
+| `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | Legendre polynomials $P_n(x)$ via three-term recurrence. |
+| `chebyshev_t(n, x)` | First-kind Chebyshev polynomials $T_n(x)$. |
+| `hermite_h(n, x)` | Physicist's Hermite polynomials $H_n(x)$. |

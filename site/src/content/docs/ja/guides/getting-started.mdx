@@ -1,0 +1,55 @@
+---
+title: クイックスタート・導入ガイド
+description: ks250206/moonScienceCore のインストール方法、パッケージインポート、および最初のエンドツーエンド解析例。
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`ks250206/moonScienceCore` は、[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) をはじめとする科学技術計算の基盤となる、外部依存ゼロの Pure MoonBit 数値計算ライブラリ（全 26 パッケージ）です。
+
+## インストール
+
+`moon.mod` に `ks250206/moonScienceCore` を追加します：
+
+```moonbit
+// moon.mod
+import {
+  "ks250206/moonScienceCore@0.1.0",
+}
+```
+
+利用するパッケージのみを `moon.pkg` でインポートしてください：
+
+```moonbit
+// moon.pkg
+import {
+  "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/signal",
+  "ks250206/moonScienceCore/fit",
+}
+```
+
+<Aside type="tip">
+  全 26 パッケージは `wasm-gc`・`wasm`・`js`・`native` の全 4 ターゲットで `--deny-warn` を満たし、全 68 テストおよび `moon bench` が通過しています。
+</Aside>
+
+## ベンチマーク実測値（`wasm-gc`）
+
+| カーネル | 実測時間（平均 ± σ） |
+| --- | --- |
+| 1024 点 FFT (`@fft.fft`) | **56.2 µs** ± 1.5 µs |
+| 16×16 密行列 SVD (`@linalg.svd`) | **53.8 µs** ± 0.3 µs |
+| 500 点 $O(N)$ ALS ベースライン (`@signal.baseline_als`) | **127.7 µs** ± 2.1 µs |
+| 1000 点 厳密 Faddeeva Voigt (`@special.voigt_profile`) | **122.9 µs** ± 0.1 µs |
+
+## ビルド・テスト・ベンチマーク
+
+```bash
+moon check --target wasm-gc --deny-warn
+moon check --target wasm --deny-warn
+moon check --target js --deny-warn
+moon check --target native --deny-warn
+moon test --target wasm-gc
+moon bench . --target wasm-gc
+```

@@ -1,0 +1,74 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/autodiff"
+
+import {
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn forward_diff((Dual) -> Dual, Double) -> (Double, Double)
+
+pub fn forward_gradient((Array[Dual]) -> Dual, Array[Double]) -> (Double, Array[Double])
+
+pub fn forward_jacobian((Array[Dual]) -> Array[Dual], Array[Double]) -> (Array[Double], @matrix.Matrix) raise @numeric.NumericError
+
+pub fn hessian((Array[Dual]) -> Dual, Array[Double], rel_step? : Double) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn reverse_gradient((Tape, Array[Var]) -> Var, Array[Double]) -> (Double, Array[Double])
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Dual {
+  val : Double
+  der : Double
+}
+pub fn Dual::const_val(Double) -> Self
+pub fn Dual::cos(Self) -> Self
+pub fn Dual::exp(Self) -> Self
+pub fn Dual::ln(Self) -> Self
+pub fn Dual::new(Double, Double) -> Self
+pub fn Dual::pow_const(Self, Double) -> Self
+pub fn Dual::scale(Self, Double) -> Self
+pub fn Dual::sin(Self) -> Self
+pub fn Dual::sqrt(Self) -> Self
+pub fn Dual::tan(Self) -> Self
+pub fn Dual::tanh(Self) -> Self
+pub fn Dual::var_val(Double) -> Self
+pub impl Add for Dual
+pub impl Div for Dual
+pub impl Mul for Dual
+pub impl Neg for Dual
+pub impl Sub for Dual
+
+pub struct Tape {
+  // private fields
+}
+pub fn Tape::add(Self, Var, Var) -> Var
+pub fn Tape::add_const(Self, Var, Double) -> Var
+pub fn Tape::backward(Self, Var) -> Array[Double]
+pub fn Tape::cos(Self, Var) -> Var
+pub fn Tape::div(Self, Var, Var) -> Var
+pub fn Tape::exp(Self, Var) -> Var
+pub fn Tape::ln(Self, Var) -> Var
+pub fn Tape::mul(Self, Var, Var) -> Var
+pub fn Tape::new() -> Self
+pub fn Tape::pow_const(Self, Var, Double) -> Var
+pub fn Tape::scale(Self, Var, Double) -> Var
+pub fn Tape::sin(Self, Var) -> Var
+pub fn Tape::sqrt(Self, Var) -> Var
+pub fn Tape::sub(Self, Var, Var) -> Var
+pub fn Tape::variable(Self, Double) -> Var
+
+#derive(Eq, @debug.Debug)
+pub struct Var {
+  id : Int32
+  val : Double
+}
+
+// Type aliases
+
+// Traits

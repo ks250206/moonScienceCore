@@ -1,0 +1,44 @@
+---
+title: tensor — NDArray, Broadcasting, Matmul & Tensordot
+description: API reference for ks250206/moonScienceCore/tensor covering general-rank NDArray storage, NumPy-style broadcasting, axis reductions, reshape/transpose, batched N-D matmul, outer product, and tensordot contractions.
+---
+
+**Package:** `ks250206/moonScienceCore/tensor`
+
+The `tensor` package (Phase 6) adds general-rank `NDArray` computation (`Tensor { shape, strides, data }`) on top of `moonScienceCore`, supporting NumPy-compatible right-aligned broadcasting, arbitrary axis permutations, axis reductions, batched N-D `matmul`, outer products, and general `tensordot` contractions.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn tensor_example() -> Unit raise @numeric.NumericError {
+  // Broadcasting [2, 3] + [1, 3] -> [2, 3]
+  let a = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  let bias = @tensor.Tensor::new([1, 3], [10.0, 20.0, 30.0])
+  let shifted = a.add(bias)
+
+  // Batched matmul: [2, 2, 3] @ [1, 3, 2] -> [2, 2, 2]
+  let ba = @tensor.Tensor::ones([2, 2, 3])
+  let bb = @tensor.Tensor::ones([1, 3, 2])
+  let bc = @tensor.matmul(ba, bb)
+
+  // General Einstein contraction via tensordot
+  let frob_sq = @tensor.tensordot(a, a, [0, 1], [0, 1]).get([])
+  println("shifted[1,2] = \{shifted.get([1, 2])}, bc shape = \{bc.shape}, ||a||_F^2 = \{frob_sq}")
+}
+```
+
+## Reference
+
+| Category | Methods / Functions |
+| --- | --- |
+| **Constructors & Bridges** | `Tensor::new`, `zeros`, `ones`, `full`, `from_matrix`, `to_matrix` |
+| **Shape & Indexing** | `ndim`, `size`, `get(indices)`, `set_in_place(indices, val)`, `reshape`, `transpose(axes?)`, `squeeze`, `unsqueeze`, `slice_axis`, `concat`, `stack` |
+| **Broadcasting Ops** | `broadcast_shape`, `broadcast_zip`, `add`, `sub`, `mul`, `div`, `map`, `approx_eq` |
+| **Reductions** | `sum`, `mean`, `sum_axis(axis, keepdims?)`, `mean_axis(axis, keepdims?)`, `max_argmin_axis(axis, find_min?)` |
+| **Contractions** | `matmul(a, b)` (1D, 2D, batched N-D), `tensordot(a, b, axes_a, axes_b)`, `outer(a, b)`, `einsum(subscripts, operands)` |

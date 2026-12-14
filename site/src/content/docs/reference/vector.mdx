@@ -1,0 +1,85 @@
+---
+title: vector — Vec2, Vec3 & Dense Vector
+description: API reference for ks250206/moonScienceCore/vector covering stack-friendly Vec2/Vec3 and contiguous FixedArray-backed Vector with overflow-safe norms and in-place BLAS AXPY.
+---
+
+**Package:** `ks250206/moonScienceCore/vector`
+
+The `vector` package provides lightweight fixed-dimension Euclidean vectors (`Vec2`, `Vec3`) tailored for crystallography, reciprocal lattices, and 3D geometry, together with a general dense $N$-dimensional `Vector` backed by contiguous `FixedArray[Double]`.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn vector_example() -> Unit raise @numeric.NumericError {
+  let a = @vector.Vec3::new(1.0, 0.0, 0.0)
+  let b = @vector.Vec3::new(0.0, 1.0, 0.0)
+  let c = a.cross(b) // (0, 0, 1)
+  let angle = a.angle(b) // pi / 2
+
+  let v = @vector.Vector::new([3.0, -4.0, 0.0])
+  let u = v.copy()
+  u.axpy_in_place(2.0, @vector.Vector::ones(3))
+  println("|c| = \{c.norm()}, angle = \{angle}, |v|_2 = \{v.norm_l2()}")
+}
+```
+
+---
+
+## Types Reference
+
+### `Vec2` and `Vec3`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct Vec2 {
+  x : Double
+  y : Double
+}
+
+#derive(Eq, Debug)
+pub(all) struct Vec3 {
+  x : Double
+  y : Double
+  z : Double
+}
+```
+
+Both implement `Add`, `Sub`, `Neg`, `Eq`, and `Debug`.
+
+| Method | Types | Description |
+| --- | --- | --- |
+| `new`, `zero`, `unit_x`, `unit_y`, (`unit_z`) | `Vec2`, `Vec3` | Constructors and basis vectors. |
+| `scale`, `dot`, `cross` | `Vec2`, `Vec3` | Scalar product, dot product, and 2D scalar / 3D vector cross product. |
+| `norm`, `norm_sq`, `normalize`, `distance` | `Vec2`, `Vec3` | Overflow-safe Euclidean norms and distances. |
+| `angle`, `project`, `triple_product`, `to_array` | `Vec3` | Stable $\operatorname{atan2}(\|u\times v\|, u\cdot v)$ angle, orthogonal projection, scalar triple product $a \cdot (b \times c)$. |
+| `rotate` | `Vec2` | Counter-clockwise 2D rotation by radians. |
+| `lerp`, `approx_eq` | `Vec2`, `Vec3` | Linear interpolation and tolerance comparison. |
+
+---
+
+### `Vector`
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Vector {
+  data : FixedArray[Double]
+}
+```
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| `new`, `from_fixed`, `zeros`, `ones`, `filled`, `from_fn` | — | Contiguous `FixedArray[Double]` constructors. |
+| `len`, `get`, `unsafe_get`, `with_set`, `set_in_place`, `copy`, `to_array` | — | Functional and in-place element access. |
+| `add`, `sub`, `Neg`, `scale`, `hadamard` | — | Element-wise vector algebra. |
+| `scale_in_place`, `axpy_in_place` | — | Explicit-allocation in-place kernels ($y \leftarrow y + \alpha x$). |
+| `dot`, `sum`, `mean` | — | Neumaier-compensated inner product, sum, and mean. |
+| `norm_l1`, `norm_l2`, `norm_inf`, `normalize` | — | $L_1$, Blue-scaled overflow-safe $L_2$, and $L_\infty$ norms. |

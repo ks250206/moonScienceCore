@@ -1,0 +1,93 @@
+---
+title: signal — Smoothing, Baselines, Peaks, Filters & Wavelets
+description: API reference for ks250206/moonScienceCore/signal unifying scipy.signal and pybaselines in pure MoonBit — peak profiles, Savitzky-Golay, 7 baselines (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), peak prominence/FWHM, convolution, deconvolution, Butterworth IIR, Welch PSD, STFT, and wavelets.
+---
+
+**Package:** `ks250206/moonScienceCore/signal`
+
+The `signal` package unifies the experimental spectroscopy essentials of Python's `scipy.signal` and `pybaselines` into a single pure-MoonBit package shared across XPS, XRD, Raman, XAFS, and NMR workflows.
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
+| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn signal_example() -> Unit raise @numeric.NumericError {
+  let x = @numeric.linspace(0.0, 100.0, 201)
+  let y = x.map(fn(t) {
+    10.0 + 0.1 * t + @signal.gaussian(t, 80.0, 35.0, 3.0) + @signal.lorentzian(t, 50.0, 70.0, 2.5)
+  })
+  let bl = @signal.baseline_als(y, lam=1.0e5, p=0.005)
+  let smooth = @signal.savgol_filter(bl.corrected, 9, 2)
+  let peaks = @signal.find_peaks(smooth, prominence=1.0, distance=15)
+  println("found \{peaks.length()} peaks; first width = \{peaks[0].width} samples")
+}
+```
+
+---
+
+## Peak & Lineshape Functions
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `gaussian` | `(x, amplitude, center, sigma) -> Double` | Unit-area normalized Gaussian scaled by `amplitude`. |
+| `lorentzian` | `(x, amplitude, center, gamma) -> Double` | Unit-area normalized Lorentzian (HWHM $\gamma$). |
+| `voigt` | `(x, amplitude, center, sigma, gamma) -> Double raise NumericError` | Exact Voigt via Faddeeva `@special.voigt_profile`. |
+| `pseudo_voigt` | `(x, amplitude, center, sigma, fraction) -> Double` | $(1-\eta)G + \eta L$ sharing HWHM `sigma`. |
+| `doniach_sunjic` | `(x, amplitude, center, gamma, alpha) -> Double` | Asymmetric metallic XPS core-level profile ($\alpha \in [0, 1)$). |
+
+---
+
+## Smoothing & Differentiation
+
+| Function | Description |
+| --- | --- |
+| `savgol_coeffs(window_length, polyorder, deriv?, delta?)` | Savitzky–Golay FIR kernel via Vandermonde pseudoinverse. |
+| `savgol_filter(y, window_length, polyorder, deriv?, delta?)` | Polynomial smoothing and $d$-th order derivatives with SciPy `mode='interp'` polynomial edges. |
+| `savgol_filter_xy(x, y, window_length, polyorder, deriv?)` | Local polynomial Savitzky–Golay smoothing and $d$-th order physical-axis derivatives on arbitrarily spaced (or descending) $x$ grids. |
+| `gaussian_filter1d(y, sigma, truncate?)` | 1D Gaussian kernel smoothing. |
+| `median_filter1d(y, kernel_size)` | Spike / cosmic-ray median filter. |
+
+---
+
+## Baseline Correction (`BaselineResult`)
+
+All 7 baseline estimators return `BaselineResult { baseline, corrected, n_iter, converged }`:
+
+| Function | Method & Domain |
+| --- | --- |
+| `baseline_als(y, lam?, p?, max_iter?, tol?)` | Eilers–Boelens Asymmetric Least Squares solved in $O(N)$ per iteration via pentadiagonal Whittaker $LDL^T$. |
+| `baseline_arpls(y, lam?, max_iter?, tol?)` | Baek et al. Asymmetrically Reweighted Penalized Least Squares ($O(N)$). |
+| `baseline_airpls(y, lam?, max_iter?, tol?)` | Zhang et al. Adaptive Iteratively Reweighted PLS ($O(N)$). |
+| `baseline_snip(y, max_half_window?, lls?, decreasing?)` | Ryan et al. SNIP peak clipping with optional LLS compression (XRD / EDS / gamma). |
+| `baseline_shirley(x, y, max_iter?, tol?, endpoint_avg?, smart?)` | Iterative Proctor–Sherwood Shirley background for XPS (handles ascending or descending BE axes, optional endpoint averaging and Smart Shirley clamping). |
+| `baseline_tougaard(x, y, b?, c?, d?, endpoint_avg?)` | Universal Tougaard inelastic cross-section background for XPS ($K(T) = B T / (C + T^2)^2$ for $D=0$, or $B T / [(C - T^2)^2 + D T^2]$ for 3-parameter $D > 0$). |
+| `baseline_modpoly(x, y, poly_order?, max_iter?, tol?)` | Lieber–Mahadevan-Jansen iterative Modified Polynomial baseline (Raman / fluorescence). |
+
+---
+
+## Peak Detection
+
+`find_peaks(y, height?, threshold?, distance?, prominence?, rel_height?) -> Array[PeakInfo]`
+
+Returns `PeakInfo { index, height, prominence, left_base, right_base, width, width_height, left_ip, right_ip }` with greedy height-ordered distance filtering and linearly interpolated peak widths (FWHM at default `rel_height = 0.5`).
+
+---
+
+## Convolution, Deconvolution, Digital Filters, PSD & Wavelets
+
+| Category | Functions |
+| --- | --- |
+| **Convolution & Correlation** | `convolve`, `fft_convolve` ($O(N\log N)$), `correlate`, `autocorrelate`, `convolve2d`, `fft_convolve2d` (`ConvolveMode::Full \| Same \| Valid`) |
+| **2D Microscopy Filters (AFM/SEM)** | `gaussian_filter2d(image, sigma_y, sigma_x?, truncate?)`, `median_filter2d(image, kernel_h, kernel_w?)` (reflected boundaries) |
+| **Deconvolution** | `deconvolve_wiener(observed, psf, noise_to_signal)`, `deconvolve_richardson_lucy(observed, psf, iterations?)` |
+| **Digital Filters** | `lfilter(b, a, x)`, `filtfilt(b, a, x)` (zero-phase odd-padded), `butter_lowpass(order, cutoff)`, `butter_highpass(order, cutoff)`, `firwin_lowpass(numtaps, cutoff)` |
+| **Frequency / Time-Frequency** | `welch(x, fs?, nperseg?, noverlap?)`, `stft(x, nperseg?, noverlap?)` |
+| **Wavelets** | `dwt_haar` / `idwt_haar`, `dwt_db4` / `idwt_db4` (Daubechies-4), `cwt_ricker(x, widths)` |

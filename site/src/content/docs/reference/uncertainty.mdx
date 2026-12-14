@@ -1,0 +1,44 @@
+---
+title: uncertainty — Error Propagation, MC & Sobol Sensitivity
+description: API reference for ks250206/moonScienceCore/uncertainty covering UFloat analytical propagation, correlated covariance propagation, Monte Carlo, bootstrap, and Sobol global sensitivity analysis.
+---
+
+**Package:** `ks250206/moonScienceCore/uncertainty`
+
+The `uncertainty` package quantifies measurement and model uncertainty via analytical first-order propagation (`UFloat` and correlated covariance $\sigma_f^2 = \nabla f^T \Sigma \nabla f$), Monte Carlo propagation, non-parametric bootstrap, and variance-based **Sobol global sensitivity analysis** ($S_i$ and $S_{T_i}$).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+
+## Quick Start
+
+```moonbit
+fn uncertainty_example() -> Unit raise @numeric.NumericError {
+  let r = @uncertainty.UFloat::new(10.0, 0.1) / @uncertainty.UFloat::new(2.0, 0.05)
+  let mc = @uncertainty.monte_carlo_propagate(
+    fn(p) { p[0] / p[1] },
+    [10.0, 2.0],
+    [0.1, 0.05],
+    n_samples=3000,
+  )
+  let sob = @uncertainty.sobol_sensitivity(
+    fn(p) { 3.0 * p[0] + p[1] },
+    [0.0, 0.0],
+    [1.0, 1.0],
+  )
+  println("R = \{r.nominal} +/- \{r.std_dev} (MC std = \{mc.std_dev}), S_0 = \{sob.first_order[0]}")
+}
+```
+
+## Reference
+
+| Symbol | Description |
+| --- | --- |
+| `UFloat { nominal, std_dev }` | Independent Gaussian error propagation supporting `Add`/`Sub`/`Mul`/`Div`/`Neg`, `pow`, `sqrt`, `exp`, `ln`. |
+| `propagate_correlated(f, means, cov)` | Correlated multivariate linear propagation $\operatorname{Var}(f) = \nabla f^T \Sigma \nabla f$. |
+| `monte_carlo_propagate(f, means, stds, n_samples?, seed?)` | Monte Carlo distribution returning `UncertaintySummary { mean, std_dev, median, ci_low, ci_high }`. |
+| `bootstrap_statistic(data, stat_fn, n_resamples?, seed?)` | Non-parametric bootstrap distribution of arbitrary scalar statistics. |
+| `sobol_sensitivity(f, lower, upper, n_base?, seed?)` | Saltelli/Jansen first-order (`first_order`) and total-effect (`total_order`) Sobol sensitivity indices. |

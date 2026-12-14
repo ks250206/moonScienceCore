@@ -1,0 +1,38 @@
+---
+title: units — SI 単位・次元解析・CODATA 定数
+description: ks250206/moonScienceCore/units の API リファレンス。SI 7 基本次元解析、Quantity、CODATA 2018/2022 物理定数、分光・物理単位変換。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/units`
+
+`units` パッケージは、SI 7 基本次元による次元整合性チェック付き物理量（`Dimension`, `Quantity`）、CODATA 2018/2022 基礎物理定数、および材料科学・分光で頻出する単位変換関数（eV・Å・nm・cm⁻¹・keV・K/℃・度/ラジアン）を提供します。
+
+## 対応ターゲット・OS
+
+| ターゲット | 状態 | 備考 |
+| --- | --- | --- |
+| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+
+## クイックスタート
+
+```moonbit
+fn units_example() -> Unit raise @numeric.NumericError {
+  // Ohm * Farad = 時間（秒）の次元解析
+  let tau = @units.ohms(1000.0) * @units.farads(1.0e-6)
+  let ms = tau.in_unit(@units.seconds(1.0)) * 1000.0 // 1.0 ms
+  // Cu K-alpha 1.5406 Å -> 8.0478 keV
+  let kev = @units.wavelength_angstrom_to_kev(1.5406)
+  println("tau = \{ms} ms, Cu Ka = \{kev} keV")
+}
+```
+
+---
+
+## リファレンス一覧
+
+| カテゴリ | シンボル |
+| --- | --- |
+| **次元・物理量** | `Dimension { length, mass, time, current, temperature, amount, luminous }`, `Quantity { value, dim }`（次元検証付き `add`/`sub`/`in_unit` および `Mul`/`Div`/`Neg`） |
+| **単位コンストラクタ** | `meters`, `nanometers`, `angstroms`, `kilograms`, `seconds`, `hertz`, `joules`, `electron_volts`, `pascals`, `gigapascals`, `kelvin`, `ohms`, `farads` |
+| **CODATA 定数** | `SPEED_OF_LIGHT`, `PLANCK_H`, `HBAR`, `ELEMENTARY_CHARGE`, `BOLTZMANN_K`, `AVOGADRO`, `GAS_CONSTANT_R`, `FARADAY`, `ELECTRON_MASS`, `PROTON_MASS`, `ATOMIC_MASS_UNIT`, `VACUUM_PERMITTIVITY`, `BOHR_RADIUS`, `HARTREE_TO_EV` |
+| **直接単位変換** | `ev_to_joule`, `joule_to_ev`, `ev_to_wavelength_nm`, `wavelength_angstrom_to_kev`, `ev_to_wavenumber_cm1`, `celsius_to_kelvin`, `kelvin_to_celsius`, `deg_to_rad`, `rad_to_deg` |
