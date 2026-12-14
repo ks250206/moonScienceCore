@@ -347,6 +347,7 @@ pub fn dop853(
     // Bulirsch-Stoer Neville polynomial extrapolation tableau
     let tab : Array[Array[Array[Double]]] = []
     let mut accepted = false
+    let mut next_h = h
     let mut best_y = y.copy()
     for k = 0; k < 7; k = k + 1 {
       let mk = n_seq[k]
@@ -375,7 +376,7 @@ pub fn dop853(
           best_y = cur
           accepted = true
           if k <= 3 {
-            h *= 1.4
+            next_h = h * 1.4
           }
           break
         }
@@ -383,6 +384,7 @@ pub fn dop853(
     }
     if accepted {
       t += h
+      h = next_h
       y = best_y
       n_steps += 1
       ts.push(t)
@@ -495,5 +497,6 @@ pub fn bdf(
     ts.push(t)
     ys.push(y_curr.copy())
   }
-  { t: ts, y: ys, n_fev, n_steps, event_t: None, event_y: None, success: true }
+  let reached = (t1 - t).abs() <= 1.0e-12 * @cmp.maximum(1.0, t1.abs())
+  { t: ts, y: ys, n_fev, n_steps, event_t: None, event_y: None, success: reached }
 }

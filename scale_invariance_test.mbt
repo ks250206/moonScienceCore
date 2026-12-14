@@ -223,3 +223,30 @@ test "signal, spatial & complex: large-window savgol, small-scale shirley, KdTre
     @numeric.approx_eq(a_two.im, @math.ln(2.0 + (3.0).sqrt()), rtol=1.0e-12, atol=1.0e-12),
   )
 }
+
+///|
+test "ode, mesh & stats: Codex PR review regression tests" {
+  // 1. Bulirsch-Stoer / dop853 advances time using accepted step (no overshoot)
+  let sol_bs = @ode.dop853(fn(_t, _y) { [1.0] }, [0.0], 0.0, 1.0)
+  assert_true(sol_bs.success)
+  let last_t = sol_bs.t[sol_bs.t.length() - 1]
+  let last_y = sol_bs.y[sol_bs.y.length() - 1][0]
+  assert_true(@numeric.approx_eq(last_t, 1.0, rtol=1.0e-12, atol=1.0e-12))
+  assert_true(@numeric.approx_eq(last_y, 1.0, rtol=1.0e-10, atol=1.0e-10))
+
+  // 2. BDF reports success = false when max_steps is exhausted before t1
+  let sol_bdf = @ode.bdf(fn(_t, y) { [-y[0]] }, [1.0], 0.0, 1.0, dt=0.01, max_steps=1)
+  assert_false(sol_bdf.success)
+
+  // 3. TriMesh2D::refine_uniform keeps interior diagonal midpoint as an interior node
+  let coarse = @mesh.TriMesh2D::rectangle(0.0, 1.0, 1, 0.0, 1.0, 1)
+  let fine = coarse.refine_uniform()
+  assert_eq(fine.vertices.length(), 9)
+  assert_eq(fine.boundary_nodes.length(), 8)
+
+  // 4. ks_2samp handles tied values properly (identical samples -> D = 0, p = 1)
+  let zeros = Array::make(8, 0.0)
+  let ks = @stats.ks_2samp(zeros, zeros)
+  assert_true(@numeric.approx_eq(ks.statistic, 0.0, rtol=1.0e-12, atol=1.0e-12))
+  assert_true(@numeric.approx_eq(ks.p_value, 1.0, rtol=1.0e-12, atol=1.0e-12))
+}

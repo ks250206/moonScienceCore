@@ -176,10 +176,18 @@ pub fn ks_2samp(
   let mut d_max = 0.0
   let f1 = n1.to_double()
   let f2 = n2.to_double()
-  while i < n1 && j < n2 {
-    if sx[i] <= sy[j] {
-      i += 1
+  while i < n1 || j < n2 {
+    let cur = if i < n1 && j < n2 {
+      if sx[i] <= sy[j] { sx[i] } else { sy[j] }
+    } else if i < n1 {
+      sx[i]
     } else {
+      sy[j]
+    }
+    while i < n1 && sx[i] == cur {
+      i += 1
+    }
+    while j < n2 && sy[j] == cur {
       j += 1
     }
     let diff = (i.to_double() / f1 - j.to_double() / f2).abs()

@@ -157,6 +157,17 @@ pub fn TriMesh2D::total_area(self : TriMesh2D) -> Double {
 pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D {
   let verts = self.vertices.copy()
   let edge_mid : Map[(Int, Int), Int] = Map([])
+  let edge_count : Map[(Int, Int), Int] = Map([])
+  let inc_edge = fn(u : Int, v : Int) -> Unit {
+    let key = if u < v { (u, v) } else { (v, u) }
+    edge_count[key] = edge_count.get(key).unwrap_or(0) + 1
+  }
+  for tri in self.triangles {
+    let (a, b, c) = tri
+    inc_edge(a, b)
+    inc_edge(b, c)
+    inc_edge(c, a)
+  }
   let bset : Map[Int, Bool] = Map([])
   for bn in self.boundary_nodes {
     bset[bn] = true
@@ -171,7 +182,7 @@ pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D {
         let q = verts[v]
         verts.push(@vector.Vec2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)))
         edge_mid[key] = id
-        if bset.contains(u) && bset.contains(v) {
+        if edge_count.get(key).unwrap_or(0) == 1 && bset.contains(u) && bset.contains(v) {
           bset[id] = true
         }
         id
