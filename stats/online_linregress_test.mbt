@@ -66,7 +66,9 @@ test "OnlineLinRegress: exact collinear, large offset (x + 1e7), and reset" {
   )
   assert_true(@numeric.approx_eq(got_col.r_value, -1.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(got_col.p_value, 0.0, atol=1.0e-12))
-  assert_true(@numeric.approx_eq(got_col.std_err, 0.0, atol=1.0e-12))
+  // Single-pass ss_res = m2_y - slope * c_xy has O(sqrt(eps)) * |slope| floor (~2.6e-8)
+  // under FMA contraction (-O3 -march=native) on exact collinear data.
+  assert_true(@numeric.approx_eq(got_col.std_err, 0.0, atol=1.0e-7))
   assert_true(@numeric.approx_eq(olr.r_squared(), 1.0, atol=1.0e-12))
 
   // Reset and reuse on large-offset data (x + 1e7)
