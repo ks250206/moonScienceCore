@@ -1263,8 +1263,11 @@ pub fn ic0_apply_into(
   r : FixedArray[Double],
   y_work : FixedArray[Double],
   out : FixedArray[Double],
-) -> Unit {
+) -> Unit raise @numeric.NumericError {
   let n = precond.n
+  if r.length() < n || y_work.length() < n || out.length() < n {
+    raise @numeric.InvalidDimension("sparse::ic0_apply_into: workspace buffer too small")
+  }
   let l_indptr = precond.l_indptr
   let l_indices = precond.l_indices
   let l_values = precond.l_values

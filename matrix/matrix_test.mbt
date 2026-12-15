@@ -57,6 +57,19 @@ test "Matrix BLIS/SIMD GEMM, transpose, norm_1, mat_vec, ComplexMatrix GEMM pari
     }
   }
   assert_true(c_fast.approx_eq(c_ref, rtol=1.0e-12, atol=1.0e-12))
+  // Bounds checking and aliasing safety on dgemm_raw / dgemm_pure_offset
+  let tiny = FixedArray::make(4, 1.0)
+  let bad_raw = try {
+    @matrix.dgemm_raw(32, 32, 32, 1.0, tiny, tiny, 0.0, tiny)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(bad_raw)
+  let aliased_a = FixedArray::from_array([2.0, 1.0, 0.0, 3.0])
+  let aliased_b = FixedArray::from_array([1.0, 4.0, 2.0, 5.0])
+  @matrix.dgemm_raw(2, 2, 2, 1.0, aliased_a, aliased_b, 0.0, aliased_a)
+  assert_true((aliased_a[0] - 4.0).abs() < 1.0e-12 && (aliased_a[3] - 15.0).abs() < 1.0e-12)
   // mat_mul_into overwrites cleanly
   let c_into = @matrix.Matrix::ones(m, n)
   a.mat_mul_into(b, c_into)

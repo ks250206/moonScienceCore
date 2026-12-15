@@ -99,9 +99,9 @@ pub fn FftPlan::new(n : Int) -> FftPlan raise @numeric.NumericError {
     return {
       n: p.n,
       log2n: p.log2n,
-      bitrev: p.bitrev,
-      cos_fwd: p.cos_fwd,
-      sin_fwd: p.sin_fwd,
+      bitrev: p.bitrev.copy(),
+      cos_fwd: p.cos_fwd.copy(),
+      sin_fwd: p.sin_fwd.copy(),
       work_re: FixedArray::make(n, 0.0),
       work_im: FixedArray::make(n, 0.0),
     }

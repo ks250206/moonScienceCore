@@ -262,17 +262,59 @@ fn extract_cell_string(
 }
 
 ///|
-/// Finds the end of the current logical CSV line (respecting RFC-4180 quotes),
-/// returning `(line_end_excl_lf, next_line_start)`.
-fn next_line_bounds(text : String, pos : Int, len : Int) -> (Int, Int) {
+/// Finds the end of the current logical CSV line, checking blank/comment lines before
+/// tracking quotes and only entering quoted mode when `"` opens a cell.
+fn next_line_bounds(
+  text : String,
+  pos : Int,
+  len : Int,
+  delim_cu : Int,
+  comment_cu : Int,
+) -> (Int, Int) {
+  // Check whether this raw line is blank or starts with `comment_cu` (no quote tracking!)
+  let mut k = pos
+  while k < len {
+    let cu = text.code_unit_at(k).to_int()
+    if cu == 10 {
+      return (k, k + 1)
+    }
+    if !is_line_ws(cu) {
+      if cu == comment_cu {
+        let mut e = k + 1
+        while e < len && text.code_unit_at(e).to_int() != 10 {
+          e += 1
+        }
+        return (e, if e < len { e + 1 } else { len })
+      }
+      break
+    }
+    k += 1
+  }
+  if k >= len {
+    return (len, len)
+  }
   let mut i = pos
   let mut in_quotes = false
+  let mut at_cell_start = true
   while i < len {
     let cu = text.code_unit_at(i).to_int()
-    if cu == 34 {
-      in_quotes = !in_quotes
-    } else if cu == 10 && !in_quotes { // '\n'
+    if in_quotes {
+      if cu == 34 {
+        if i + 1 < len && text.code_unit_at(i + 1).to_int() == 34 {
+          i += 2
+          continue
+        }
+        in_quotes = false
+      }
+    } else if cu == 10 {
       return (i, i + 1)
+    } else if cu == delim_cu {
+      at_cell_start = true
+    } else if cu == 34 && at_cell_start {
+      in_quotes = true
+      at_cell_start = false
+    } else if !is_line_ws(cu) {
+      at_cell_start = false
     }
     i += 1
   }
@@ -297,7 +339,7 @@ pub fn parse_csv_matrix(
   let mut skipped = 0
   let mut pos = 0
   while pos < len {
-    let (raw_end, next_pos) = next_line_bounds(text, pos, len)
+    let (raw_end, next_pos) = next_line_bounds(text, pos, len, delim_cu, comment_cu)
     let mut ls = pos
     let mut le = raw_end
     while ls < le && is_line_ws(text.code_unit_at(ls).to_int()) {
@@ -369,7 +411,7 @@ pub fn parse_csv_table(
   let mut n_cols = 0
   let mut pos = 0
   while pos < len {
-    let (raw_end, next_pos) = next_line_bounds(text, pos, len)
+    let (raw_end, next_pos) = next_line_bounds(text, pos, len, delim_cu, comment_cu)
     let mut ls = pos
     let mut le = raw_end
     while ls < le && is_line_ws(text.code_unit_at(ls).to_int()) {

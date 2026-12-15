@@ -432,16 +432,6 @@ pub fn solve(
   if n == 0 {
     return []
   }
-  if n >= 24 && @accel.has_lapack() {
-    let b_fix = FixedArray::makei(n, fn(i) { b.unsafe_get(i) })
-    let x_fix = FixedArray::make(n, 0.0)
-    let rc = @accel.lapack_dgesv(n, a.raw_data(), b_fix, x_fix)
-    if rc == 0 {
-      return Array::makei(n, fn(i) { x_fix.unsafe_get(i) })
-    } else if rc > 0 {
-      raise @numeric.SingularMatrix("solve: matrix is singular (info=\{rc})")
-    }
-  }
   if n >= 64 {
     let (w, perm, _) = lu_factor_raw(a)
     let y = FixedArray::make(n, 0.0)
@@ -631,17 +621,6 @@ pub fn cholesky(
   if n == 0 {
     return { l: @matrix.Matrix::zeros(0, 0) }
   }
-  if n >= 24 && @accel.has_lapack() {
-    let l_mat = @matrix.Matrix::zeros(n, n)
-    let rc = @accel.lapack_dpotrf(n, a.raw_data(), l_mat.raw_data())
-    if rc == 0 {
-      return { l: l_mat }
-    } else if rc > 0 {
-      raise @numeric.NotPositiveDefinite(
-        "cholesky: leading minor of order \{rc} is not positive definite",
-      )
-    }
-  }
   let l = @matrix.Matrix::zeros(n, n)
   let l_raw = l.raw_data()
   let a_raw = a.raw_data()
@@ -782,20 +761,11 @@ pub fn cholesky_solve(
 
 ///|
 /// Reduced Householder QR decomposition `A = Q * R` for `m x n` matrix.
-/// Dispatches to LAPACK `dgeqrf + dorgqr` when available and `m >= 24 && n >= 24`;
-/// otherwise uses row-major loop-inverted Householder QR in `O(m * min(m, n))` memory.
+/// Uses row-major loop-inverted Householder QR in `O(m * min(m, n))` memory.
 pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
   let k_min = @cmp.minimum(m, n)
-  if m >= 24 && n >= 24 && @accel.has_lapack() {
-    let q_mat = @matrix.Matrix::zeros(m, k_min)
-    let r_mat = @matrix.Matrix::zeros(k_min, n)
-    let rc = @accel.lapack_qr(m, n, a.raw_data(), q_mat.raw_data(), r_mat.raw_data())
-    if rc == 0 {
-      return { q: q_mat, r: r_mat }
-    }
-  }
   let r_raw = a.raw_data().copy()
   // Store Householder vectors & betas (O(m * k_min) memory, avoids O(m^2) Q allocation)
   let vs : Array[FixedArray[Double]] = Array::make(k_min, FixedArray::make(0, 0.0))
@@ -954,27 +924,6 @@ pub fn eigh(
 ) -> EighResult raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("eigh: matrix must be square")
-  }
-  let n = a.rows()
-  if n >= 24 && @accel.has_lapack() {
-    let a_raw = a.raw_data()
-    let sym = FixedArray::make(n * n, 0.0)
-    for i = 0; i < n; i = i + 1 {
-      let ri = i * n
-      sym.unsafe_set(ri + i, a_raw.unsafe_get(ri + i))
-      for j = i + 1; j < n; j = j + 1 {
-        let avg = 0.5 * (a_raw.unsafe_get(ri + j) + a_raw.unsafe_get(j * n + i))
-        sym.unsafe_set(ri + j, avg)
-        sym.unsafe_set(j * n + i, avg)
-      }
-    }
-    let w_fix = FixedArray::make(n, 0.0)
-    let v_mat = @matrix.Matrix::zeros(n, n)
-    let rc = @accel.lapack_dsyevd(n, sym, w_fix, v_mat.raw_data())
-    if rc == 0 {
-      let w = Array::makei(n, fn(i) { w_fix.unsafe_get(i) })
-      return { eigenvalues: w, eigenvectors: v_mat }
-    }
   }
   eigh_tridiag(a, max_sweeps)
 }
@@ -1205,24 +1154,6 @@ pub fn svd(
 ) -> SvdResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
-  if m >= 24 && n >= 24 && @accel.has_lapack() {
-    let k = if m < n { m } else { n }
-    let u_mat = @matrix.Matrix::zeros(m, k)
-    let s_fix = FixedArray::make(k, 0.0)
-    let vt_mat = @matrix.Matrix::zeros(k, n)
-    let rc = @accel.lapack_dgesdd(
-      m,
-      n,
-      a.raw_data(),
-      u_mat.raw_data(),
-      s_fix,
-      vt_mat.raw_data(),
-    )
-    if rc == 0 {
-      let s = Array::makei(k, fn(i) { s_fix.unsafe_get(i) })
-      return { u: u_mat, s, vt: vt_mat }
-    }
-  }
   if m >= n {
     svd_bidiag_tall(a, max_sweeps)
   } else {

@@ -377,8 +377,11 @@ pub fn CsrMatrix::mat_vec_into(
   self : CsrMatrix,
   x : FixedArray[Double],
   y : FixedArray[Double],
-) -> Unit {
+) -> Unit raise @numeric.NumericError {
   let m = self.rows
+  if x.length() < self.cols || y.length() < m {
+    raise @numeric.InvalidDimension("CsrMatrix::mat_vec_into: workspace buffer too small")
+  }
   let indptr = self.indptr
   let indices = self.indices
   let values = self.values
@@ -1132,11 +1135,15 @@ pub fn CsrMatrix::mat_mul(
 #derive(Debug)
 pub struct Ilu0Preconditioner {
   n : Int
-  indptr : FixedArray[Int]
-  indices : FixedArray[Int]
-  lu_vals : FixedArray[Double]
-  diag_pos : FixedArray[Int]
-  inv_diag : FixedArray[Double]
+  indptr : Array[Int]
+  indices : Array[Int]
+  lu_vals : Array[Double]
+  diag_pos : Array[Int]
+  priv indptr_f : FixedArray[Int]
+  priv indices_f : FixedArray[Int]
+  priv lu_vals_f : FixedArray[Double]
+  priv diag_pos_f : FixedArray[Int]
+  priv inv_diag : FixedArray[Double]
 }
 
 ///|
@@ -1148,35 +1155,35 @@ pub fn ilu0(a : CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError {
     raise @numeric.InvalidDimension("sparse::ilu0: matrix must be square")
   }
   let nnz = a.values.length()
-  let indptr = FixedArray::make(n + 1, 0)
+  let indptr_f = FixedArray::make(n + 1, 0)
   for i = 0; i <= n; i = i + 1 {
-    indptr.unsafe_set(i, a.indptr.unsafe_get(i))
+    indptr_f.unsafe_set(i, a.indptr.unsafe_get(i))
   }
-  let indices = FixedArray::make(nnz, 0)
-  let lu_vals = FixedArray::make(nnz, 0.0)
+  let indices_f = FixedArray::make(nnz, 0)
+  let lu_vals_f = FixedArray::make(nnz, 0.0)
   for k = 0; k < nnz; k = k + 1 {
-    indices.unsafe_set(k, a.indices.unsafe_get(k))
-    lu_vals.unsafe_set(k, a.values.unsafe_get(k))
+    indices_f.unsafe_set(k, a.indices.unsafe_get(k))
+    lu_vals_f.unsafe_set(k, a.values.unsafe_get(k))
   }
-  let diag_pos = FixedArray::make(n, -1)
+  let diag_pos_f = FixedArray::make(n, -1)
   for i = 0; i < n; i = i + 1 {
-    let end = indptr.unsafe_get(i + 1)
-    for p = indptr.unsafe_get(i); p < end; p = p + 1 {
-      let c = indices.unsafe_get(p)
+    let end = indptr_f.unsafe_get(i + 1)
+    for p = indptr_f.unsafe_get(i); p < end; p = p + 1 {
+      let c = indices_f.unsafe_get(p)
       if c >= i {
         if c == i {
-          diag_pos.unsafe_set(i, p)
+          diag_pos_f.unsafe_set(i, p)
         }
         break
       }
     }
-    if diag_pos.unsafe_get(i) < 0 {
+    if diag_pos_f.unsafe_get(i) < 0 {
       raise @numeric.SingularMatrix("sparse::ilu0: missing diagonal entry at row \{i}")
     }
   }
   let inv_diag = FixedArray::make(n, 0.0)
   if n > 0 {
-    let u00 = lu_vals.unsafe_get(diag_pos.unsafe_get(0))
+    let u00 = lu_vals_f.unsafe_get(diag_pos_f.unsafe_get(0))
     if u00.abs() <= 1.0e-15 {
       raise @numeric.SingularMatrix("sparse::ilu0: zero pivot at row 0")
     }
@@ -1185,37 +1192,52 @@ pub fn ilu0(a : CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError {
   // IKJ variant of ILU(0) with O(1) column-index lookup array `iw`
   let iw = FixedArray::make(n, -1)
   for i = 1; i < n; i = i + 1 {
-    let row_start = indptr.unsafe_get(i)
-    let row_end = indptr.unsafe_get(i + 1)
-    let diag_i = diag_pos.unsafe_get(i)
+    let row_start = indptr_f.unsafe_get(i)
+    let row_end = indptr_f.unsafe_get(i + 1)
+    let diag_i = diag_pos_f.unsafe_get(i)
     for p = row_start; p < row_end; p = p + 1 {
-      iw.unsafe_set(indices.unsafe_get(p), p)
+      iw.unsafe_set(indices_f.unsafe_get(p), p)
     }
     for p = row_start; p < diag_i; p = p + 1 {
-      let k = indices.unsafe_get(p)
-      let l_ik = lu_vals.unsafe_get(p) * inv_diag.unsafe_get(k)
-      lu_vals.unsafe_set(p, l_ik)
-      let k_end = indptr.unsafe_get(k + 1)
-      for pk = diag_pos.unsafe_get(k) + 1; pk < k_end; pk = pk + 1 {
-        let pi = iw.unsafe_get(indices.unsafe_get(pk))
+      let k = indices_f.unsafe_get(p)
+      let l_ik = lu_vals_f.unsafe_get(p) * inv_diag.unsafe_get(k)
+      lu_vals_f.unsafe_set(p, l_ik)
+      let k_end = indptr_f.unsafe_get(k + 1)
+      for pk = diag_pos_f.unsafe_get(k) + 1; pk < k_end; pk = pk + 1 {
+        let pi = iw.unsafe_get(indices_f.unsafe_get(pk))
         if pi >= 0 {
-          lu_vals.unsafe_set(
+          lu_vals_f.unsafe_set(
             pi,
-            lu_vals.unsafe_get(pi) - l_ik * lu_vals.unsafe_get(pk),
+            lu_vals_f.unsafe_get(pi) - l_ik * lu_vals_f.unsafe_get(pk),
           )
         }
       }
     }
     for p = row_start; p < row_end; p = p + 1 {
-      iw.unsafe_set(indices.unsafe_get(p), -1)
+      iw.unsafe_set(indices_f.unsafe_get(p), -1)
     }
-    let u_ii = lu_vals.unsafe_get(diag_i)
+    let u_ii = lu_vals_f.unsafe_get(diag_i)
     if u_ii.abs() <= 1.0e-15 {
       raise @numeric.SingularMatrix("sparse::ilu0: zero pivot at row \{i}")
     }
     inv_diag.unsafe_set(i, 1.0 / u_ii)
   }
-  { n, indptr, indices, lu_vals, diag_pos, inv_diag }
+  let indptr = a.indptr.copy()
+  let indices = a.indices.copy()
+  let lu_vals = Array::makei(nnz, fn(k) { lu_vals_f.unsafe_get(k) })
+  let diag_pos = Array::makei(n, fn(i) { diag_pos_f.unsafe_get(i) })
+  {
+    n,
+    indptr,
+    indices,
+    lu_vals,
+    diag_pos,
+    indptr_f,
+    indices_f,
+    lu_vals_f,
+    diag_pos_f,
+    inv_diag,
+  }
 }
 
 ///|
@@ -1225,12 +1247,15 @@ pub fn ilu0_apply_into(
   r : FixedArray[Double],
   y_work : FixedArray[Double],
   out : FixedArray[Double],
-) -> Unit {
+) -> Unit raise @numeric.NumericError {
   let n = precond.n
-  let indptr = precond.indptr
-  let indices = precond.indices
-  let lu_vals = precond.lu_vals
-  let diag_pos = precond.diag_pos
+  if r.length() < n || y_work.length() < n || out.length() < n {
+    raise @numeric.InvalidDimension("sparse::ilu0_apply_into: workspace buffer too small")
+  }
+  let indptr = precond.indptr_f
+  let indices = precond.indices_f
+  let lu_vals = precond.lu_vals_f
+  let diag_pos = precond.diag_pos_f
   let inv_diag = precond.inv_diag
   for i = 0; i < n; i = i + 1 {
     let mut s = r.unsafe_get(i)
@@ -1262,10 +1287,10 @@ fn ilu0_apply_slice_into(
   out_off : Int,
 ) -> Unit {
   let n = precond.n
-  let indptr = precond.indptr
-  let indices = precond.indices
-  let lu_vals = precond.lu_vals
-  let diag_pos = precond.diag_pos
+  let indptr = precond.indptr_f
+  let indices = precond.indices_f
+  let lu_vals = precond.lu_vals_f
+  let diag_pos = precond.diag_pos_f
   let inv_diag = precond.inv_diag
   for i = 0; i < n; i = i + 1 {
     let mut s = r.unsafe_get(r_off + i)

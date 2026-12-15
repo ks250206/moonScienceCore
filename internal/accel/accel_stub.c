@@ -4,7 +4,7 @@
  * Layer 1: Optional dynamic (or static via -DMOONSCI_STATIC_BLAS) OpenBLAS / LAPACK
  *          with zero-transpose dgesv (dgetrf + dgetrs('T')) and zero-transpose dgesdd (via A^T).
  * Layer 2: Built-in zero-dependency BLIS-packed SIMD dgemm (runtime-dispatched
- *          AVX-512F 6x16 / AVX2+FMA 6x8 / portable C99 restrict 4x4 fallback).
+ *          AVX-512F 8x16 / AVX2+FMA 6x8 / portable C99 restrict 4x4 fallback).
  */
 
 #include <limits.h>
@@ -25,6 +25,7 @@
 #  define MOONSCI_DLCLOSE(h) FreeLibrary(h)
 #else
 #  include <dlfcn.h>
+#  include <pthread.h>
    typedef void *moonsci_lib_t;
 #  define MOONSCI_DLOPEN(p) dlopen((p), RTLD_LAZY | RTLD_LOCAL)
 #  define MOONSCI_DLSYM(h, s) dlsym((h), (s))
@@ -194,16 +195,25 @@ static int bind_from_handle(moonsci_lib_t h) {
   }
   fn_dgesv_t f_dgesv = (fn_dgesv_t)resolve_sym(h, "dgesv_", "scipy_dgesv_");
   if (f_dgesv != NULL) {
-    int64_t pn = 1, pnrhs = 1, plda = 1, pldb = 1, pinfo = 0;
-    int64_t pipiv[2] = { 0, 0x1234567812345678LL };
+    /* LP64 vs ILP64 ABI safety probe:
+     * Pre-fill the upper 32 bits of pipiv[0] and pinfo with sentinel 0x5A5A5A5A.
+     * An LP64 (32-bit int) library writes only the low 32 bits, leaving the high half
+     * untouched as 0x5A5A5A5A; an ILP64 (64-bit int) library writes 8 bytes (0x00000000
+     * in the high half), which immediately fails this check. */
+    const uint32_t sentinel_hi = 0x5A5A5A5AU;
+    int64_t pn = 1, pnrhs = 1, plda = 1, pldb = 1;
+    uint64_t pinfo = ((uint64_t)sentinel_hi << 32) | 0xFFFFFFFFU;
+    uint64_t pipiv[2] = { ((uint64_t)sentinel_hi << 32), 0x1234567812345678ULL };
     double pa = 2.0, pb = 1.0;
     f_dgesv((int *)&pn, (int *)&pnrhs, &pa, (int *)&plda,
             (int *)pipiv, &pb, (int *)&pldb, (int *)&pinfo);
-    int32_t ipiv0 = (int32_t)(pipiv[0] & 0xFFFFFFFFLL);
-    int32_t ipiv0_hi = (int32_t)((uint64_t)pipiv[0] >> 32);
-    int32_t info32 = (int32_t)(pinfo & 0xFFFFFFFFLL);
-    if (info32 != 0 || ipiv0 != 1 || ipiv0_hi != 0 ||
-        pipiv[1] != 0x1234567812345678LL || fabs(pb - 0.5) > 1e-12) {
+    int32_t ipiv0 = (int32_t)(pipiv[0] & 0xFFFFFFFFULL);
+    uint32_t ipiv0_hi = (uint32_t)(pipiv[0] >> 32);
+    int32_t info32 = (int32_t)(pinfo & 0xFFFFFFFFULL);
+    uint32_t info_hi = (uint32_t)(pinfo >> 32);
+    if (info32 != 0 || info_hi != sentinel_hi ||
+        ipiv0 != 1 || ipiv0_hi != sentinel_hi ||
+        pipiv[1] != 0x1234567812345678ULL || fabs(pb - 0.5) > 1e-12) {
       return 0;
     }
   }
@@ -227,7 +237,6 @@ static int bind_from_handle(moonsci_lib_t h) {
                         g_accel.dorgqr != NULL &&
                         (g_accel.dsyevd != NULL || g_accel.dsyev != NULL) &&
                         (g_accel.dgesdd != NULL || g_accel.dgesvd != NULL));
-  g_accel.initialized = 1;
   return 1;
 }
 
@@ -242,10 +251,9 @@ static int try_load_path(const char *path) {
   return 1;
 }
 
-static void ensure_init(void) {
-  if (g_accel.initialized) return;
-  g_accel.initialized = 1;
+static void init_accel_once_body(void) {
   detect_simd();
+  g_accel.initialized = 1;
 
 #ifdef MOONSCI_STATIC_BLAS
   g_accel.cblas_dgemm = cblas_dgemm;
@@ -306,6 +314,23 @@ static void ensure_init(void) {
     abort();
   }
 }
+
+#if defined(_WIN32)
+static INIT_ONCE g_accel_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK init_accel_win_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once; (void)param; (void)ctx;
+  init_accel_once_body();
+  return TRUE;
+}
+static void ensure_init(void) {
+  InitOnceExecuteOnce(&g_accel_once, init_accel_win_cb, NULL, NULL);
+}
+#else
+static pthread_once_t g_accel_once = PTHREAD_ONCE_INIT;
+static void ensure_init(void) {
+  pthread_once(&g_accel_once, init_accel_once_body);
+}
+#endif
 
 /* 32x32 cache-blocked transpose: dst(cols x rows) = src(rows x cols)^T */
 static void transpose_blocked(
@@ -671,6 +696,7 @@ static void dgemm_portable(
  * ============================================================================ */
 
 MOONBIT_FFI_EXPORT int32_t moonsci_accel_load(moonbit_bytes_t path_utf8, int32_t len) {
+  ensure_init();
   if (!path_utf8 || len <= 0) return 0;
   char *buf = (char *)malloc((size_t)len + 1);
   if (!buf) return 0;
@@ -854,8 +880,14 @@ MOONBIT_FFI_EXPORT int32_t moonsci_accel_dsyevd(
     double wkopt = 0.0;
     int lwork = -1;
     g_accel.dsyev("V", "U", &in, a_col, &in, w_out, &wkopt, &lwork, &info, (size_t)1, (size_t)1);
-    lwork = (int)ceil(wkopt);
-    if (lwork < 1) lwork = 3 * n;
+    double wk_ceil = ceil(wkopt);
+    if (wk_ceil > (double)INT_MAX) { free(a_col); return -2; }
+    lwork = (int)wk_ceil;
+    if (lwork < 1) {
+      size_t fb = (size_t)3 * (size_t)n;
+      if (fb > (size_t)INT_MAX) { free(a_col); return -2; }
+      lwork = (int)fb;
+    }
     double *work = (double *)malloc((size_t)lwork * sizeof(double));
     if (!work) { free(a_col); return -2; }
     g_accel.dsyev("V", "U", &in, a_col, &in, w_out, work, &lwork, &info, (size_t)1, (size_t)1);
@@ -896,7 +928,9 @@ MOONBIT_FFI_EXPORT int32_t moonsci_accel_dgesdd(
   if (g_accel.dgesdd) {
     double wkopt = 0.0;
     int lwork = -1;
-    int *iwork = (int *)malloc((size_t)(8 * k) * sizeof(int));
+    size_t iwork_len = (size_t)8 * (size_t)k;
+    if (iwork_len > (size_t)INT_MAX) { free(at_col); return -2; }
+    int *iwork = (int *)malloc(iwork_len * sizeof(int));
     if (!iwork) { free(at_col); return -2; }
     g_accel.dgesdd("S", &in, &im, at_col, &in, s_out, vt_row_out, &in, u_row_out, &ik, &wkopt, &lwork, iwork, &info, (size_t)1);
     double wk_ceil = ceil(wkopt);
@@ -916,8 +950,14 @@ MOONBIT_FFI_EXPORT int32_t moonsci_accel_dgesdd(
     double wkopt = 0.0;
     int lwork = -1;
     g_accel.dgesvd("S", "S", &in, &im, at_col, &in, s_out, vt_row_out, &in, u_row_out, &ik, &wkopt, &lwork, &info, (size_t)1, (size_t)1);
-    lwork = (int)ceil(wkopt);
-    if (lwork < 1) lwork = 5 * (m > n ? m : n);
+    double wk_ceil = ceil(wkopt);
+    if (wk_ceil > (double)INT_MAX) { free(at_col); return -2; }
+    lwork = (int)wk_ceil;
+    if (lwork < 1) {
+      size_t fb = (size_t)5 * (size_t)(m > n ? m : n);
+      if (fb > (size_t)INT_MAX) { free(at_col); return -2; }
+      lwork = (int)fb;
+    }
     double *work = (double *)malloc((size_t)lwork * sizeof(double));
     if (!work) { free(at_col); return -2; }
     g_accel.dgesvd("S", "S", &in, &im, at_col, &in, s_out, vt_row_out, &in, u_row_out, &ik, work, &lwork, &info, (size_t)1, (size_t)1);
@@ -950,8 +990,14 @@ MOONBIT_FFI_EXPORT int32_t moonsci_accel_qr(
   g_accel.dgeqrf(&im, &in, a_col, &im, tau, &wk1, &lwork, &info);
   g_accel.dorgqr(&im, &ik, &ik, a_col, &im, tau, &wk2, &lwork, &info);
   double wk_max = wk1 > wk2 ? wk1 : wk2;
-  lwork = (int)ceil(wk_max);
-  if (lwork < 1) lwork = (m > n ? m : n) * 64;
+  double wk_ceil = ceil(wk_max);
+  if (wk_ceil > (double)INT_MAX) { free(a_col); free(tau); return -2; }
+  lwork = (int)wk_ceil;
+  if (lwork < 1) {
+    size_t fb = (size_t)(m > n ? m : n) * (size_t)64;
+    if (fb > (size_t)INT_MAX) { free(a_col); free(tau); return -2; }
+    lwork = (int)fb;
+  }
   double *work = (double *)malloc((size_t)lwork * sizeof(double));
   if (!work) { free(a_col); free(tau); return -2; }
   g_accel.dgeqrf(&im, &in, a_col, &im, tau, work, &lwork, &info);

@@ -148,4 +148,29 @@ test "sparse: large sparse_lu with fill-reducing ordering, SpGEMM quicksort, and
   for i = 0; i < m; i = i + 1 {
     assert_true(@numeric.approx_eq(xc[i], xv[i], atol=1.0e-10))
   }
+  // Bounds safety on mat_vec_into, ic0_apply_into, ilu0_apply_into
+  let tiny = FixedArray::make(1, 0.0)
+  let bad_mv = try {
+    spd.mat_vec_into(tiny, tiny)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(bad_mv)
+  let ic = @sparse.ic0(spd)
+  let bad_ic = try {
+    @sparse.ic0_apply_into(ic, tiny, tiny, tiny)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(bad_ic)
+  let ilu = @sparse.ilu0(spd)
+  let bad_ilu = try {
+    @sparse.ilu0_apply_into(ilu, tiny, tiny, tiny)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(bad_ilu)
 }

@@ -163,6 +163,12 @@ test "special optimizations: Bessel Wronskians, large args, wofz staged CF, FD S
   assert_rel_close(@special.fermi_dirac(-0.5, 35.0), 6.6733321717933327e+00, 1.0e-12)
   assert_rel_close(@special.fermi_dirac(1.0, 30.0), 450.0 + @numeric.PI * @numeric.PI / 6.0, 1.0e-13)
   assert_rel_close(@special.fermi_dirac(2.0, 30.0), 4500.0 + 30.0 * @numeric.PI * @numeric.PI / 6.0, 1.0e-13)
+  // Singular j -> -1 regime (j = -0.9) verified against 50-digit mpmath across eta = 1 boundary
+  assert_rel_close(@special.fermi_dirac(-0.9, 0.5), 0.6606917218361782, 1.0e-12)
+  assert_rel_close(@special.fermi_dirac(-0.9, 1.0), 0.7901478263982508, 1.0e-12)
+  assert_rel_close(@special.fermi_dirac(-0.9, 1.0001), 0.7901720480812495, 1.0e-12)
+  assert_rel_close(@special.fermi_dirac(-0.9, 10.0), 1.3211370575498447, 1.0e-12)
+  assert_rel_close(@special.fermi_dirac(-0.9, 25.0), 1.449937769322047, 1.0e-12)
 
   // 4. Debye Bernoulli (small x) and asymptotic (large x)
   assert_rel_close(@special.debye(3, 100.0), 1.9481818206800481e-05, 1.0e-13)

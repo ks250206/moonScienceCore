@@ -690,9 +690,40 @@ pub fn dgemm_pure_offset(
   beta : Double,
   c : FixedArray[Double],
   off_c : Int,
-) -> Unit {
-  if m <= 0 || n <= 0 {
+) -> Unit raise @numeric.NumericError {
+  if m < 0 || n < 0 || k_dim < 0 || off_a < 0 || off_b < 0 || off_c < 0 {
+    raise @numeric.InvalidDimension("dgemm_pure_offset: negative dimension or offset")
+  }
+  let need_a = off_a.to_int64() + m.to_int64() * k_dim.to_int64()
+  let need_b = off_b.to_int64() + k_dim.to_int64() * n.to_int64()
+  let need_c = off_c.to_int64() + m.to_int64() * n.to_int64()
+  if need_a > a.length().to_int64() ||
+    need_b > b.length().to_int64() ||
+    need_c > c.length().to_int64() {
+    raise @numeric.InvalidDimension("dgemm_pure_offset: buffer too small for dimensions and offsets")
+  }
+  if m == 0 || n == 0 {
     return
+  }
+  let (a, off_a) = if physical_equal(a, c) {
+    let len_a = m * k_dim
+    let tmp = FixedArray::make(len_a, 0.0)
+    for i = 0; i < len_a; i = i + 1 {
+      tmp.unsafe_set(i, a.unsafe_get(off_a + i))
+    }
+    (tmp, 0)
+  } else {
+    (a, off_a)
+  }
+  let (b, off_b) = if physical_equal(b, c) {
+    let len_b = k_dim * n
+    let tmp = FixedArray::make(len_b, 0.0)
+    for i = 0; i < len_b; i = i + 1 {
+      tmp.unsafe_set(i, b.unsafe_get(off_b + i))
+    }
+    (tmp, 0)
+  } else {
+    (b, off_b)
   }
   let total_c = m * n
   if beta == 0.0 {
@@ -915,17 +946,27 @@ pub fn dgemm_raw(
   b : FixedArray[Double],
   beta : Double,
   c : FixedArray[Double],
-) -> Unit {
-  if m <= 0 || n <= 0 {
+) -> Unit raise @numeric.NumericError {
+  if m < 0 || n < 0 || k_dim < 0 {
+    raise @numeric.InvalidDimension("dgemm_raw: negative dimension")
+  }
+  if m.to_int64() * k_dim.to_int64() > a.length().to_int64() ||
+    k_dim.to_int64() * n.to_int64() > b.length().to_int64() ||
+    m.to_int64() * n.to_int64() > c.length().to_int64() {
+    raise @numeric.InvalidDimension("dgemm_raw: buffer too small for dimensions")
+  }
+  if m == 0 || n == 0 {
     return
   }
+  let a_safe = if physical_equal(a, c) { a.copy() } else { a }
+  let b_safe = if physical_equal(b, c) { b.copy() } else { b }
   if @accel.is_enabled() &&
     m.to_int64() * n.to_int64() * k_dim.to_int64() >= 2048L {
-    if @accel.dgemm_fast(m, n, k_dim, alpha, a, b, beta, c) == 0 {
+    if @accel.dgemm_fast(m, n, k_dim, alpha, a_safe, b_safe, beta, c) == 0 {
       return
     }
   }
-  dgemm_pure_offset(m, n, k_dim, alpha, a, 0, b, 0, beta, c, 0)
+  dgemm_pure_offset(m, n, k_dim, alpha, a_safe, 0, b_safe, 0, beta, c, 0)
 }
 
 ///|
@@ -937,7 +978,7 @@ pub fn mat_mul_accum_raw(
   m : Int,
   k_dim : Int,
   n : Int,
-) -> Unit {
+) -> Unit raise @numeric.NumericError {
   dgemm_raw(m, n, k_dim, 1.0, a, b, 1.0, c)
 }
 

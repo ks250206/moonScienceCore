@@ -172,4 +172,14 @@ test "fft accuracy across pow2, 5-smooth, prime, dct/dst direct, spiral czt, odd
       }
     }
   }
+
+  // 7. Mutating public fields of a returned FftPlan must NOT poison cached FFTs
+  let poisoned = @fft.FftPlan::new(8)
+  poisoned.bitrev[0] = 999999
+  poisoned.cos_fwd[0] = 12345.0
+  let probe = Array::makei(8, fn(i) { @complex.Complex::from_real(i.to_double()) })
+  let got = @fft.ifft(@fft.fft(probe))
+  for i = 0; i < 8; i = i + 1 {
+    assert_true(got[i].approx_eq(probe[i], rtol=1.0e-12, atol=1.0e-12))
+  }
 }

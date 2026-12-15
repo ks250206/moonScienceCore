@@ -26,11 +26,11 @@ pub fn gmres_ilu(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32
 
 pub fn ic0(CsrMatrix) -> Ic0Preconditioner raise @numeric.NumericError
 
-pub fn ic0_apply_into(Ic0Preconditioner, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Unit
+pub fn ic0_apply_into(Ic0Preconditioner, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Unit raise @numeric.NumericError
 
 pub fn ilu0(CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError
 
-pub fn ilu0_apply_into(Ilu0Preconditioner, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Unit
+pub fn ilu0_apply_into(Ilu0Preconditioner, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Unit raise @numeric.NumericError
 
 pub fn rcm_ordering(CsrMatrix) -> Array[Int32]
 
@@ -84,7 +84,7 @@ pub fn CsrMatrix::diag(Self) -> Array[Double]
 pub fn CsrMatrix::from_dense(@matrix.Matrix, drop_tol? : Double) -> Self
 pub fn CsrMatrix::mat_mul(Self, Self) -> Self raise @numeric.NumericError
 pub fn CsrMatrix::mat_vec(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
-pub fn CsrMatrix::mat_vec_into(Self, FixedArray[Double], FixedArray[Double]) -> Unit
+pub fn CsrMatrix::mat_vec_into(Self, FixedArray[Double], FixedArray[Double]) -> Unit raise @numeric.NumericError
 pub fn CsrMatrix::nnz(Self) -> Int32
 pub fn CsrMatrix::to_csc(Self) -> CscMatrix raise @numeric.NumericError
 pub fn CsrMatrix::to_dense(Self) -> @matrix.Matrix raise @numeric.NumericError
@@ -115,11 +115,11 @@ pub fn Ic0Preconditioner::apply(Self, Array[Double]) -> Array[Double] raise @num
 #derive(@debug.Debug)
 pub struct Ilu0Preconditioner {
   n : Int32
-  indptr : FixedArray[Int32]
-  indices : FixedArray[Int32]
-  lu_vals : FixedArray[Double]
-  diag_pos : FixedArray[Int32]
-  inv_diag : FixedArray[Double]
+  indptr : Array[Int32]
+  indices : Array[Int32]
+  lu_vals : Array[Double]
+  diag_pos : Array[Int32]
+  // private fields
 }
 pub fn Ilu0Preconditioner::apply(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
 

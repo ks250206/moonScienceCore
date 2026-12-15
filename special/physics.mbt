@@ -601,6 +601,82 @@ pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericErr
     let w_pos = tbl.w1_pos
     let t_neg = tbl.t1_neg
     let w_neg = tbl.w1_neg
+    if j < 0.0 {
+      // Split [0, inf) = [0, 1] U [1, inf):
+      // Part A [0, 1]: t = u^(1/(j+1)) removes t^j singularity at t = 0 cleanly with u in [0, 1]
+      // Part B [1, inf): t = 1 + r has no singularity at r = 0
+      let jp1 = j + 1.0
+      let inv_jp1 = 1.0 / jp1
+      let is_mhalf = j_kind == 0
+      let u2p = tbl.u2_pos
+      let du2p = tbl.du2_pos
+      let u2n = tbl.u2_neg
+      let du2n = tbl.du2_neg
+      let mut sa = 0.0
+      for i = 0; i < u2p.length(); i = i + 1 {
+        let du = du2p.unsafe_get(i)
+        if du == 0.0 {
+          break
+        }
+        let u = u2p.unsafe_get(i)
+        let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = denom_inv * du
+        sa += val
+        if i > 6 && val <= 1.0e-17 * sa {
+          break
+        }
+      }
+      for i = 0; i < u2n.length(); i = i + 1 {
+        let du = du2n.unsafe_get(i)
+        if du == 0.0 {
+          break
+        }
+        let u = u2n.unsafe_get(i)
+        let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = denom_inv * du
+        sa += val
+        if i > 6 && val <= 1.0e-17 * sa {
+          break
+        }
+      }
+      let mut sb = 0.0
+      for i = 0; i < t_pos.length(); i = i + 1 {
+        let w = w_pos.unsafe_get(i)
+        if w == 0.0 {
+          break
+        }
+        let t = 1.0 + t_pos.unsafe_get(i)
+        let diff = t - eta
+        if diff > 500.0 {
+          break
+        }
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = fd_pow(t, j_kind, j) * denom_inv * w
+        sb += val
+        if i > 6 && val <= 1.0e-17 * sb {
+          break
+        }
+      }
+      for i = 0; i < t_neg.length(); i = i + 1 {
+        let w = w_neg.unsafe_get(i)
+        if w == 0.0 {
+          break
+        }
+        let t = 1.0 + t_neg.unsafe_get(i)
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = fd_pow(t, j_kind, j) * denom_inv * w
+        sb += val
+        if i > 6 && val <= 1.0e-17 * sb {
+          break
+        }
+      }
+      return norm * (sa / jp1 + sb) * tbl.h
+    }
     let mut sum = 0.0
     for i = 0; i < t_pos.length(); i = i + 1 {
       let w = w_pos.unsafe_get(i)
@@ -643,34 +719,105 @@ pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericErr
   let u2n = tbl.u2_neg
   let omu2n = tbl.omu2_neg
   let du2n = tbl.du2_neg
-  let mut s1 = 0.0
-  for i = 0; i < u2p.length(); i = i + 1 {
-    let du = du2p.unsafe_get(i)
-    if du == 0.0 {
-      break
+  let mut s1_val = 0.0
+  if j < 0.0 {
+    // Isolate t^j singularity on [0, 1] via t = u^(1/(j+1)), and Fermi edge on [1, eta] via t = 1 + (eta - 1) * u
+    let jp1 = j + 1.0
+    let inv_jp1 = 1.0 / jp1
+    let is_mhalf = j_kind == 0
+    let mut sa = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let u = u2p.unsafe_get(i)
+      let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+      let d = t - eta
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = denom_inv * du
+      sa += val
+      if i > 6 && val <= 1.0e-17 * sa {
+        break
+      }
     }
-    let t = eta * u2p.unsafe_get(i)
-    let d = -eta * omu2p.unsafe_get(i)
-    let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
-    let val = fd_pow(t, j_kind, j) * denom_inv * du
-    s1 += val
-    if i > 6 && val <= 1.0e-17 * s1 {
-      break
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let u = u2n.unsafe_get(i)
+      let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+      let d = t - eta
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = denom_inv * du
+      sa += val
+      if i > 6 && val <= 1.0e-17 * sa {
+        break
+      }
     }
-  }
-  for i = 0; i < u2n.length(); i = i + 1 {
-    let du = du2n.unsafe_get(i)
-    if du == 0.0 {
-      break
+    let span = eta - 1.0
+    let mut sb = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = 1.0 + span * u2p.unsafe_get(i)
+      let d = -span * omu2p.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      sb += val
+      if i > 6 && val <= 1.0e-17 * sb {
+        break
+      }
     }
-    let t = eta * u2n.unsafe_get(i)
-    let d = -eta * omu2n.unsafe_get(i)
-    let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
-    let val = fd_pow(t, j_kind, j) * denom_inv * du
-    s1 += val
-    if i > 6 && val <= 1.0e-17 * s1 {
-      break
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = 1.0 + span * u2n.unsafe_get(i)
+      let d = -span * omu2n.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      sb += val
+      if i > 6 && val <= 1.0e-17 * sb {
+        break
+      }
     }
+    s1_val = sa / jp1 + span * sb
+  } else {
+    let mut s1 = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = eta * u2p.unsafe_get(i)
+      let d = -eta * omu2p.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      s1 += val
+      if i > 6 && val <= 1.0e-17 * s1 {
+        break
+      }
+    }
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = eta * u2n.unsafe_get(i)
+      let d = -eta * omu2n.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      s1 += val
+      if i > 6 && val <= 1.0e-17 * s1 {
+        break
+      }
+    }
+    s1_val = eta * s1
   }
   // Part 2: [eta, +inf) via precomputed r and w = dr / (exp(r) + 1) -> ZERO exp calls!
   let r3p = tbl.r3_pos
@@ -700,7 +847,7 @@ pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericErr
       break
     }
   }
-  norm * (eta * s1 + s2) * tbl.h
+  norm * (s1_val + s2) * tbl.h
 }
 
 ///|
