@@ -633,6 +633,19 @@ test "edge cases: >65535 workgroup 2D dispatch, mixed residency, seed independen
   }
   assert_true(overflow_rejected)
 
+  // 6b. Oversized conv2d kernel with stride > 1 must be rejected before division
+  let small_in = @gpu.GpuTensor::zeros(ctx, [1, 1, 2, 2])
+  let big_kern = @gpu.GpuTensor::zeros(ctx, [1, 1, 3, 3])
+  let conv_oversized_rejected = try {
+    let _ = @gpu.conv2d(ctx, small_in, big_kern, stride_h=2, stride_w=2)
+    false
+  } catch {
+    @numeric.InvalidDimension(_) => true
+    _ => false
+  }
+  assert_true(conv_oversized_rejected)
+  small_in.destroy(); big_kern.destroy()
+
   // 7. Use-after-destroy rejection
   let doomed = @gpu.GpuBuffer::from_doubles(ctx, [1.0, 2.0, 3.0])
   doomed.destroy()

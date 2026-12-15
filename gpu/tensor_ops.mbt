@@ -254,11 +254,15 @@ pub fn conv2d(
   }
   let kh = weight.shape[2]
   let kw = weight.shape[3]
-  let h_out = (h_in + 2 * pad_h - kh) / stride_h + 1
-  let w_out = (w_in + 2 * pad_w - kw) / stride_w + 1
-  if h_out <= 0 || w_out <= 0 {
-    raise @numeric.InvalidDimension("gpu::conv2d: non-positive output dimensions")
+  let eff_h = h_in + 2 * pad_h
+  let eff_w = w_in + 2 * pad_w
+  if kh <= 0 || kw <= 0 || eff_h < kh || eff_w < kw {
+    raise @numeric.InvalidDimension(
+      "gpu::conv2d: kernel size exceeds padded input dimensions",
+    )
   }
+  let h_out = (eff_h - kh) / stride_h + 1
+  let w_out = (eff_w - kw) / stride_w + 1
   let (has_bias, bias_on_gpu) = match bias {
     Some(bt) => {
       bt.buf.check_alive("gpu::conv2d(bias)")

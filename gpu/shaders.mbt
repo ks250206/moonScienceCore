@@ -326,7 +326,8 @@ const WGSL_SOFTMAX : String =
   #|@group(0) @binding(1) var<storage, read_write> y : array<f32>;
   #|@group(0) @binding(2) var<uniform> p : Params;
   #|
-  #|var<workgroup> sh : array<f32, 64>;
+  #|var<workgroup> sh_max : array<f32, 64>;
+  #|var<workgroup> sh_sum : array<f32, 64>;
   #|
   #|@compute @workgroup_size(64, 1, 1)
   #|fn main(
@@ -344,13 +345,13 @@ const WGSL_SOFTMAX : String =
   #|      mx = max(mx, x[base + j]);
   #|    }
   #|  }
-  #|  sh[tid] = mx;
+  #|  sh_max[tid] = mx;
   #|  workgroupBarrier();
   #|  for (var stride : u32 = 32u; stride > 0u; stride = stride >> 1u) {
-  #|    if (tid < stride) { sh[tid] = max(sh[tid], sh[tid + stride]); }
+  #|    if (tid < stride) { sh_max[tid] = max(sh_max[tid], sh_max[tid + stride]); }
   #|    workgroupBarrier();
   #|  }
-  #|  let row_max = sh[0];
+  #|  let row_max = sh_max[0];
   #|  var sum : f32 = 0.0;
   #|  if (row < p.rows) {
   #|    for (var j : u32 = tid; j < cols; j = j + 64u) {
@@ -359,13 +360,13 @@ const WGSL_SOFTMAX : String =
   #|      sum = sum + e;
   #|    }
   #|  }
-  #|  sh[tid] = sum;
+  #|  sh_sum[tid] = sum;
   #|  workgroupBarrier();
   #|  for (var stride : u32 = 32u; stride > 0u; stride = stride >> 1u) {
-  #|    if (tid < stride) { sh[tid] = sh[tid] + sh[tid + stride]; }
+  #|    if (tid < stride) { sh_sum[tid] = sh_sum[tid] + sh_sum[tid + stride]; }
   #|    workgroupBarrier();
   #|  }
-  #|  let inv_sum = 1.0 / sh[0];
+  #|  let inv_sum = 1.0 / sh_sum[0];
   #|  if (row < p.rows) {
   #|    for (var j : u32 = tid; j < cols; j = j + 64u) {
   #|      y[base + j] = y[base + j] * inv_sum;
