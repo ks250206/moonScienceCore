@@ -38,7 +38,10 @@ test "spatial::delaunay_3d unit cube + interior point volume conservation" {
   assert_true(tets.length() >= 5)
   let mut vol = 0.0
   for t in tets {
-    let v = (pts[t.1] - pts[t.0]).cross(pts[t.2] - pts[t.0]).dot(pts[t.3] - pts[t.0]) / 6.0
+    let v = (pts[t.1] - pts[t.0])
+      .cross(pts[t.2] - pts[t.0])
+      .dot(pts[t.3] - pts[t.0]) /
+      6.0
     assert_true(v > 0.0)
     vol += v
   }

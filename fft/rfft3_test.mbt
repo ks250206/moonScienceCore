@@ -11,7 +11,7 @@ fn assert_fft_close(actual : Double, expected : Double, tol : Double) -> Unit {
 
 ///|
 test "fft_split and ifft_split match fft/ifft for pow2 and non-pow2" {
-  let sizes : Array[Int] = [1, 8, 12, 15, 32]
+  let sizes : Array[Int32] = [1, 8, 12, 15, 32]
   for n in sizes {
     let re = FixedArray::makei(n, fn(i) {
       @math.sin(0.37 * i.to_double() + 0.1) + 0.25 * (i % 3).to_double()
@@ -36,7 +36,7 @@ test "fft_split and ifft_split match fft/ifft for pow2 and non-pow2" {
 
 ///|
 test "rfft_split and irfft_split match rfft/irfft for even and odd lengths" {
-  let sizes : Array[Int] = [1, 8, 12, 13, 16, 25]
+  let sizes : Array[Int32] = [1, 8, 12, 13, 16, 25]
   for n in sizes {
     let x = FixedArray::makei(n, fn(i) {
       @math.cos(0.41 * i.to_double()) + 0.3 * @math.sin(1.13 * i.to_double())
@@ -68,7 +68,7 @@ test "rfft_split and irfft_split match rfft/irfft for even and odd lengths" {
 
 ///|
 test "rfft3 and irfft3 match fft3 and roundtrip for pow2 and arbitrary shapes" {
-  let shapes : Array[(Int, Int, Int)] = [(4, 8, 8), (4, 6, 6), (3, 5, 7)]
+  let shapes : Array[(Int32, Int32, Int32)] = [(4, 8, 8), (4, 6, 6), (3, 5, 7)]
   for sh in shapes {
     let (nx, ny, nz) = sh
     let vol = Array::makei(nx, fn(x) {
@@ -90,7 +90,9 @@ test "rfft3 and irfft3 match fft3 and roundtrip for pow2 and arbitrary shapes" {
     let spec_ref = @fft.fft3(cvol)
     let spec = @fft.rfft3(vol)
     let nz_out = nz / 2 + 1
-    if spec.length() != nx || spec[0].length() != ny || spec[0][0].length() != nz_out {
+    if spec.length() != nx ||
+      spec[0].length() != ny ||
+      spec[0][0].length() != nz_out {
       abort("rfft3: unexpected output shape")
     }
     for x = 0; x < nx; x = x + 1 {

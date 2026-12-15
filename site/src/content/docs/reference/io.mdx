@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/io`
 
-The `io` package provides zero-FFI scientific data serialization and parsing in pure MoonBit: a single-pass RFC-4180 CSV/TSV parser and formatter for numeric matrices and headered tables (`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`), and a 100% byte-compatible **NumPy `.npy` (v1.0 / v2.0 / v3.0)** binary encoder/decoder for `@tensor.Tensor`, `@matrix.Matrix`, and `@matrix.ComplexMatrix` (`encode_npy_*` / `decode_npy_*`) supporting both C-order and Fortran-order arrays across all targets (WebAssembly, JavaScript, and Native).
+The `io` package provides zero-FFI scientific data serialization and parsing in pure MoonBit: a single-pass RFC-4180 CSV/TSV parser and formatter for numeric matrices and headered tables (`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`), flexible scientific XY and multi-column ASCII data parsers (`parse_xy_columns`, `parse_numeric_columns`), and a 100% byte-compatible **NumPy `.npy` (v1.0 / v2.0 / v3.0)** binary encoder/decoder for `@tensor.Tensor`, `@matrix.Matrix`, and `@matrix.ComplexMatrix` (`encode_npy_*` / `decode_npy_*`) supporting both C-order and Fortran-order arrays across all targets (WebAssembly, JavaScript, and Native).
 
 ## Target & OS Support
 
@@ -25,6 +25,13 @@ The `io` package provides zero-FFI scientific data serialization and parsing in 
 - **Single-pass scanner:** Avoids intermediate line-splitting allocations; handles `\n` and `\r\n`, blank lines, and comment lines (even with leading whitespace before the `comment` character).
 - **RFC-4180 quoting:** Properly tracks quoted cells (including delimiters and newlines inside double quotes) and unescapes `""` pairs in header names.
 - **Numeric parsing:** Exact single-rounding IEEE-754 fast path for decimals with up to 15 significant digits and exponent in `[-22, 22]`, falling back to `@string.parse_double` for arbitrary precision or extreme exponents. Supports `nan` / `NaN` / `NAN`, `inf` / `Inf` / `INF`, `+inf` / `+Inf` / `+INF`, and `-inf` / `-Inf` / `-INF`.
+
+### Flexible Scientific XY & Multi-Column ASCII Parsers
+
+- **Auto-detected delimiters & whitespace collapsing:** Handles comma (`,`), semicolon (`;`), tab (`\t`), and arbitrary whitespace delimiters across `\r\n`, `\n`, and `\r` line endings. Explicit `,` or `;` delimiters preserve empty interior cells (ignoring a single trailing delimiter at end of line). When neither `,` nor `;` is present on a line, consecutive whitespace/tab runs collapse into a single delimiter — empty TSV fields (`\t\t`) are **not** preserved as empty columns (use `parse_csv_matrix` / `parse_csv_table` with `delimiter='\t'` if strict empty-cell preservation is required).
+- **Instrument-file resilience & numeric-only metadata:** Automatically skips UTF-8 BOMs, blank lines, comment lines starting with `#`, `!`, `;`, or `//`, and non-numeric header/footer rows (including rows with `NaN` or `±Inf` values). `parse_numeric_columns` selects the **modal (most frequent)** column count among valid numeric rows (breaking ties by larger column count), automatically excluding leading/trailing numeric-only metadata rows with a different column count (e.g., `"2 3"` preceding 3-column data). In `parse_xy_columns`, numeric-only metadata lines containing finite numbers at both `x_col` and `y_col` are treated as data rows.
+- **Number syntax:** Supports standard IEEE-754 decimal notation with `.` decimal point and optional `e`/`E` exponent notation. Fortran `D`/`d` exponents (e.g., `1.0D-3`) and European decimal commas (e.g., `1,23`) are not supported.
+- **Exact row order preserved:** Data rows are returned strictly in input file order without implicit sorting.
 
 ### NumPy `.npy` Binary Format
 
@@ -93,7 +100,7 @@ pub(all) suberror NumericError {
 
 | Variant | When Raised in `io` |
 | :--- | :--- |
-| `InvalidInput(String)` | Unparseable floating-point token or empty numeric data in `parse_csv_matrix` / `parse_csv_table`; missing magic header (`\x93NUMPY`), unsupported `.npy` version, truncated header/payload, header exceeding 16 MiB, missing/malformed `descr` or `shape`, or unsupported dtype in `decode_npy_*`. |
+| `InvalidInput(String)` | Unparseable floating-point token or empty numeric data in `parse_csv_matrix` / `parse_csv_table`; negative column indices, `min_cols < 1`, or no valid finite numeric rows in `parse_xy_columns` / `parse_numeric_columns`; missing magic header (`\x93NUMPY`), unsupported `.npy` version, truncated header/payload, header exceeding 16 MiB, missing/malformed `descr` or `shape`, or unsupported dtype in `decode_npy_*`. |
 | `InvalidDimension(String)` | Inconsistent row column count in `parse_csv_matrix`, row length mismatching header count in `parse_csv_table`, `headers.length() != m.cols()` in `format_csv_matrix`, negative shape dimension or element count exceeding $2^{28}$ in `decode_npy_*`, or non-2D / non-positive shape in `decode_npy_matrix` / `decode_npy_complex_matrix`. |
 
 ---
@@ -194,6 +201,56 @@ Formats a `@matrix.Matrix` into newline-terminated delimited text with an option
 ```moonbit
 let m = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
 let out = @io.format_csv_matrix(m, headers=["a", "b"])
+```
+
+---
+
+### Scientific XY & Multi-Column ASCII Parsing
+
+#### `parse_xy_columns`
+
+```moonbit
+pub fn parse_xy_columns(
+  text : String,
+  x_col? : Int = 0,
+  y_col? : Int = 1,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Parses two finite numeric columns `(x, y)` from flexible scientific ASCII text (CSV, TSV, semicolon-separated, or whitespace-delimited). Handles `\r\n`, `\n`, and `\r` line endings, skips blank lines, comment lines starting with `#`, `!`, `;`, or `//`, and non-numeric header lines (any row where `x_col` or `y_col` is missing or does not parse as a finite `Double`), and preserves the exact file row order without sorting. Uses standard IEEE decimal / `e`/`E` exponent syntax (Fortran `D` exponents and European decimal commas are not supported); consecutive whitespace/tabs collapse when neither `,` nor `;` is present (so empty TSV fields are not preserved), and numeric-only metadata rows containing valid finite numbers at both `x_col` and `y_col` are accepted as rows.
+
+- **Parameters:**
+  - `text`: Input scientific ASCII text.
+  - `x_col` *(default `0`)*: Zero-based column index for the `x` array (must be `>= 0`).
+  - `y_col` *(default `1`)*: Zero-based column index for the `y` array (must be `>= 0`).
+- **Returns:** Tuple `(xs, ys)` of finite `Double` arrays in exact input row order.
+- **Raises:** `@numeric.InvalidInput` if `x_col < 0`, `y_col < 0`, or no valid finite numeric rows are parsed.
+
+```moonbit
+let scan = "# FTIR transmittance\nwavenumber;sample;T\n4000.0;A;0.92\n3500.0;A;0.85\n"
+let (wavenumber, transmittance) = @io.parse_xy_columns(scan, x_col=0, y_col=2)
+```
+
+#### `parse_numeric_columns`
+
+```moonbit
+pub fn parse_numeric_columns(
+  text : String,
+  min_cols? : Int = 2,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+Parses multi-column numeric ASCII data into column-major arrays (`result[col][row]`). Automatically handles comma, semicolon, tab, and arbitrary whitespace delimiters as well as `\r\n`, `\n`, and `\r` line endings, skipping blank lines, comment lines (`#`, `!`, `;`, `//`), and non-numeric header/footer lines while preserving exact file row order. Parses all candidate rows where every field is a finite `Double` (standard IEEE decimal / `e`/`E` exponent notation; Fortran `D` exponents and European decimal commas are not supported) and the column count is at least `min_cols`, then selects the **modal (most frequent)** column count `best_k` (breaking ties by larger `best_k`) so leading/trailing numeric-only metadata rows of a different width (such as `"2 3"` before 3-column data) are excluded cleanly. When neither `,` nor `;` is present on a line, consecutive whitespace/tabs collapse into a single separator (empty TSV fields are not preserved).
+
+- **Parameters:**
+  - `text`: Input multi-column ASCII text.
+  - `min_cols` *(default `2`)*: Minimum number of finite numeric columns required per row (must be `>= 1`).
+- **Returns:** Column-major `Array[Array[Double]]` where `result[c][r]` is column `c`, row `r`.
+- **Raises:** `@numeric.InvalidInput` if `min_cols < 1` or fewer than 1 valid numeric row is found.
+
+```moonbit
+let data = "# multi-channel trace\nt  ch1  ch2\n0.0  1.2  3.4\n0.5  2.1  4.8\n"
+let cols = @io.parse_numeric_columns(data) // cols[0] = t, cols[1] = ch1, cols[2] = ch2
 ```
 
 ---

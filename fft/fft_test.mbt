@@ -3,7 +3,10 @@ test "FFT and IFFT for power-of-2 and prime lengths + Parseval's theorem" {
   // Power of 2: N = 16
   let x16 = Array::makei(16, fn(i) {
     let t = i.to_double() / 16.0
-    @complex.Complex::new(@math.cos(@numeric.TAU * 3.0 * t), @math.sin(@numeric.TAU * 5.0 * t))
+    @complex.Complex::new(
+      @math.cos(@numeric.TAU * 3.0 * t),
+      @math.sin(@numeric.TAU * 5.0 * t),
+    )
   })
   let spec16 = @fft.fft(x16)
   let rec16 = @fft.ifft(spec16)
@@ -40,7 +43,9 @@ test "FFT and IFFT for power-of-2 and prime lengths + Parseval's theorem" {
 ///|
 test "RFFT/IRFFT and 2D/3D FFT roundtrips" {
   // Odd length real signal N = 15
-  let sig = Array::makei(15, fn(i) { @math.sin(0.7 * i.to_double()) + 0.3 * i.to_double() })
+  let sig = Array::makei(15, fn(i) {
+    @math.sin(0.7 * i.to_double()) + 0.3 * i.to_double()
+  })
   let rs = @fft.rfft(sig)
   assert_eq(rs.length(), 8)
   let rec = @fft.irfft(rs, n=15)
@@ -71,7 +76,9 @@ test "RFFT/IRFFT and 2D/3D FFT roundtrips" {
   for x = 0; x < 3; x = x + 1 {
     for y = 0; y < 4; y = y + 1 {
       for z = 0; z < 5; z = z + 1 {
-        assert_true(v_rec[x][y][z].approx_eq(vol[x][y][z], rtol=1.0e-11, atol=1.0e-11))
+        assert_true(
+          v_rec[x][y][z].approx_eq(vol[x][y][z], rtol=1.0e-11, atol=1.0e-11),
+        )
       }
     }
   }

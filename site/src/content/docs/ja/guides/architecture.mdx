@@ -1,6 +1,6 @@
 ---
 title: 設計原則・アーキテクチャ
-description: moonScienceCore の 3 層＋Phase 6（全 30 パッケージ・v0.3.0）非循環依存アーキテクチャ、設計原則、エラー規約。
+description: moonScienceCore の 4 層（全 30 パッケージ・v0.4.0）非循環依存アーキテクチャ、設計原則、エラー規約。
 ---
 
 ## 設計原則
@@ -10,15 +10,17 @@ description: moonScienceCore の 3 層＋Phase 6（全 30 パッケージ・v0.3
 | **Pure MoonBit** | 実行時の Python・C・JS 依存を完全排除（`moonbitlang/core` のみ） |
 | **Float64 First** | IEEE-754 倍精度＋補正和・オーバーフロー安全ノルム/除算 |
 | **Static Typing First** | `Complex`, `Vec3`, `Mat3`, `Matrix`, `Tensor` の静的型設計 |
-| **Explicit Allocation** | 関数型公開 API と in-place カーネル（`mat_mul_into`, `fft_in_place`）の両立 |
+| **Explicit Allocation** | 関数型公開 API と in-place カーネル（`mat_mul_into`, `solve_flat_into`, `invert_flat_into`, `fft_in_place`）の両立 |
 | **Numerical Diagnostics** | 収束状態・残差・条件数・共分散・AIC/BIC・プロファイル信頼区間・MCMC 統計を標準返却 |
 | **Cross-Platform** | `wasm-gc` / `wasm` / `js` / `native` 全 4 ターゲットで `--deny-warn` & テスト通過 |
 
-## 実装完了フェーズ（全 30 パッケージ・v0.3.0）
+## 4 層レイヤー構成（全 30 パッケージ・v0.4.0）
 
-| Phase / Layer | 役割 | パッケージ | 状態 |
+| Layer | 役割 | パッケージ | 状態 |
 | --- | --- | --- | --- |
-| **Layer 1** | 数学的基盤 | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ 完了 |
-| **Layer 2** | 数値アルゴリズム | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | ✅ 完了 |
-| **Layer 3** | モデリング・制御・物理シミュレーション | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | ✅ 完了 |
-| **Phase 6** | 汎用テンソル・NN 演算・科学技術 I/O | `tensor`, `io` | ✅ 完了 |
+| **Layer 1** | 数学的データ型・単位 | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ 完了 |
+| **Layer 2** | 数値計算アルゴリズム | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | ✅ 完了 |
+| **Layer 3** | 高度な科学技術計算・制御・物理シミュレーション | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | ✅ 完了 |
+| **Layer 4** | 汎用テンソル・NN 演算・科学技術 I/O | `tensor`, `io` | ✅ 完了 |
+
+> **レイヤー間依存に関する補足:** Layer 3 の `autodiff` は N 次元リバースモード自動微分 `TensorTape` のために Layer 4 の `tensor` をインポートしています。`tensor` は `autodiff` に依存しないため、パッケージ依存グラフ全体は厳密に非循環（DAG）を保ちます。

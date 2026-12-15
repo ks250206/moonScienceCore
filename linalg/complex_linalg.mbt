@@ -47,7 +47,12 @@ fn c_abs(re : Double, im : Double) -> Double {
 }
 
 ///|
-fn c_div(ar : Double, ai : Double, br : Double, bi : Double) -> (Double, Double) {
+fn c_div(
+  ar : Double,
+  ai : Double,
+  br : Double,
+  bi : Double,
+) -> (Double, Double) {
   if br.abs() >= bi.abs() {
     let t = bi / br
     let denom = br + bi * t
@@ -67,9 +72,9 @@ fn c_div(ar : Double, ai : Double, br : Double, bi : Double) -> (Double, Double)
 fn apply_givens_rows_complex(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  r1 : Int,
-  r2 : Int,
-  len : Int,
+  r1 : Int32,
+  r2 : Int32,
+  len : Int32,
   c : Double,
   s : Double,
 ) -> Unit {
@@ -85,8 +90,8 @@ fn tridiag_ql_complex(
   e : FixedArray[Double],
   qt_re : FixedArray[Double],
   qt_im : FixedArray[Double],
-  n : Int,
-  max_iter_per_ev : Int,
+  n : Int32,
+  max_iter_per_ev : Int32,
 ) -> Unit raise @numeric.NumericError {
   let eps = @numeric.EPSILON
   let mut t_norm = 0.0
@@ -114,7 +119,9 @@ fn tridiag_ql_complex(
       }
       iter += 1
       if iter > max_iter_per_ev {
-        raise @numeric.NonConvergence("eigh_complex: symmetric QL did not converge")
+        raise @numeric.NonConvergence(
+          "eigh_complex: symmetric QL did not converge",
+        )
       }
       let dl = d.unsafe_get(l)
       let el = e.unsafe_get(l)
@@ -163,9 +170,9 @@ fn bidiag_qr_complex(
   ut_im : FixedArray[Double],
   vh_re : FixedArray[Double],
   vh_im : FixedArray[Double],
-  m : Int,
-  n : Int,
-  max_iter_per_sv : Int,
+  m : Int32,
+  n : Int32,
+  max_iter_per_sv : Int32,
 ) -> Unit raise @numeric.NumericError {
   let mut anorm = 0.0
   for i = 0; i < n; i = i + 1 {
@@ -229,7 +236,9 @@ fn bidiag_qr_complex(
       }
       iter += 1
       if iter > max_iter_per_sv {
-        raise @numeric.NonConvergence("svd_complex: Golub-Kahan QR did not converge")
+        raise @numeric.NonConvergence(
+          "svd_complex: Golub-Kahan QR did not converge",
+        )
       }
       let dk = d.unsafe_get(k)
       let dk1 = d.unsafe_get(k - 1)
@@ -243,7 +252,7 @@ fn bidiag_qr_complex(
         t22
       } else {
         let sgn_d = if delta >= 0.0 { 1.0 } else { -1.0 }
-        t22 - (t12 * t12) / (delta + sgn_d * @math.hypot(delta, t12))
+        t22 - t12 * t12 / (delta + sgn_d * @math.hypot(delta, t12))
       }
       let dl = d.unsafe_get(split_l)
       let el = e.unsafe_get(split_l)
@@ -280,9 +289,9 @@ fn bidiag_qr_complex(
 
 ///|
 fn zgemm_raw(
-  m : Int,
-  n : Int,
-  k : Int,
+  m : Int32,
+  n : Int32,
+  k : Int32,
   a_re : FixedArray[Double],
   a_im : FixedArray[Double],
   b_re : FixedArray[Double],
@@ -302,7 +311,7 @@ fn zgemm_raw(
 /// Returns `(lu_re, lu_im, piv, sign_parity)`.
 fn lu_complex_raw(
   a : @matrix.ComplexMatrix,
-) -> (FixedArray[Double], FixedArray[Double], Array[Int], Int) raise @numeric.NumericError {
+) -> (FixedArray[Double], FixedArray[Double], Array[Int32], Int32) raise @numeric.NumericError {
   let n = a.rows()
   if n != a.cols() {
     raise @numeric.InvalidDimension("lu_complex: matrix must be square")
@@ -337,7 +346,10 @@ fn lu_complex_raw(
       // 1. Panel factorization of columns [k0..k_end)
       for k = k0; k < k_end; k = k + 1 {
         let mut best_row = k
-        let mut best_mag = c_abs(re.unsafe_get(k * n + k), im.unsafe_get(k * n + k))
+        let mut best_mag = c_abs(
+          re.unsafe_get(k * n + k),
+          im.unsafe_get(k * n + k),
+        )
         for i = k + 1; i < n; i = i + 1 {
           let mag = c_abs(re.unsafe_get(i * n + k), im.unsafe_get(i * n + k))
           if mag > best_mag {
@@ -347,7 +359,9 @@ fn lu_complex_raw(
         }
         let col_tol = 1.0e-15 * col_scale.unsafe_get(k)
         if best_mag <= col_tol || col_scale.unsafe_get(k) == 0.0 {
-          raise @numeric.SingularMatrix("lu_complex: matrix is singular or nearly singular")
+          raise @numeric.SingularMatrix(
+            "lu_complex: matrix is singular or nearly singular",
+          )
         }
         let rk = k * n
         if best_row != k {
@@ -369,7 +383,12 @@ fn lu_complex_raw(
         let p_im = im.unsafe_get(rk + k)
         for i = k + 1; i < n; i = i + 1 {
           let ri = i * n
-          let (lr, li) = c_div(re.unsafe_get(ri + k), im.unsafe_get(ri + k), p_re, p_im)
+          let (lr, li) = c_div(
+            re.unsafe_get(ri + k),
+            im.unsafe_get(ri + k),
+            p_re,
+            p_im,
+          )
           re.unsafe_set(ri + k, lr)
           im.unsafe_set(ri + k, li)
           if lr != 0.0 || li != 0.0 {
@@ -395,8 +414,14 @@ fn lu_complex_raw(
               for j = k_end; j < n; j = j + 1 {
                 let ur = re.unsafe_get(rp + j)
                 let ui = im.unsafe_get(rp + j)
-                re.unsafe_set(ri + j, re.unsafe_get(ri + j) - (lr * ur - li * ui))
-                im.unsafe_set(ri + j, im.unsafe_get(ri + j) - (lr * ui + li * ur))
+                re.unsafe_set(
+                  ri + j,
+                  re.unsafe_get(ri + j) - (lr * ur - li * ui),
+                )
+                im.unsafe_set(
+                  ri + j,
+                  im.unsafe_get(ri + j) - (lr * ui + li * ur),
+                )
               }
             }
           }
@@ -423,8 +448,14 @@ fn lu_complex_raw(
           let dst = (k_end + i) * n + k_end
           let src = i * rem
           for j = 0; j < rem; j = j + 1 {
-            re.unsafe_set(dst + j, re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j))
-            im.unsafe_set(dst + j, im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j))
+            re.unsafe_set(
+              dst + j,
+              re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j),
+            )
+            im.unsafe_set(
+              dst + j,
+              im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j),
+            )
           }
         }
       }
@@ -444,7 +475,9 @@ fn lu_complex_raw(
     }
     let col_tol = 1.0e-15 * col_scale.unsafe_get(k)
     if best_mag <= col_tol || col_scale.unsafe_get(k) == 0.0 {
-      raise @numeric.SingularMatrix("lu_complex: matrix is singular or nearly singular")
+      raise @numeric.SingularMatrix(
+        "lu_complex: matrix is singular or nearly singular",
+      )
     }
     let rk = k * n
     if best_row != k {
@@ -466,7 +499,12 @@ fn lu_complex_raw(
     let p_im = im.unsafe_get(rk + k)
     for i = k + 1; i < n; i = i + 1 {
       let ri = i * n
-      let (lr, li) = c_div(re.unsafe_get(ri + k), im.unsafe_get(ri + k), p_re, p_im)
+      let (lr, li) = c_div(
+        re.unsafe_get(ri + k),
+        im.unsafe_get(ri + k),
+        p_re,
+        p_im,
+      )
       re.unsafe_set(ri + k, lr)
       im.unsafe_set(ri + k, li)
       if lr != 0.0 || li != 0.0 {
@@ -486,8 +524,8 @@ fn lu_complex_raw(
 fn lu_complex_apply(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  piv : Array[Int],
-  n : Int,
+  piv : Array[Int32],
+  n : Int32,
   b_re : FixedArray[Double],
   b_im : FixedArray[Double],
 ) -> (FixedArray[Double], FixedArray[Double]) {
@@ -538,10 +576,10 @@ fn lu_complex_apply(
 fn lu_complex_solve_multi_raw(
   lu_re : FixedArray[Double],
   lu_im : FixedArray[Double],
-  n : Int,
+  n : Int32,
   x_re : FixedArray[Double],
   x_im : FixedArray[Double],
-  nrhs : Int,
+  nrhs : Int32,
 ) -> Unit raise @numeric.NumericError {
   if n >= 64 && nrhs >= 16 {
     let nb = 32
@@ -567,8 +605,14 @@ fn lu_complex_solve_multi_raw(
             for j = 0; j < nrhs; j = j + 1 {
               let xr = x_re.unsafe_get(rp_x + j)
               let xi = x_im.unsafe_get(rp_x + j)
-              x_re.unsafe_set(ri_x + j, x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi))
-              x_im.unsafe_set(ri_x + j, x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr))
+              x_re.unsafe_set(
+                ri_x + j,
+                x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi),
+              )
+              x_im.unsafe_set(
+                ri_x + j,
+                x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr),
+              )
             }
           }
         }
@@ -589,12 +633,20 @@ fn lu_complex_solve_multi_raw(
           blk_x_re.unsafe_set(idx, x_re.unsafe_get(x_src_base + idx))
           blk_x_im.unsafe_set(idx, x_im.unsafe_get(x_src_base + idx))
         }
-        zgemm_raw(rem, nrhs, kb, blk_a_re, blk_a_im, blk_x_re, blk_x_im, upd_re, upd_im)
+        zgemm_raw(
+          rem, nrhs, kb, blk_a_re, blk_a_im, blk_x_re, blk_x_im, upd_re, upd_im,
+        )
         let x_dst_base = k_end * nrhs
         let u_cnt = rem * nrhs
         for idx = 0; idx < u_cnt; idx = idx + 1 {
-          x_re.unsafe_set(x_dst_base + idx, x_re.unsafe_get(x_dst_base + idx) - upd_re.unsafe_get(idx))
-          x_im.unsafe_set(x_dst_base + idx, x_im.unsafe_get(x_dst_base + idx) - upd_im.unsafe_get(idx))
+          x_re.unsafe_set(
+            x_dst_base + idx,
+            x_re.unsafe_get(x_dst_base + idx) - upd_re.unsafe_get(idx),
+          )
+          x_im.unsafe_set(
+            x_dst_base + idx,
+            x_im.unsafe_get(x_dst_base + idx) - upd_im.unsafe_get(idx),
+          )
         }
       }
       k0 += nb
@@ -615,8 +667,14 @@ fn lu_complex_solve_multi_raw(
             for j = 0; j < nrhs; j = j + 1 {
               let xr = x_re.unsafe_get(rp_x + j)
               let xi = x_im.unsafe_get(rp_x + j)
-              x_re.unsafe_set(ri_x + j, x_re.unsafe_get(ri_x + j) - (ur * xr - ui * xi))
-              x_im.unsafe_set(ri_x + j, x_im.unsafe_get(ri_x + j) - (ur * xi + ui * xr))
+              x_re.unsafe_set(
+                ri_x + j,
+                x_re.unsafe_get(ri_x + j) - (ur * xr - ui * xi),
+              )
+              x_im.unsafe_set(
+                ri_x + j,
+                x_im.unsafe_get(ri_x + j) - (ur * xi + ui * xr),
+              )
             }
           }
         }
@@ -645,7 +703,9 @@ fn lu_complex_solve_multi_raw(
           blk_x_re.unsafe_set(idx, x_re.unsafe_get(x_src_base + idx))
           blk_x_im.unsafe_set(idx, x_im.unsafe_get(x_src_base + idx))
         }
-        zgemm_raw(b0, nrhs, kb, blk_a_re, blk_a_im, blk_x_re, blk_x_im, upd_re, upd_im)
+        zgemm_raw(
+          b0, nrhs, kb, blk_a_re, blk_a_im, blk_x_re, blk_x_im, upd_re, upd_im,
+        )
         let u_cnt = b0 * nrhs
         for idx = 0; idx < u_cnt; idx = idx + 1 {
           x_re.unsafe_set(idx, x_re.unsafe_get(idx) - upd_re.unsafe_get(idx))
@@ -668,8 +728,14 @@ fn lu_complex_solve_multi_raw(
         for j = 0; j < nrhs; j = j + 1 {
           let xr = x_re.unsafe_get(rp_x + j)
           let xi = x_im.unsafe_get(rp_x + j)
-          x_re.unsafe_set(ri_x + j, x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi))
-          x_im.unsafe_set(ri_x + j, x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr))
+          x_re.unsafe_set(
+            ri_x + j,
+            x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi),
+          )
+          x_im.unsafe_set(
+            ri_x + j,
+            x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr),
+          )
         }
       }
     }
@@ -686,8 +752,14 @@ fn lu_complex_solve_multi_raw(
         for j = 0; j < nrhs; j = j + 1 {
           let xr = x_re.unsafe_get(rp_x + j)
           let xi = x_im.unsafe_get(rp_x + j)
-          x_re.unsafe_set(ri_x + j, x_re.unsafe_get(ri_x + j) - (ur * xr - ui * xi))
-          x_im.unsafe_set(ri_x + j, x_im.unsafe_get(ri_x + j) - (ur * xi + ui * xr))
+          x_re.unsafe_set(
+            ri_x + j,
+            x_re.unsafe_get(ri_x + j) - (ur * xr - ui * xi),
+          )
+          x_im.unsafe_set(
+            ri_x + j,
+            x_im.unsafe_get(ri_x + j) - (ur * xi + ui * xr),
+          )
         }
       }
     }
@@ -721,7 +793,9 @@ pub fn solve_complex(
     b_im.unsafe_set(i, b[i].im)
   }
   let (x_re, x_im) = lu_complex_apply(lu_re, lu_im, piv, n, b_re, b_im)
-  Array::makei(n, fn(i) { @complex.Complex::new(x_re.unsafe_get(i), x_im.unsafe_get(i)) })
+  Array::makei(n, fn(i) {
+    @complex.Complex::new(x_re.unsafe_get(i), x_im.unsafe_get(i))
+  })
 }
 
 ///|
@@ -863,7 +937,11 @@ pub fn qr_complex(
           let x0r = u_re.unsafe_get(0)
           let x0i = u_im.unsafe_get(0)
           let x0_abs = c_abs(x0r, x0i)
-          let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+          let (pr, pi) = if x0_abs > 0.0 {
+            (x0r / x0_abs, x0i / x0_abs)
+          } else {
+            (1.0, 0.0)
+          }
           u_re.unsafe_set(0, x0r + pr * norm)
           u_im.unsafe_set(0, x0i + pi * norm)
           let mut unorm2 = 0.0
@@ -901,8 +979,14 @@ pub fn qr_complex(
               for col = j; col < k_end; col = col + 1 {
                 let dr = w_re.unsafe_get(col)
                 let di = w_im.unsafe_get(col)
-                r_re.unsafe_set(ri + col, r_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-                r_im.unsafe_set(ri + col, r_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+                r_re.unsafe_set(
+                  ri + col,
+                  r_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+                )
+                r_im.unsafe_set(
+                  ri + col,
+                  r_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+                )
               }
             }
             for i = j + 1; i < m; i = i + 1 {
@@ -993,15 +1077,23 @@ pub fn qr_complex(
             sub_im.unsafe_set(dst + j, r_im.unsafe_get(src + j))
           }
         }
-        zgemm_raw(kb, rem_n, blk_len, yh_re, yh_im, sub_re, sub_im, w1_re, w1_im)
+        zgemm_raw(
+          kb, rem_n, blk_len, yh_re, yh_im, sub_re, sub_im, w1_re, w1_im,
+        )
         zgemm_raw(kb, rem_n, kb, th_re, th_im, w1_re, w1_im, w2_re, w2_im)
         zgemm_raw(blk_len, rem_n, kb, y_re, y_im, w2_re, w2_im, upd_re, upd_im)
         for i = 0; i < blk_len; i = i + 1 {
           let dst = (k0 + i) * n + k_end
           let src = i * rem_n
           for j = 0; j < rem_n; j = j + 1 {
-            r_re.unsafe_set(dst + j, r_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j))
-            r_im.unsafe_set(dst + j, r_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j))
+            r_re.unsafe_set(
+              dst + j,
+              r_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j),
+            )
+            r_im.unsafe_set(
+              dst + j,
+              r_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j),
+            )
           }
         }
       }
@@ -1095,8 +1187,14 @@ pub fn qr_complex(
         let dst = (b0 + i) * k_min + b0
         let src = i * rem_q
         for j = 0; j < rem_q; j = j + 1 {
-          q_re.unsafe_set(dst + j, q_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j))
-          q_im.unsafe_set(dst + j, q_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j))
+          q_re.unsafe_set(
+            dst + j,
+            q_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j),
+          )
+          q_im.unsafe_set(
+            dst + j,
+            q_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j),
+          )
         }
       }
       b_end = b0
@@ -1138,7 +1236,7 @@ pub fn qr_complex(
         q_im.unsafe_set(ri + j, qr * pi + qi * pr)
       }
     }
-    return { q, r }
+    return { q, r, }
   }
   for j = 0; j < k_min; j = j + 1 {
     let len = m - j
@@ -1158,7 +1256,11 @@ pub fn qr_complex(
       let x0r = u_re.unsafe_get(0)
       let x0i = u_im.unsafe_get(0)
       let x0_abs = c_abs(x0r, x0i)
-      let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+      let (pr, pi) = if x0_abs > 0.0 {
+        (x0r / x0_abs, x0i / x0_abs)
+      } else {
+        (1.0, 0.0)
+      }
       u_re.unsafe_set(0, x0r + pr * norm)
       u_im.unsafe_set(0, x0i + pi * norm)
       let mut unorm2 = 0.0
@@ -1198,8 +1300,14 @@ pub fn qr_complex(
           for col = j; col < n; col = col + 1 {
             let dr = w_re.unsafe_get(col)
             let di = w_im.unsafe_get(col)
-            r_re.unsafe_set(ri + col, r_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-            r_im.unsafe_set(ri + col, r_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+            r_re.unsafe_set(
+              ri + col,
+              r_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+            )
+            r_im.unsafe_set(
+              ri + col,
+              r_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+            )
           }
         }
         for i = j + 1; i < m; i = i + 1 {
@@ -1253,8 +1361,14 @@ pub fn qr_complex(
       for col = j; col < k_min; col = col + 1 {
         let dr = w_re.unsafe_get(col)
         let di = w_im.unsafe_get(col)
-        q_re.unsafe_set(ri + col, q_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-        q_im.unsafe_set(ri + col, q_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+        q_re.unsafe_set(
+          ri + col,
+          q_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+        )
+        q_im.unsafe_set(
+          ri + col,
+          q_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+        )
       }
     }
   }
@@ -1296,7 +1410,7 @@ pub fn qr_complex(
       q_im.unsafe_set(ri + j, qr * pi + qi * pr)
     }
   }
-  { q, r }
+  { q, r, }
 }
 
 ///|
@@ -1333,8 +1447,14 @@ pub fn eigh_complex(
     }
   }
   let n_ref = if n >= 2 { n - 2 } else { 0 }
-  let saved_u_re : Array[FixedArray[Double]] = Array::make(n_ref, FixedArray::make(0, 0.0))
-  let saved_u_im : Array[FixedArray[Double]] = Array::make(n_ref, FixedArray::make(0, 0.0))
+  let saved_u_re : Array[FixedArray[Double]] = Array::make(
+    n_ref,
+    FixedArray::make(0, 0.0),
+  )
+  let saved_u_im : Array[FixedArray[Double]] = Array::make(
+    n_ref,
+    FixedArray::make(0, 0.0),
+  )
   let saved_tau = FixedArray::make(n_ref, 0.0)
   let u_re = FixedArray::make(n, 0.0)
   let u_im = FixedArray::make(n, 0.0)
@@ -1360,7 +1480,11 @@ pub fn eigh_complex(
     let x0r = u_re.unsafe_get(k + 1)
     let x0i = u_im.unsafe_get(k + 1)
     let x0_abs = c_abs(x0r, x0i)
-    let (phr, phi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+    let (phr, phi) = if x0_abs > 0.0 {
+      (x0r / x0_abs, x0i / x0_abs)
+    } else {
+      (1.0, 0.0)
+    }
     u_re.unsafe_set(k + 1, x0r + phr * norm)
     u_im.unsafe_set(k + 1, x0i + phi * norm)
     let mut unorm2 = 0.0
@@ -1416,7 +1540,8 @@ pub fn eigh_complex(
     // alpha = 0.5 * tau * Re(u^H * p)
     let mut uhp_re = 0.0
     for i = k + 1; i < n; i = i + 1 {
-      uhp_re += u_re.unsafe_get(i) * p_re.unsafe_get(i) + u_im.unsafe_get(i) * p_im.unsafe_get(i)
+      uhp_re += u_re.unsafe_get(i) * p_re.unsafe_get(i) +
+        u_im.unsafe_get(i) * p_im.unsafe_get(i)
     }
     let alpha = 0.5 * tau * uhp_re
     for i = k + 1; i < n; i = i + 1 {
@@ -1435,8 +1560,8 @@ pub fn eigh_complex(
         let ui_j = u_im.unsafe_get(j)
         let wr_j = w_re.unsafe_get(j)
         let wi_j = w_im.unsafe_get(j)
-        let dr = (ur_i * wr_j + ui_i * wi_j) + (wr_i * ur_j + wi_i * ui_j)
-        let di = (ui_i * wr_j - ur_i * wi_j) + (wi_i * ur_j - wr_i * ui_j)
+        let dr = ur_i * wr_j + ui_i * wi_j + (wr_i * ur_j + wi_i * ui_j)
+        let di = ui_i * wr_j - ur_i * wi_j + (wi_i * ur_j - wr_i * ui_j)
         h_re.unsafe_set(ri + j, h_re.unsafe_get(ri + j) - dr)
         h_im.unsafe_set(ri + j, h_im.unsafe_get(ri + j) - di)
       }
@@ -1492,8 +1617,14 @@ pub fn eigh_complex(
       for col = start; col < n; col = col + 1 {
         let dr = w_re.unsafe_get(col)
         let di = w_im.unsafe_get(col)
-        q_re.unsafe_set(ri + col, q_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-        q_im.unsafe_set(ri + col, q_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+        q_re.unsafe_set(
+          ri + col,
+          q_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+        )
+        q_im.unsafe_set(
+          ri + col,
+          q_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+        )
       }
     }
   }
@@ -1586,7 +1717,7 @@ pub fn eigh_complex(
     }
     c0 += tile
   }
-  { values: sorted_vals, vectors: vecs }
+  { values: sorted_vals, vectors: vecs, }
 }
 
 ///|
@@ -1602,14 +1733,14 @@ pub fn svd_complex(
   let n = a.cols()
   if m < n {
     let res = svd_complex(a.adjoint())
-    return { u: res.vh.adjoint(), s: res.s, vh: res.u.adjoint() }
+    return { u: res.vh.adjoint(), s: res.s, vh: res.u.adjoint(), }
   }
   // Chan's R-SVD for tall-skinny matrices (m >= 2*n): QR + n x n SVD + Q * U_r
   if m >= 2 * n && n >= 2 {
     let qr_res = qr_complex(a)
     let sv_r = svd_complex(qr_res.r)
     let u = qr_res.q.mat_mul(sv_r.u)
-    return { u, s: sv_r.s, vh: sv_r.vh }
+    return { u, s: sv_r.s, vh: sv_r.vh, }
   }
   let b_re = a.raw_re().copy()
   let b_im = a.raw_im().copy()
@@ -1617,8 +1748,14 @@ pub fn svd_complex(
   let left_im : Array[FixedArray[Double]] = []
   let left_beta = FixedArray::make(n, 0.0)
   let n_right = if n >= 2 { n - 2 } else { 0 }
-  let right_re : Array[FixedArray[Double]] = Array::make(n_right, FixedArray::make(0, 0.0))
-  let right_im : Array[FixedArray[Double]] = Array::make(n_right, FixedArray::make(0, 0.0))
+  let right_re : Array[FixedArray[Double]] = Array::make(
+    n_right,
+    FixedArray::make(0, 0.0),
+  )
+  let right_im : Array[FixedArray[Double]] = Array::make(
+    n_right,
+    FixedArray::make(0, 0.0),
+  )
   let right_beta = FixedArray::make(n_right, 0.0)
   let v_re = FixedArray::make(n, 0.0)
   let v_im = FixedArray::make(n, 0.0)
@@ -1645,7 +1782,11 @@ pub fn svd_complex(
       let x0r = u_re.unsafe_get(0)
       let x0i = u_im.unsafe_get(0)
       let x0_abs = c_abs(x0r, x0i)
-      let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+      let (pr, pi) = if x0_abs > 0.0 {
+        (x0r / x0_abs, x0i / x0_abs)
+      } else {
+        (1.0, 0.0)
+      }
       u_re.unsafe_set(0, x0r + pr * norm)
       u_im.unsafe_set(0, x0i + pi * norm)
       let mut unorm2 = 0.0
@@ -1684,8 +1825,14 @@ pub fn svd_complex(
           for col = k; col < n; col = col + 1 {
             let dr = w_re.unsafe_get(col)
             let di = w_im.unsafe_get(col)
-            b_re.unsafe_set(ri + col, b_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-            b_im.unsafe_set(ri + col, b_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+            b_re.unsafe_set(
+              ri + col,
+              b_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+            )
+            b_im.unsafe_set(
+              ri + col,
+              b_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+            )
           }
         }
         for i = k + 1; i < m; i = i + 1 {
@@ -1713,7 +1860,11 @@ pub fn svd_complex(
         let x0r = v_re.unsafe_get(k + 1)
         let x0i = v_im.unsafe_get(k + 1)
         let x0_abs = c_abs(x0r, x0i)
-        let (pr, pi) = if x0_abs > 0.0 { (x0r / x0_abs, x0i / x0_abs) } else { (1.0, 0.0) }
+        let (pr, pi) = if x0_abs > 0.0 {
+          (x0r / x0_abs, x0i / x0_abs)
+        } else {
+          (1.0, 0.0)
+        }
         v_re.unsafe_set(k + 1, x0r + pr * rnorm)
         v_im.unsafe_set(k + 1, x0i + pi * rnorm)
         let mut vnorm2 = 0.0
@@ -1752,8 +1903,14 @@ pub fn svd_complex(
             for j = k + 1; j < n; j = j + 1 {
               let vr = v_re.unsafe_get(j)
               let vi = v_im.unsafe_get(j)
-              b_re.unsafe_set(rr + j, b_re.unsafe_get(rr + j) - (dr * vr + di * vi))
-              b_im.unsafe_set(rr + j, b_im.unsafe_get(rr + j) - (di * vr - dr * vi))
+              b_re.unsafe_set(
+                rr + j,
+                b_re.unsafe_get(rr + j) - (dr * vr + di * vi),
+              )
+              b_im.unsafe_set(
+                rr + j,
+                b_im.unsafe_get(rr + j) - (di * vr - dr * vi),
+              )
             }
           }
           for j = k + 2; j < n; j = j + 1 {
@@ -1890,8 +2047,14 @@ pub fn svd_complex(
       for col = k; col < n; col = col + 1 {
         let dr = w_re.unsafe_get(col)
         let di = w_im.unsafe_get(col)
-        u1_re.unsafe_set(ri + col, u1_re.unsafe_get(ri + col) - (ur * dr - ui * di))
-        u1_im.unsafe_set(ri + col, u1_im.unsafe_get(ri + col) - (ur * di + ui * dr))
+        u1_re.unsafe_set(
+          ri + col,
+          u1_re.unsafe_get(ri + col) - (ur * dr - ui * di),
+        )
+        u1_im.unsafe_set(
+          ri + col,
+          u1_im.unsafe_get(ri + col) - (ur * di + ui * dr),
+        )
       }
     }
   }
@@ -1968,7 +2131,7 @@ pub fn svd_complex(
     }
     c0 += tile
   }
-  { u: u_out, s: s_out, vh: vh_out }
+  { u: u_out, s: s_out, vh: vh_out, }
 }
 
 ///|
@@ -1993,8 +2156,14 @@ pub fn cholesky_complex(
       let ri = i * n
       l_re.unsafe_set(ri + i, a_re.unsafe_get(ri + i))
       for j = 0; j < i; j = j + 1 {
-        l_re.unsafe_set(ri + j, 0.5 * (a_re.unsafe_get(ri + j) + a_re.unsafe_get(j * n + i)))
-        l_im.unsafe_set(ri + j, 0.5 * (a_im.unsafe_get(ri + j) - a_im.unsafe_get(j * n + i)))
+        l_re.unsafe_set(
+          ri + j,
+          0.5 * (a_re.unsafe_get(ri + j) + a_re.unsafe_get(j * n + i)),
+        )
+        l_im.unsafe_set(
+          ri + j,
+          0.5 * (a_im.unsafe_get(ri + j) - a_im.unsafe_get(j * n + i)),
+        )
       }
     }
     let nb = 32
@@ -2018,7 +2187,9 @@ pub fn cholesky_complex(
           diag -= lr * lr + li * li
         }
         if diag <= 0.0 || !@numeric.is_finite(diag) {
-          raise @numeric.NotPositiveDefinite("cholesky_complex: matrix is not positive definite")
+          raise @numeric.NotPositiveDefinite(
+            "cholesky_complex: matrix is not positive definite",
+          )
         }
         let ljj = diag.sqrt()
         l_re.unsafe_set(rj + j, ljj)
@@ -2075,15 +2246,26 @@ pub fn cholesky_complex(
             l21h_im.unsafe_set(p * rem + i, -vi)
           }
         }
-        zgemm_raw(rem, rem, kb, l21_re, l21_im, l21h_re, l21h_im, upd_re, upd_im)
+        zgemm_raw(
+          rem, rem, kb, l21_re, l21_im, l21h_re, l21h_im, upd_re, upd_im,
+        )
         for i = 0; i < rem; i = i + 1 {
           let dst = (k_end + i) * n + k_end
           let src = i * rem
           for j = 0; j < i; j = j + 1 {
-            l_re.unsafe_set(dst + j, l_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j))
-            l_im.unsafe_set(dst + j, l_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j))
+            l_re.unsafe_set(
+              dst + j,
+              l_re.unsafe_get(dst + j) - upd_re.unsafe_get(src + j),
+            )
+            l_im.unsafe_set(
+              dst + j,
+              l_im.unsafe_get(dst + j) - upd_im.unsafe_get(src + j),
+            )
           }
-          l_re.unsafe_set(dst + i, l_re.unsafe_get(dst + i) - upd_re.unsafe_get(src + i))
+          l_re.unsafe_set(
+            dst + i,
+            l_re.unsafe_get(dst + i) - upd_re.unsafe_get(src + i),
+          )
           l_im.unsafe_set(dst + i, 0.0)
         }
       }
@@ -2100,7 +2282,9 @@ pub fn cholesky_complex(
       diag -= lr * lr + li * li
     }
     if diag <= 0.0 || !@numeric.is_finite(diag) {
-      raise @numeric.NotPositiveDefinite("cholesky_complex: matrix is not positive definite")
+      raise @numeric.NotPositiveDefinite(
+        "cholesky_complex: matrix is not positive definite",
+      )
     }
     let ljj = diag.sqrt()
     l_re.unsafe_set(rj + j, ljj)
@@ -2149,8 +2333,14 @@ fn solve_complex_lower_left(
         for j = 0; j < k; j = j + 1 {
           let xr = x_re.unsafe_get(rp_x + j)
           let xi = x_im.unsafe_get(rp_x + j)
-          x_re.unsafe_set(ri_x + j, x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi))
-          x_im.unsafe_set(ri_x + j, x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr))
+          x_re.unsafe_set(
+            ri_x + j,
+            x_re.unsafe_get(ri_x + j) - (lr * xr - li * xi),
+          )
+          x_im.unsafe_set(
+            ri_x + j,
+            x_im.unsafe_get(ri_x + j) - (lr * xi + li * xr),
+          )
         }
       }
     }
@@ -2193,8 +2383,14 @@ fn solve_complex_lower_h_left(
         for j = 0; j < k; j = j + 1 {
           let xr = x_re.unsafe_get(ri_x + j)
           let xi = x_im.unsafe_get(ri_x + j)
-          x_re.unsafe_set(rr_x + j, x_re.unsafe_get(rr_x + j) - (lr * xr - li * xi))
-          x_im.unsafe_set(rr_x + j, x_im.unsafe_get(rr_x + j) - (lr * xi + li * xr))
+          x_re.unsafe_set(
+            rr_x + j,
+            x_re.unsafe_get(rr_x + j) - (lr * xr - li * xi),
+          )
+          x_im.unsafe_set(
+            rr_x + j,
+            x_im.unsafe_get(rr_x + j) - (lr * xi + li * xr),
+          )
         }
       }
     }
@@ -2213,7 +2409,9 @@ pub fn eigh_complex_generalized(
 ) -> ComplexEighResult raise @numeric.NumericError {
   let n = a.rows()
   if n != a.cols() || b.rows() != n || b.cols() != n {
-    raise @numeric.InvalidDimension("eigh_complex_generalized: A and B must be square of equal size")
+    raise @numeric.InvalidDimension(
+      "eigh_complex_generalized: A and B must be square of equal size",
+    )
   }
   // B = L * L^H -> W = L^{-1} * A, C = (L^{-1} * W^H)^H = L^{-1} * A * L^{-H}
   let l = cholesky_complex(b)
@@ -2222,7 +2420,7 @@ pub fn eigh_complex_generalized(
   let eig = eigh_complex(c_mat)
   // Back-transform V = L^{-H} * Y via direct triangular solve L^H * V = Y
   let vecs = solve_complex_lower_h_left(l, eig.vectors)
-  { values: eig.values, vectors: vecs }
+  { values: eig.values, vectors: vecs, }
 }
 
 ///|
@@ -2230,7 +2428,7 @@ pub fn eigh_complex_generalized(
 /// and fast `ComplexMatrix::mat_mul`.
 pub fn pinv_complex(
   a : @matrix.ComplexMatrix,
-  rcond? : Double = 1.0e-12,
+  rcond~ : Double = 1.0e-12,
 ) -> @matrix.ComplexMatrix raise @numeric.NumericError {
   let sv = svd_complex(a)
   let k = sv.s.length()
@@ -2282,7 +2480,7 @@ pub fn pinv_complex(
 pub fn lstsq_complex(
   a : @matrix.ComplexMatrix,
   b : Array[@complex.Complex],
-  rcond? : Double = 1.0e-12,
+  rcond~ : Double = 1.0e-12,
 ) -> Array[@complex.Complex] raise @numeric.NumericError {
   if a.rows() != b.length() {
     raise @numeric.InvalidDimension("lstsq_complex: dimension mismatch")

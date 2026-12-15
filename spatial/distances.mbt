@@ -30,7 +30,7 @@ pub(all) enum KernelKind {
   Matern32(Double)
   Matern52(Double)
   Linear
-  Polynomial(Int, Double)
+  Polynomial(Int32, Double)
   Laplacian(Double)
 }
 
@@ -65,7 +65,7 @@ fn normalize_rows_raw(
 ///|
 fn symmetrize_metric_raw(
   vi : @matrix.Matrix,
-  d : Int,
+  d : Int32,
 ) -> FixedArray[Double] raise @numeric.NumericError {
   if vi.rows() != d || vi.cols() != d {
     raise @numeric.InvalidDimension(
@@ -90,9 +90,9 @@ fn symmetrize_metric_raw(
 fn direct_sq_euclidean(
   a_raw : FixedArray[Double],
   b_raw : FixedArray[Double],
-  i : Int,
-  j : Int,
-  d : Int,
+  i : Int32,
+  j : Int32,
+  d : Int32,
 ) -> Double {
   let oi = i * d
   let oj = j * d
@@ -110,9 +110,9 @@ fn direct_mahalanobis_sq(
   a_raw : FixedArray[Double],
   b_raw : FixedArray[Double],
   m_raw : FixedArray[Double],
-  i : Int,
-  j : Int,
-  d : Int,
+  i : Int32,
+  j : Int32,
+  d : Int32,
 ) -> Double {
   let oi = i * d
   let oj = j * d
@@ -138,7 +138,7 @@ fn direct_mahalanobis_sq(
 /// (`d^2 <= 1e-6 * (||a||^2 + ||b||^2)`).
 pub fn pdist(
   points : @matrix.Matrix,
-  metric? : DistanceMetric = Euclidean,
+  metric~ : DistanceMetric = Euclidean,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let n = points.rows()
   let d = points.cols()
@@ -231,10 +231,20 @@ pub fn pdist(
         out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let val = if zi || is_zero.unsafe_get(j) {
-            if zi && is_zero.unsafe_get(j) { 0.0 } else { 1.0 }
+            if zi && is_zero.unsafe_get(j) {
+              0.0
+            } else {
+              1.0
+            }
           } else {
             let v = 1.0 - out.unsafe_get(row_i + j)
-            if v < 0.0 { 0.0 } else if v > 2.0 { 2.0 } else { v }
+            if v < 0.0 {
+              0.0
+            } else if v > 2.0 {
+              2.0
+            } else {
+              v
+            }
           }
           out.unsafe_set(row_i + j, val)
           out.unsafe_set(j * n + i, val)
@@ -347,7 +357,7 @@ pub fn pdist(
 pub fn cdist(
   xa : @matrix.Matrix,
   xb : @matrix.Matrix,
-  metric? : DistanceMetric = Euclidean,
+  metric~ : DistanceMetric = Euclidean,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let na = xa.rows()
   let nb = xb.rows()
@@ -450,10 +460,20 @@ pub fn cdist(
         let row_off = i * nb
         for j = 0; j < nb; j = j + 1 {
           let val = if zai || zb.unsafe_get(j) {
-            if zai && zb.unsafe_get(j) { 0.0 } else { 1.0 }
+            if zai && zb.unsafe_get(j) {
+              0.0
+            } else {
+              1.0
+            }
           } else {
             let v = 1.0 - out.unsafe_get(row_off + j)
-            if v < 0.0 { 0.0 } else if v > 2.0 { 2.0 } else { v }
+            if v < 0.0 {
+              0.0
+            } else if v > 2.0 {
+              2.0
+            } else {
+              v
+            }
           }
           out.unsafe_set(row_off + j, val)
         }
@@ -516,7 +536,10 @@ pub fn cdist(
       for i = 0; i < na; i = i + 1 {
         let off = i * d
         for k = 0; k < d; k = k + 1 {
-          ca_raw.unsafe_set(off + k, ra.unsafe_get(off + k) - mean.unsafe_get(k))
+          ca_raw.unsafe_set(
+            off + k,
+            ra.unsafe_get(off + k) - mean.unsafe_get(k),
+          )
         }
       }
       let cb_raw = FixedArray::make(nb * d, 0.0)
@@ -575,7 +598,7 @@ pub fn cdist(
 }
 
 ///|
-fn row_all_finite(raw : FixedArray[Double], row : Int, d : Int) -> Bool {
+fn row_all_finite(raw : FixedArray[Double], row : Int32, d : Int32) -> Bool {
   let off = row * d
   for k = 0; k < d; k = k + 1 {
     if !@numeric.is_finite(raw.unsafe_get(off + k)) {
@@ -596,7 +619,9 @@ pub fn kernel_matrix(
   let nb = xb.rows()
   let d = xa.cols()
   if na == 0 || nb == 0 || d == 0 {
-    raise @numeric.InvalidDimension("spatial::kernel_matrix: inputs must be non-empty")
+    raise @numeric.InvalidDimension(
+      "spatial::kernel_matrix: inputs must be non-empty",
+    )
   }
   if xb.cols() != d {
     raise @numeric.InvalidDimension(
@@ -609,7 +634,9 @@ pub fn kernel_matrix(
   match kernel {
     Rbf(length_scale) => {
       if !@numeric.is_finite(length_scale) || length_scale <= 0.0 {
-        raise @numeric.OutOfRange("spatial::kernel_matrix: Rbf length_scale must be finite and > 0")
+        raise @numeric.OutOfRange(
+          "spatial::kernel_matrix: Rbf length_scale must be finite and > 0",
+        )
       }
       let inv_2l2 = -0.5 / (length_scale * length_scale)
       if is_self {
@@ -619,7 +646,11 @@ pub fn kernel_matrix(
           let row_i = i * na
           out.unsafe_set(
             row_i + i,
-            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+            if row_all_finite(xa_raw, i, d) {
+              1.0
+            } else {
+              0.0 / 0.0
+            },
           )
           for j = i + 1; j < na; j = j + 1 {
             let v = @math.exp(out.unsafe_get(row_i + j) * inv_2l2)
@@ -651,7 +682,11 @@ pub fn kernel_matrix(
           let row_i = i * na
           out.unsafe_set(
             row_i + i,
-            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+            if row_all_finite(xa_raw, i, d) {
+              1.0
+            } else {
+              0.0 / 0.0
+            },
           )
           for j = i + 1; j < na; j = j + 1 {
             let s = out.unsafe_get(row_i + j) * scale
@@ -685,7 +720,11 @@ pub fn kernel_matrix(
           let row_i = i * na
           out.unsafe_set(
             row_i + i,
-            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+            if row_all_finite(xa_raw, i, d) {
+              1.0
+            } else {
+              0.0 / 0.0
+            },
           )
           for j = i + 1; j < na; j = j + 1 {
             let s = out.unsafe_get(row_i + j) * scale
@@ -755,7 +794,11 @@ pub fn kernel_matrix(
           let row_i = i * na
           out.unsafe_set(
             row_i + i,
-            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+            if row_all_finite(xa_raw, i, d) {
+              1.0
+            } else {
+              0.0 / 0.0
+            },
           )
           for j = i + 1; j < na; j = j + 1 {
             let v = @math.exp(out.unsafe_get(row_i + j) * inv_l)

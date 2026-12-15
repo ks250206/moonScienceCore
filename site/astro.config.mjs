@@ -215,8 +215,8 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Phase 6 — General Tensors, NN Ops & Scientific I/O',
-          translations: { ja: 'Phase 6 — 汎用テンソル・NN 演算・数値データ I/O' },
+          label: 'Layer 4 — Tensors, NN Ops & Scientific I/O',
+          translations: { ja: 'Layer 4 — 汎用テンソル・NN 演算・科学技術 I/O' },
           items: [
             {
               label: 'tensor — NDArray, Broadcasting, Einsum, Activations & Conv1d/2d',

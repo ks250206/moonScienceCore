@@ -9,7 +9,13 @@ fn average_ranks(xs : Array[Double]) -> Array[Double] {
   let n = xs.length()
   let order = Array::makei(n, fn(i) { i })
   order.sort_by(fn(a, b) {
-    if xs[a] < xs[b] { -1 } else if xs[a] > xs[b] { 1 } else { 0 }
+    if xs[a] < xs[b] {
+      -1
+    } else if xs[a] > xs[b] {
+      1
+    } else {
+      0
+    }
   })
   let ranks = Array::make(n, 0.0)
   let mut i = 0
@@ -18,7 +24,7 @@ fn average_ranks(xs : Array[Double]) -> Array[Double] {
     while j < n && xs[order[j]] == xs[order[i]] {
       j += 1
     }
-    let avg = 0.5 * ((i + 1) + j).to_double()
+    let avg = 0.5 * (i + 1 + j).to_double()
     for k = i; k < j; k = k + 1 {
       ranks[order[k]] = avg
     }
@@ -34,7 +40,9 @@ pub fn spearman_r(
   y : Array[Double],
 ) -> Double raise @numeric.NumericError {
   if x.length() != y.length() || x.length() < 2 {
-    raise @numeric.InvalidDimension("stats::spearman_r: equal lengths >= 2 required")
+    raise @numeric.InvalidDimension(
+      "stats::spearman_r: equal lengths >= 2 required",
+    )
   }
   pearson_r(average_ranks(x), average_ranks(y))
 }
@@ -52,7 +60,7 @@ pub fn f_cdf(
   if x <= 0.0 {
     return 0.0
   }
-  let z = (d1 * x) / (d1 * x + d2)
+  let z = d1 * x / (d1 * x + d2)
   @special.betainc(0.5 * d1, 0.5 * d2, z)
 }
 
@@ -81,7 +89,9 @@ pub fn ols(
   let n = x_design.rows()
   let p = x_design.cols()
   if y.length() != n || n <= p || p == 0 {
-    raise @numeric.InvalidDimension("stats::ols: requires n > p >= 1 and y.length() == n")
+    raise @numeric.InvalidDimension(
+      "stats::ols: requires n > p >= 1 and y.length() == n",
+    )
   }
   let dec = @linalg.svd(x_design)
   let s_max = if dec.s.length() > 0 { dec.s.unsafe_get(0) } else { 0.0 }
@@ -139,11 +149,15 @@ pub fn ols(
     @cmp.maximum(0.0, mse * xtx_inv_diag.unsafe_get(j)).sqrt()
   })
   let t_stats = Array::makei(p, fn(j) {
-    if se[j] > 1.0e-30 { beta[j] / se[j] } else { 0.0 }
+    if se[j] > 1.0e-30 {
+      beta[j] / se[j]
+    } else {
+      0.0
+    }
   })
   let df_model = @cmp.maximum(1, p - 1).to_double()
   let f_stat = if ss_res > 1.0e-30 {
-    ((ss_tot - ss_res) / df_model) / mse
+    (ss_tot - ss_res) / df_model / mse
   } else {
     1.0e30
   }
@@ -172,7 +186,9 @@ pub fn mann_whitney_u(
     raise @numeric.InvalidInput("mann_whitney_u: non-empty samples required")
   }
   let combined = x.copy()
-  for v in y { combined.push(v) }
+  for v in y {
+    combined.push(v)
+  }
   let ranks = average_ranks(combined)
   let mut r1 = 0.0
   for i = 0; i < n1; i = i + 1 {
@@ -189,7 +205,7 @@ pub fn mann_whitney_u(
     0.0
   }
   let p = 2.0 * (1.0 - normal_cdf(@cmp.maximum(0.0, z)))
-  { statistic: u1, p_value: @numeric.clamp(p, 0.0, 1.0), dof: f1 + f2 - 2.0 }
+  { statistic: u1, p_value: @numeric.clamp(p, 0.0, 1.0), dof: f1 + f2 - 2.0, }
 }
 
 ///|
@@ -214,7 +230,11 @@ pub fn ks_2samp(
   let f2 = n2.to_double()
   while i < n1 || j < n2 {
     let cur = if i < n1 && j < n2 {
-      if sx[i] <= sy[j] { sx[i] } else { sy[j] }
+      if sx[i] <= sy[j] {
+        sx[i]
+      } else {
+        sy[j]
+      }
     } else if i < n1 {
       sx[i]
     } else {
@@ -247,7 +267,7 @@ pub fn ks_2samp(
   } else {
     p = 1.0
   }
-  { statistic: d_max, p_value: @numeric.clamp(p, 0.0, 1.0), dof: f1 + f2 }
+  { statistic: d_max, p_value: @numeric.clamp(p, 0.0, 1.0), dof: f1 + f2, }
 }
 
 ///|
@@ -292,7 +312,8 @@ pub fn kde_1d(
       sorted.sort()
       sorted_opt = Some(sorted)
       let sd = std_dev(samples)
-      let iqr = quantile_from_sorted(sorted, 0.75) - quantile_from_sorted(sorted, 0.25)
+      let iqr = quantile_from_sorted(sorted, 0.75) -
+        quantile_from_sorted(sorted, 0.25)
       let scale = if iqr > 0.0 { @cmp.minimum(sd, iqr / 1.34) } else { sd }
       @cmp.maximum(1.0e-6, 0.9 * scale * @math.pow(n.to_double(), -0.2))
     }
@@ -463,14 +484,22 @@ pub fn kde_1d(
       let mut r = n
       while l < r {
         let mid = (l + r) >> 1
-        if s_flat.unsafe_get(mid) < lo_val { l = mid + 1 } else { r = mid }
+        if s_flat.unsafe_get(mid) < lo_val {
+          l = mid + 1
+        } else {
+          r = mid
+        }
       }
       lo = l
       let mut l2 = lo
       let mut r2 = n
       while l2 < r2 {
         let mid = (l2 + r2) >> 1
-        if s_flat.unsafe_get(mid) <= hi_val { l2 = mid + 1 } else { r2 = mid }
+        if s_flat.unsafe_get(mid) <= hi_val {
+          l2 = mid + 1
+        } else {
+          r2 = mid
+        }
       }
       hi_end = l2
     }
@@ -494,7 +523,7 @@ pub fn kde_1d(
       acc3 += @math.exp(half_inv_bw2 * d3 * d3)
       j += 4
     }
-    let mut acc = (acc0 + acc1) + (acc2 + acc3)
+    let mut acc = acc0 + acc1 + (acc2 + acc3)
     while j < hi_end {
       let d = x - s_flat.unsafe_get(j)
       acc += @math.exp(half_inv_bw2 * d * d)

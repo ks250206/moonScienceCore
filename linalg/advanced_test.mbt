@@ -13,10 +13,19 @@ test "linalg: solve_matrix, eigh_generalized, expm, and null_space" {
   let v = ge.eigenvectors
   // Verify B-orthonormality: V^T * B * V = I and A * V = B * V * diag(w)
   assert_true(
-    v.transpose().mat_mul(gb).mat_mul(v).approx_eq(@matrix.Matrix::identity(2), atol=1.0e-11),
+    v
+    .transpose()
+    .mat_mul(gb)
+    .mat_mul(v)
+    .approx_eq(@matrix.Matrix::identity(2), atol=1.0e-11),
   )
   assert_true(
-    ga.mat_mul(v).approx_eq(gb.mat_mul(v).mat_mul(@matrix.Matrix::diag(ge.eigenvalues)), atol=1.0e-11),
+    ga
+    .mat_mul(v)
+    .approx_eq(
+      gb.mat_mul(v).mat_mul(@matrix.Matrix::diag(ge.eigenvalues)),
+      atol=1.0e-11,
+    ),
   )
 
   // Matrix exponential of 2D skew-symmetric generator [[0, -theta], [theta, 0]] == rotation matrix!
@@ -33,7 +42,9 @@ test "linalg: solve_matrix, eigh_generalized, expm, and null_space" {
   let r1 = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]])
   let ns = @linalg.null_space(r1)
   assert_eq(ns.shape(), (3, 2))
-  assert_true(r1.mat_mul(ns).approx_eq(@matrix.Matrix::zeros(2, 2), atol=1.0e-11))
+  assert_true(
+    r1.mat_mul(ns).approx_eq(@matrix.Matrix::zeros(2, 2), atol=1.0e-11),
+  )
 }
 
 ///|

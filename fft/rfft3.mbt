@@ -90,7 +90,9 @@ pub fn ifft_split(
 
 ///|
 /// Zero-boxing 1D real-to-complex FFT returning split `(re, im)` buffers of length `n / 2 + 1`.
-pub fn rfft_split(x : FixedArray[Double]) -> (FixedArray[Double], FixedArray[Double]) {
+pub fn rfft_split(
+  x : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double]) {
   let n = x.length()
   if n == 0 {
     return (FixedArray::make(0, 0.0), FixedArray::make(0, 0.0))
@@ -98,13 +100,7 @@ pub fn rfft_split(x : FixedArray[Double]) -> (FixedArray[Double], FixedArray[Dou
   let half = n / 2 + 1
   let out_re = FixedArray::make(half, 0.0)
   let out_im = FixedArray::make(half, 0.0)
-  let work_len = if n == 1 {
-    1
-  } else if (n & 1) == 0 {
-    n >> 1
-  } else {
-    n
-  }
+  let work_len = if n == 1 { 1 } else if (n & 1) == 0 { n >> 1 } else { n }
   let work_re = FixedArray::make(work_len, 0.0)
   let work_im = FixedArray::make(work_len, 0.0)
   rfft_split_from_fixed(x, n, out_re, out_im, work_re, work_im)
@@ -117,7 +113,7 @@ pub fn rfft_split(x : FixedArray[Double]) -> (FixedArray[Double], FixedArray[Dou
 pub fn irfft_split(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  n? : Int = -1,
+  n~ : Int32 = -1,
 ) -> FixedArray[Double] raise @numeric.NumericError {
   let m_in = re.length()
   if m_in != im.length() {
@@ -130,7 +126,9 @@ pub fn irfft_split(
   }
   let out_len = if n < 0 { 2 * (m_in - 1) } else { n }
   if out_len <= 0 {
-    raise @numeric.InvalidDimension("irfft_split: output length must be positive")
+    raise @numeric.InvalidDimension(
+      "irfft_split: output length must be positive",
+    )
   }
   let out = FixedArray::make(out_len, 0.0)
   if out_len == 1 {
@@ -205,9 +203,7 @@ pub fn rfft3(
       for z = 0; z < nz; z = z + 1 {
         z_src.unsafe_set(z, row.unsafe_get(z))
       }
-      rfft_split_from_fixed(
-        z_src, nz, z_out_re, z_out_im, z_work_re, z_work_im,
-      )
+      rfft_split_from_fixed(z_src, nz, z_out_re, z_out_im, z_work_re, z_work_im)
       let off = x_off + y * nz_out
       for kz = 0; kz < nz_out; kz = kz + 1 {
         re.unsafe_set(off + kz, z_out_re.unsafe_get(kz))
@@ -216,7 +212,11 @@ pub fn rfft3(
     }
   }
   // Pass 2: 1D complex FFT along y-axis (direct 1-pencil for small slabs, tiled for large)
-  let plan_y : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
+  let plan_y : FftPlan? = if is_pow2(ny) {
+    Some(get_cached_plan(ny))
+  } else {
+    None
+  }
   if nyz < 512 {
     let y_re = FixedArray::make(ny, 0.0)
     let y_im = FixedArray::make(ny, 0.0)
@@ -272,7 +272,10 @@ pub fn rfft3(
               }
             }
             for t = 0; t < b; t = t + 1 {
-              p.exec_bitrev_split_fwd(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t))
+              p.exec_bitrev_split_fwd(
+                y_buf_re.unsafe_get(t),
+                y_buf_im.unsafe_get(t),
+              )
             }
           }
           None => {
@@ -284,7 +287,12 @@ pub fn rfft3(
               }
             }
             for t = 0; t < b; t = t + 1 {
-              fft_split_general(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t), ny, false)
+              fft_split_general(
+                y_buf_re.unsafe_get(t),
+                y_buf_im.unsafe_get(t),
+                ny,
+                false,
+              )
             }
           }
         }
@@ -300,7 +308,11 @@ pub fn rfft3(
     }
   }
   // Pass 3: 1D complex FFT along x-axis + pack output
-  let plan_x : FftPlan? = if is_pow2(nx) { Some(get_cached_plan(nx)) } else { None }
+  let plan_x : FftPlan? = if is_pow2(nx) {
+    Some(get_cached_plan(nx))
+  } else {
+    None
+  }
   let out = Array::makei(nx, fn(_) {
     Array::makei(ny, fn(_) { Array::make(nz_out, @complex.Complex::zero()) })
   })
@@ -332,7 +344,10 @@ pub fn rfft3(
           }
         }
         for x = 0; x < nx; x = x + 1 {
-          out.unsafe_get(x).unsafe_get(y).unsafe_set(
+          out
+          .unsafe_get(x)
+          .unsafe_get(y)
+          .unsafe_set(
             kz,
             @complex.Complex::new(x_re.unsafe_get(x), x_im.unsafe_get(x)),
           )
@@ -365,7 +380,10 @@ pub fn rfft3(
             }
           }
           for t = 0; t < b; t = t + 1 {
-            p.exec_bitrev_split_fwd(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t))
+            p.exec_bitrev_split_fwd(
+              x_buf_re.unsafe_get(t),
+              x_buf_im.unsafe_get(t),
+            )
           }
         }
         None => {
@@ -377,14 +395,21 @@ pub fn rfft3(
             }
           }
           for t = 0; t < b; t = t + 1 {
-            fft_split_general(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t), nx, false)
+            fft_split_general(
+              x_buf_re.unsafe_get(t),
+              x_buf_im.unsafe_get(t),
+              nx,
+              false,
+            )
           }
         }
       }
       for x = 0; x < nx; x = x + 1 {
         let out_x = out.unsafe_get(x)
         for t = 0; t < b; t = t + 1 {
-          out_x.unsafe_get(y_idx.unsafe_get(t)).unsafe_set(
+          out_x
+          .unsafe_get(y_idx.unsafe_get(t))
+          .unsafe_set(
             kz_idx.unsafe_get(t),
             @complex.Complex::new(
               x_buf_re.unsafe_get(t).unsafe_get(x),
@@ -405,7 +430,7 @@ pub fn rfft3(
 /// Operates on flat split `FixedArray[Double]` buffers with cached `FftPlan`s.
 pub fn irfft3(
   spec : Array[Array[Array[@complex.Complex]]],
-  nz? : Int = -1,
+  nz~ : Int32 = -1,
 ) -> Array[Array[Array[Double]]] raise @numeric.NumericError {
   let nx = spec.length()
   if nx == 0 {
@@ -452,7 +477,11 @@ pub fn irfft3(
     }
   }
   // Pass 1: 1D complex IFFT along x-axis (direct 1-pencil for small slabs, tiled for large)
-  let plan_x : FftPlan? = if is_pow2(nx) { Some(get_cached_plan(nx)) } else { None }
+  let plan_x : FftPlan? = if is_pow2(nx) {
+    Some(get_cached_plan(nx))
+  } else {
+    None
+  }
   if nyz < 512 {
     let x_re = FixedArray::make(nx, 0.0)
     let x_im = FixedArray::make(nx, 0.0)
@@ -502,7 +531,10 @@ pub fn irfft3(
             }
           }
           for t = 0; t < b; t = t + 1 {
-            p.exec_bitrev_split_inv(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t))
+            p.exec_bitrev_split_inv(
+              x_buf_re.unsafe_get(t),
+              x_buf_im.unsafe_get(t),
+            )
           }
         }
         None => {
@@ -514,7 +546,12 @@ pub fn irfft3(
             }
           }
           for t = 0; t < b; t = t + 1 {
-            fft_split_general(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t), nx, true)
+            fft_split_general(
+              x_buf_re.unsafe_get(t),
+              x_buf_im.unsafe_get(t),
+              nx,
+              true,
+            )
           }
         }
       }
@@ -529,7 +566,11 @@ pub fn irfft3(
     }
   }
   // Pass 2: 1D complex IFFT along y-axis (scaled by 1 / (nx * ny))
-  let plan_y : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
+  let plan_y : FftPlan? = if is_pow2(ny) {
+    Some(get_cached_plan(ny))
+  } else {
+    None
+  }
   let inv_xy = 1.0 / (nx * ny).to_double()
   if nyz < 512 {
     let y_re = FixedArray::make(ny, 0.0)
@@ -586,7 +627,10 @@ pub fn irfft3(
               }
             }
             for t = 0; t < b; t = t + 1 {
-              p.exec_bitrev_split_inv(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t))
+              p.exec_bitrev_split_inv(
+                y_buf_re.unsafe_get(t),
+                y_buf_im.unsafe_get(t),
+              )
             }
           }
           None => {
@@ -598,15 +642,26 @@ pub fn irfft3(
               }
             }
             for t = 0; t < b; t = t + 1 {
-              fft_split_general(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t), ny, true)
+              fft_split_general(
+                y_buf_re.unsafe_get(t),
+                y_buf_im.unsafe_get(t),
+                ny,
+                true,
+              )
             }
           }
         }
         for y = 0; y < ny; y = y + 1 {
           let base = x_off + y * m_z + kz0
           for t = 0; t < b; t = t + 1 {
-            re.unsafe_set(base + t, y_buf_re.unsafe_get(t).unsafe_get(y) * inv_xy)
-            im.unsafe_set(base + t, y_buf_im.unsafe_get(t).unsafe_get(y) * inv_xy)
+            re.unsafe_set(
+              base + t,
+              y_buf_re.unsafe_get(t).unsafe_get(y) * inv_xy,
+            )
+            im.unsafe_set(
+              base + t,
+              y_buf_im.unsafe_get(t).unsafe_get(y) * inv_xy,
+            )
           }
         }
         kz0 += b

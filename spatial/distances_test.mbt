@@ -1,10 +1,6 @@
 ///|
 test "spatial::pdist and cdist Euclidean, SqEuclidean, Manhattan, Chebyshev" {
-  let pts = @matrix.Matrix::from_rows([
-    [0.0, 0.0],
-    [3.0, 4.0],
-    [1.0, 2.0],
-  ])
+  let pts = @matrix.Matrix::from_rows([[0.0, 0.0], [3.0, 4.0], [1.0, 2.0]])
   let de = @spatial.pdist(pts, metric=@spatial.DistanceMetric::Euclidean)
   assert_eq(de.rows(), 3)
   assert_eq(de.cols(), 3)
@@ -26,10 +22,7 @@ test "spatial::pdist and cdist Euclidean, SqEuclidean, Manhattan, Chebyshev" {
   assert_true(@numeric.approx_eq(dc.get(0, 1), 4.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(dc.get(1, 2), 2.0, atol=1.0e-12))
 
-  let xb = @matrix.Matrix::from_rows([
-    [3.0, 0.0],
-    [0.0, 4.0],
-  ])
+  let xb = @matrix.Matrix::from_rows([[3.0, 0.0], [0.0, 4.0]])
   let cross = @spatial.cdist(pts, xb, metric=@spatial.DistanceMetric::Euclidean)
   assert_eq(cross.rows(), 3)
   assert_eq(cross.cols(), 2)
@@ -55,21 +48,16 @@ test "spatial::pdist and cdist Cosine and Mahalanobis" {
   )
 
   // Mahalanobis with diagonal precision matrix diag(4, 9) => scales dx by 2, dy by 3
-  let vi = @matrix.Matrix::from_rows([
-    [4.0, 0.0],
-    [0.0, 9.0],
-  ])
-  let xa = @matrix.Matrix::from_rows([
-    [0.0, 0.0],
-    [1.0, 1.0],
-  ])
-  let xb = @matrix.Matrix::from_rows([
-    [1.5, 0.0],
-    [0.0, 1.0],
-  ])
+  let vi = @matrix.Matrix::from_rows([[4.0, 0.0], [0.0, 9.0]])
+  let xa = @matrix.Matrix::from_rows([[0.0, 0.0], [1.0, 1.0]])
+  let xb = @matrix.Matrix::from_rows([[1.5, 0.0], [0.0, 1.0]])
   let pm = @spatial.pdist(xa, metric=@spatial.DistanceMetric::Mahalanobis(vi))
   assert_true(@numeric.approx_eq(pm.get(0, 1), 13.0.sqrt(), atol=1.0e-12))
-  let cm = @spatial.cdist(xa, xb, metric=@spatial.DistanceMetric::Mahalanobis(vi))
+  let cm = @spatial.cdist(
+    xa,
+    xb,
+    metric=@spatial.DistanceMetric::Mahalanobis(vi),
+  )
   // (0,0) to (1.5,0) -> sqrt(4 * 2.25) = 3.0
   assert_true(@numeric.approx_eq(cm.get(0, 0), 3.0, atol=1.0e-12))
   // (0,0) to (0,1) -> sqrt(9 * 1) = 3.0
@@ -91,23 +79,25 @@ test "spatial::pdist large offset stability" {
 
 ///|
 test "spatial::kernel_matrix all kernels" {
-  let xa = @matrix.Matrix::from_rows([
-    [0.0, 0.0],
-    [1.0, 0.0],
-  ])
-  let xb = @matrix.Matrix::from_rows([
-    [0.0, 0.0],
-    [0.0, 2.0],
-  ])
+  let xa = @matrix.Matrix::from_rows([[0.0, 0.0], [1.0, 0.0]])
+  let xb = @matrix.Matrix::from_rows([[0.0, 0.0], [0.0, 2.0]])
   let krbf = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Rbf(2.0))
   assert_true(@numeric.approx_eq(krbf.get(0, 0), 1.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(krbf.get(0, 1), @math.exp(-0.5), atol=1.0e-12))
-  assert_true(@numeric.approx_eq(krbf.get(1, 1), @math.exp(-5.0 / 8.0), atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(krbf.get(1, 1), @math.exp(-5.0 / 8.0), atol=1.0e-12),
+  )
 
   let km32 = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Matern32(1.0))
   let s32 = 3.0.sqrt() * 2.0
   assert_true(@numeric.approx_eq(km32.get(0, 0), 1.0, atol=1.0e-12))
-  assert_true(@numeric.approx_eq(km32.get(0, 1), (1.0 + s32) * @math.exp(-s32), atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(
+      km32.get(0, 1),
+      (1.0 + s32) * @math.exp(-s32),
+      atol=1.0e-12,
+    ),
+  )
 
   let km52 = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Matern52(1.0))
   let s52 = 5.0.sqrt() * 2.0
@@ -141,11 +131,15 @@ test "pdist and cdist avoid catastrophic cancellation for close points far from 
     [1.0e4 + 1.0e-5, 1.0e4, 1.0e4],
     [-1.0e4, -1.0e4, -1.0e4],
   ])
-  let expected = (1.0e4 + 1.0e-5) - 1.0e4
+  let expected = 1.0e4 + 1.0e-5 - 1.0e4
   let pd = @spatial.pdist(pts)
-  assert_true(@numeric.approx_eq(pd.get(0, 1), expected, rtol=1.0e-12, atol=1.0e-15))
+  assert_true(
+    @numeric.approx_eq(pd.get(0, 1), expected, rtol=1.0e-12, atol=1.0e-15),
+  )
   let cd = @spatial.cdist(pts, pts)
-  assert_true(@numeric.approx_eq(cd.get(0, 1), expected, rtol=1.0e-12, atol=1.0e-15))
+  assert_true(
+    @numeric.approx_eq(cd.get(0, 1), expected, rtol=1.0e-12, atol=1.0e-15),
+  )
 
   // NaN length_scale rejected
   let nan = 0.0 / 0.0

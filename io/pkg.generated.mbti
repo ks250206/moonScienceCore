@@ -27,6 +27,10 @@ pub fn parse_csv_matrix(String, delimiter? : Char, skip_rows? : Int32, comment? 
 
 pub fn parse_csv_table(String, delimiter? : Char, comment? : Char) -> CsvTable raise @numeric.NumericError
 
+pub fn parse_numeric_columns(String, min_cols? : Int32) -> Array[Array[Double]] raise @numeric.NumericError
+
+pub fn parse_xy_columns(String, x_col? : Int32, y_col? : Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
 // Errors
 
 // Types and methods

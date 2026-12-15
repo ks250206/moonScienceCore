@@ -53,7 +53,10 @@ fn solve_lower_left(
       if lip != 0.0 {
         let rp_x = p * k
         for j = 0; j < k; j = j + 1 {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+          x_raw.unsafe_set(
+            ri_x + j,
+            x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+          )
         }
       }
     }
@@ -97,7 +100,10 @@ fn solve_lower_t_left(
       if lir != 0.0 {
         let rr_x = r * k
         for j = 0; j < k; j = j + 1 {
-          x_raw.unsafe_set(rr_x + j, x_raw.unsafe_get(rr_x + j) - lir * x_raw.unsafe_get(ri_x + j))
+          x_raw.unsafe_set(
+            rr_x + j,
+            x_raw.unsafe_get(rr_x + j) - lir * x_raw.unsafe_get(ri_x + j),
+          )
         }
       }
     }
@@ -115,11 +121,13 @@ pub fn eigh_generalized(
   b : @matrix.Matrix,
 ) -> EighResult raise @numeric.NumericError {
   if !a.is_square() || !b.is_square() || a.rows() != b.rows() {
-    raise @numeric.InvalidDimension("eigh_generalized: A and B must be square of equal size")
+    raise @numeric.InvalidDimension(
+      "eigh_generalized: A and B must be square of equal size",
+    )
   }
   let n = a.rows()
   if n == 0 {
-    return { eigenvalues: [], eigenvectors: @matrix.Matrix::zeros(0, 0) }
+    return { eigenvalues: [], eigenvectors: @matrix.Matrix::zeros(0, 0), }
   }
   let chol = cholesky(b)
   // W = L^-1 * A, then C^T = L^-1 * W^T => C = (C^T)^T = L^-1 * A * L^-T
@@ -141,13 +149,13 @@ pub fn eigh_generalized(
       }
     }
   }
-  { eigenvalues: std_eig.eigenvalues, eigenvectors: vecs }
+  { eigenvalues: std_eig.eigenvalues, eigenvectors: vecs, }
 }
 
 ///|
 /// Helper: `out = c0 * I + c1 * m1 + c2 * m2 + c3 * m3` in a single flat pass.
 fn pade_lincomb3(
-  n : Int,
+  n : Int32,
   c0 : Double,
   c1 : Double,
   m1 : @matrix.Matrix,
@@ -244,7 +252,9 @@ pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
     let a4 = a2.mat_mul(a2)
     let a6 = a4.mat_mul(a2)
     let u_even = pade_lincomb3(n, 8648640.0, 277200.0, a2, 1512.0, a4, 1.0, a6)
-    let v_mat = pade_lincomb3(n, 17297280.0, 1995840.0, a2, 25200.0, a4, 56.0, a6)
+    let v_mat = pade_lincomb3(
+      n, 17297280.0, 1995840.0, a2, 25200.0, a4, 56.0, a6,
+    )
     (a.mat_mul(u_even), v_mat)
   } else if norm_a <= theta9 {
     // Padé(9, 9): 5 GEMMs, 0 squarings
@@ -266,10 +276,7 @@ pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
       let x4 = r4.unsafe_get(i)
       let x6 = r6.unsafe_get(i)
       let x8 = r8.unsafe_get(i)
-      ue.unsafe_set(
-        i,
-        302702400.0 * x2 + 2162160.0 * x4 + 3960.0 * x6 + x8,
-      )
+      ue.unsafe_set(i, 302702400.0 * x2 + 2162160.0 * x4 + 3960.0 * x6 + x8)
       vr.unsafe_set(
         i,
         2075673600.0 * x2 + 30270240.0 * x4 + 110880.0 * x6 + 90.0 * x8,
@@ -294,13 +301,7 @@ pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
     let a6 = a4.mat_mul(a2)
     let u_hi = pade_lincomb3(n, 0.0, 40840800.0, a2, 16380.0, a4, 1.0, a6)
     let u_lo = pade_lincomb3(
-      n,
-      32382376266240000.0,
-      1187353796428800.0,
-      a2,
-      10559470521600.0,
-      a4,
-      33522128640.0,
+      n, 32382376266240000.0, 1187353796428800.0, a2, 10559470521600.0, a4, 33522128640.0,
       a6,
     )
     let u_even = a6.mat_mul(u_hi)
@@ -313,13 +314,7 @@ pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
     let u_mat = a1.mat_mul(u_even)
     let v_hi = pade_lincomb3(n, 0.0, 1323241920.0, a2, 960960.0, a4, 182.0, a6)
     let v_lo = pade_lincomb3(
-      n,
-      64764752532480000.0,
-      7771770303897600.0,
-      a2,
-      129060195264000.0,
-      a4,
-      670442572800.0,
+      n, 64764752532480000.0, 7771770303897600.0, a2, 129060195264000.0, a4, 670442572800.0,
       a6,
     )
     let v_mat = a6.mat_mul(v_hi)

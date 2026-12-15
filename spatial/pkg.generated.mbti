@@ -21,6 +21,8 @@ pub fn delaunay_3d(Array[@vector.Vec3]) -> Array[(Int32, Int32, Int32, Int32)] r
 
 pub fn kernel_matrix(@matrix.Matrix, @matrix.Matrix, KernelKind) -> @matrix.Matrix raise @numeric.NumericError
 
+pub fn lower_convex_hull_nd(Array[FixedArray[Double]], Array[Double], Array[Int32], tol? : Double) -> LowerConvexHullND raise @numeric.NumericError
+
 pub fn pdist(@matrix.Matrix, metric? : DistanceMetric) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn voronoi_2d(Array[@vector.Vec2]) -> Voronoi2D raise @numeric.NumericError
@@ -54,6 +56,14 @@ pub(all) enum DistanceMetric {
   Mahalanobis(@matrix.Matrix)
 }
 
+#derive(Eq, @debug.Debug)
+pub struct HullEvalResult {
+  hull_height : Double
+  signed_distance : Double
+  simplex_vertices : Array[Int32]
+  barycentric_weights : Array[Double]
+}
+
 pub struct KdTree {
   points : Array[Array[Double]]
   dim : Int32
@@ -77,6 +87,18 @@ pub(all) enum KernelKind {
   Polynomial(Int32, Double)
   Laplacian(Double)
 }
+
+#derive(Eq, @debug.Debug)
+pub struct LowerConvexHullND {
+  dim : Int32
+  simplices : Array[Array[Int32]]
+  vertex_indices : Array[Int32]
+  // private fields
+}
+pub fn LowerConvexHullND::dim(Self) -> Int32
+pub fn LowerConvexHullND::evaluate(Self, FixedArray[Double], Double, tol? : Double) -> HullEvalResult raise @numeric.NumericError
+pub fn LowerConvexHullND::simplices(Self) -> Array[Array[Int32]]
+pub fn LowerConvexHullND::vertex_indices(Self) -> Array[Int32]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Neighbor {

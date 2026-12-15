@@ -4,9 +4,9 @@
 /// and scratch `FixedArray[Double]` buffers once, enabling zero-allocation,
 /// zero-trig-call repeated transforms (ideal for `fft2`, `fft3`, `welch`, `stft`).
 pub struct FftPlan {
-  n : Int
-  log2n : Int
-  bitrev : FixedArray[Int]
+  n : Int32
+  log2n : Int32
+  bitrev : FixedArray[Int32]
   cos_fwd : FixedArray[Double]
   sin_fwd : FixedArray[Double]
   work_re : FixedArray[Double]
@@ -19,7 +19,7 @@ pub struct FftPlan {
 let cached_plans : FixedArray[FftPlan?] = FixedArray::make(18, None)
 
 ///|
-fn log2_exact(n : Int) -> Int {
+fn log2_exact(n : Int32) -> Int32 {
   let mut log2n = 0
   let mut tmp = n
   while tmp > 1 {
@@ -30,7 +30,7 @@ fn log2_exact(n : Int) -> Int {
 }
 
 ///|
-fn build_fft_plan(n : Int, log2n : Int) -> FftPlan {
+fn build_fft_plan(n : Int32, log2n : Int32) -> FftPlan {
   let bitrev = FixedArray::make(n, 0)
   let mut j = 0
   for i = 0; i < n; i = i + 1 {
@@ -68,7 +68,7 @@ fn build_fft_plan(n : Int, log2n : Int) -> FftPlan {
 /// Returns a cached `FftPlan` for power-of-2 `n <= 131072`, or builds one for larger `n`.
 /// Note: callers using `get_cached_plan` directly should operate on their own `(re, im)` buffers
 /// (do not mutate `work_re`/`work_im` across re-entrant calls).
-fn get_cached_plan(n : Int) -> FftPlan {
+fn get_cached_plan(n : Int32) -> FftPlan {
   let log2n = log2_exact(n)
   if log2n <= 17 {
     match cached_plans.unsafe_get(log2n) {
@@ -87,7 +87,7 @@ fn get_cached_plan(n : Int) -> FftPlan {
 ///|
 /// Create a reusable `FftPlan` for power-of-2 length `n >= 1`.
 /// Reuses cached bit-reversal and twiddle tables for `n <= 131072` (zero trig calls; defensively copied).
-pub fn FftPlan::new(n : Int) -> FftPlan raise @numeric.NumericError {
+pub fn FftPlan::new(n : Int32) -> FftPlan raise @numeric.NumericError {
   if !is_pow2(n) {
     raise @numeric.InvalidDimension(
       "FftPlan::new: length \{n} must be a power of 2",
@@ -599,11 +599,13 @@ pub fn FftPlan::transform_split_in_place(
   self : FftPlan,
   re : FixedArray[Double],
   im : FixedArray[Double],
-  inverse? : Bool = false,
+  inverse~ : Bool = false,
 ) -> Unit raise @numeric.NumericError {
   let n = self.n
   if re.length() != n || im.length() != n {
-    raise @numeric.InvalidDimension("FftPlan::transform_split_in_place: length mismatch")
+    raise @numeric.InvalidDimension(
+      "FftPlan::transform_split_in_place: length mismatch",
+    )
   }
   self.transform_split_unscaled(re, im, inverse)
   if inverse {

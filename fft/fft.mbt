@@ -6,7 +6,7 @@
 
 ///|
 /// Returns the smallest power of 2 that is `>= n` (returns 1 for `n <= 1`).
-pub fn next_pow2(n : Int) -> Int {
+pub fn next_pow2(n : Int32) -> Int32 {
   if n <= 1 {
     return 1
   }
@@ -18,12 +18,12 @@ pub fn next_pow2(n : Int) -> Int {
 }
 
 ///|
-fn is_pow2(n : Int) -> Bool {
+fn is_pow2(n : Int32) -> Bool {
   n > 0 && (n & (n - 1)) == 0
 }
 
 ///|
-fn is_5smooth(n : Int) -> Bool {
+fn is_5smooth(n : Int32) -> Bool {
   if n <= 1 {
     return true
   }
@@ -42,9 +42,9 @@ fn is_5smooth(n : Int) -> Bool {
 
 ///|
 priv struct StockhamStage {
-  r : Int
-  s : Int
-  m : Int
+  r : Int32
+  s : Int32
+  m : Int32
   w_re : FixedArray[Double]
   w_im : FixedArray[Double]
 }
@@ -57,10 +57,10 @@ priv struct StockhamPlan {
 }
 
 ///|
-let cached_stockham_plans : Map[Int, StockhamPlan] = Map([])
+let cached_stockham_plans : Map[Int32, StockhamPlan] = Map([])
 
 ///|
-fn build_stockham_plan(n : Int) -> StockhamPlan {
+fn build_stockham_plan(n : Int32) -> StockhamPlan {
   let stages : Array[StockhamStage] = []
   let mut s = 1
   let mut rem = n
@@ -86,7 +86,7 @@ fn build_stockham_plan(n : Int) -> StockhamPlan {
         w_im.unsafe_set(j, @math.sin(a))
       }
     }
-    stages.push({ r, s, m, w_re, w_im })
+    stages.push({ r, s, m, w_re, w_im, })
     s = rs
     rem = m
   }
@@ -98,7 +98,7 @@ fn build_stockham_plan(n : Int) -> StockhamPlan {
 }
 
 ///|
-fn get_stockham_plan(n : Int) -> StockhamPlan {
+fn get_stockham_plan(n : Int32) -> StockhamPlan {
   if n <= 16384 {
     match cached_stockham_plans.get(n) {
       Some(p) => p
@@ -123,7 +123,7 @@ fn get_stockham_plan(n : Int) -> StockhamPlan {
 fn fft_stockham_5smooth_split(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  n : Int,
+  n : Int32,
   inverse : Bool,
 ) -> Unit {
   let plan = get_stockham_plan(n)
@@ -347,7 +347,7 @@ fn fft_stockham_5smooth_split(
 
 ///|
 priv struct BluesteinPlan {
-  m : Int
+  m : Int32
   pow2_plan : FftPlan
   ch_re : FixedArray[Double]
   ch_im : FixedArray[Double]
@@ -358,10 +358,10 @@ priv struct BluesteinPlan {
 }
 
 ///|
-let cached_bluestein_plans : Map[Int, BluesteinPlan] = Map([])
+let cached_bluestein_plans : Map[Int32, BluesteinPlan] = Map([])
 
 ///|
-fn build_bluestein_plan(n : Int) -> BluesteinPlan {
+fn build_bluestein_plan(n : Int32) -> BluesteinPlan {
   let m = next_pow2(2 * n - 1)
   let ch_re = FixedArray::make(n, 0.0)
   let ch_im = FixedArray::make(n, 0.0)
@@ -403,7 +403,7 @@ fn build_bluestein_plan(n : Int) -> BluesteinPlan {
 }
 
 ///|
-fn get_bluestein_plan(n : Int) -> BluesteinPlan {
+fn get_bluestein_plan(n : Int32) -> BluesteinPlan {
   if n <= 16384 {
     match cached_bluestein_plans.get(n) {
       Some(p) => p
@@ -428,7 +428,7 @@ fn get_bluestein_plan(n : Int) -> BluesteinPlan {
 fn fft_bluestein_split(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  n : Int,
+  n : Int32,
   inverse : Bool,
 ) -> Unit {
   let bp = get_bluestein_plan(n)
@@ -481,7 +481,7 @@ fn fft_bluestein_split(
 fn fft_split_general(
   re : FixedArray[Double],
   im : FixedArray[Double],
-  n : Int,
+  n : Int32,
   inverse : Bool,
 ) -> Unit {
   if n <= 1 {
@@ -502,7 +502,7 @@ fn fft_split_general(
 /// Uses half-length complex packing for all even `n` and cached quarter-wave twiddles for pow2 `n`.
 fn rfft_split_from_fixed(
   src : FixedArray[Double],
-  n : Int,
+  n : Int32,
   out_re : FixedArray[Double],
   out_im : FixedArray[Double],
   work_re : FixedArray[Double],
@@ -628,8 +628,8 @@ fn rfft_split_from_fixed(
 fn irfft_split_into_fixed(
   spec_re : FixedArray[Double],
   spec_im : FixedArray[Double],
-  spec_len : Int,
-  n : Int,
+  spec_len : Int32,
+  n : Int32,
   out : FixedArray[Double],
   work_re : FixedArray[Double],
   work_im : FixedArray[Double],
@@ -976,7 +976,7 @@ pub fn rfft(input : Array[Double]) -> Array[@complex.Complex] {
 /// and zero intermediate copy buffers for even power-of-2 lengths).
 pub fn irfft(
   spectrum : Array[@complex.Complex],
-  n? : Int,
+  n? : Int32,
 ) -> Array[Double] raise @numeric.NumericError {
   let m_in = spectrum.length()
   if m_in == 0 {
@@ -1047,11 +1047,17 @@ pub fn irfft(
     spec_re.unsafe_set(i, z.re)
     spec_im.unsafe_set(i, z.im)
   }
-  let work_len = if (out_len & 1) == 0 && m_in >= half + 1 { half } else { out_len }
+  let work_len = if (out_len & 1) == 0 && m_in >= half + 1 {
+    half
+  } else {
+    out_len
+  }
   let work_re = FixedArray::make(work_len, 0.0)
   let work_im = FixedArray::make(work_len, 0.0)
   let out_f = FixedArray::make(out_len, 0.0)
-  irfft_split_into_fixed(spec_re, spec_im, m_in, out_len, out_f, work_re, work_im)
+  irfft_split_into_fixed(
+    spec_re, spec_im, m_in, out_len, out_f, work_re, work_im,
+  )
   Array::makei(out_len, fn(i) { out_f.unsafe_get(i) })
 }
 
@@ -1081,8 +1087,16 @@ fn fft2_impl(
   let r_im = FixedArray::make(cols, 0.0)
   let row_pow2 = is_pow2(cols)
   let col_pow2 = is_pow2(rows)
-  let row_plan : FftPlan? = if row_pow2 { Some(get_cached_plan(cols)) } else { None }
-  let col_plan : FftPlan? = if col_pow2 { Some(get_cached_plan(rows)) } else { None }
+  let row_plan : FftPlan? = if row_pow2 {
+    Some(get_cached_plan(cols))
+  } else {
+    None
+  }
+  let col_plan : FftPlan? = if col_pow2 {
+    Some(get_cached_plan(rows))
+  } else {
+    None
+  }
   for r = 0; r < rows; r = r + 1 {
     let gr = grid.unsafe_get(r)
     match row_plan {
@@ -1138,7 +1152,9 @@ fn fft2_impl(
     }
     if inverse {
       for r = 0; r < rows; r = r + 1 {
-        out.unsafe_get(r).unsafe_set(
+        out
+        .unsafe_get(r)
+        .unsafe_set(
           c,
           @complex.Complex::new(
             c_re.unsafe_get(r) * scale,
@@ -1148,7 +1164,9 @@ fn fft2_impl(
       }
     } else {
       for r = 0; r < rows; r = r + 1 {
-        out.unsafe_get(r).unsafe_set(
+        out
+        .unsafe_get(r)
+        .unsafe_set(
           c,
           @complex.Complex::new(c_re.unsafe_get(r), c_im.unsafe_get(r)),
         )
@@ -1209,9 +1227,21 @@ fn fft3_impl(
   let total = nx * nyz
   let re = FixedArray::make(total, 0.0)
   let im = FixedArray::make(total, 0.0)
-  let plan_z : FftPlan? = if is_pow2(nz) { Some(get_cached_plan(nz)) } else { None }
-  let plan_y : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
-  let plan_x : FftPlan? = if is_pow2(nx) { Some(get_cached_plan(nx)) } else { None }
+  let plan_z : FftPlan? = if is_pow2(nz) {
+    Some(get_cached_plan(nz))
+  } else {
+    None
+  }
+  let plan_y : FftPlan? = if is_pow2(ny) {
+    Some(get_cached_plan(ny))
+  } else {
+    None
+  }
+  let plan_x : FftPlan? = if is_pow2(nx) {
+    Some(get_cached_plan(nx))
+  } else {
+    None
+  }
   let z_re = FixedArray::make(nz, 0.0)
   let z_im = FixedArray::make(nz, 0.0)
   // Pass 1: unpack + 1D FFT along z-axis (contiguous)
@@ -1313,7 +1343,10 @@ fn fft3_impl(
       }
       if inverse {
         for x = 0; x < nx; x = x + 1 {
-          out.unsafe_get(x).unsafe_get(y).unsafe_set(
+          out
+          .unsafe_get(x)
+          .unsafe_get(y)
+          .unsafe_set(
             z,
             @complex.Complex::new(
               x_re.unsafe_get(x) * scale,
@@ -1323,7 +1356,10 @@ fn fft3_impl(
         }
       } else {
         for x = 0; x < nx; x = x + 1 {
-          out.unsafe_get(x).unsafe_get(y).unsafe_set(
+          out
+          .unsafe_get(x)
+          .unsafe_get(y)
+          .unsafe_set(
             z,
             @complex.Complex::new(x_re.unsafe_get(x), x_im.unsafe_get(x)),
           )
@@ -1375,8 +1411,8 @@ pub fn[T] ifft_shift(xs : Array[T]) -> Array[T] {
 ///|
 /// Discrete Fourier Transform sample frequencies for length `n` and spacing `d`.
 pub fn fft_freq(
-  n : Int,
-  d? : Double = 1.0,
+  n : Int32,
+  d~ : Double = 1.0,
 ) -> Array[Double] raise @numeric.NumericError {
   if n <= 0 || d <= 0.0 {
     raise @numeric.InvalidInput("fft_freq: requires n > 0 and d > 0")
@@ -1395,8 +1431,8 @@ pub fn fft_freq(
 ///|
 /// Sample frequencies for `rfft` of length `n` and spacing `d`.
 pub fn rfft_freq(
-  n : Int,
-  d? : Double = 1.0,
+  n : Int32,
+  d~ : Double = 1.0,
 ) -> Array[Double] raise @numeric.NumericError {
   if n <= 0 || d <= 0.0 {
     raise @numeric.InvalidInput("rfft_freq: requires n > 0 and d > 0")
@@ -1408,7 +1444,7 @@ pub fn rfft_freq(
 
 ///|
 /// Hann window of length `n`.
-pub fn hann_window(n : Int) -> Array[Double] {
+pub fn hann_window(n : Int32) -> Array[Double] {
   if n <= 0 {
     return []
   }
@@ -1423,7 +1459,7 @@ pub fn hann_window(n : Int) -> Array[Double] {
 
 ///|
 /// Hamming window of length `n`.
-pub fn hamming_window(n : Int) -> Array[Double] {
+pub fn hamming_window(n : Int32) -> Array[Double] {
   if n <= 0 {
     return []
   }
@@ -1438,7 +1474,7 @@ pub fn hamming_window(n : Int) -> Array[Double] {
 
 ///|
 /// Blackman window of length `n`.
-pub fn blackman_window(n : Int) -> Array[Double] {
+pub fn blackman_window(n : Int32) -> Array[Double] {
   if n <= 0 {
     return []
   }
@@ -1455,7 +1491,7 @@ pub fn blackman_window(n : Int) -> Array[Double] {
 ///|
 /// Kaiser-Bessel window of length `n` with shape parameter `beta` (`beta=0` rectangular,
 /// `beta=5` ~Hamming, `beta=8.6` ~Blackman).
-pub fn kaiser_window(n : Int, beta : Double) -> Array[Double] {
+pub fn kaiser_window(n : Int32, beta : Double) -> Array[Double] {
   if n <= 0 {
     return []
   }

@@ -21,7 +21,7 @@ pub(all) enum BoxSize {
 /// Neighbor search hit: original point index and Euclidean (minimum-image) distance.
 #derive(Eq, Debug)
 pub(all) struct Neighbor {
-  index : Int
+  index : Int32
   distance : Double
 }
 
@@ -31,18 +31,18 @@ pub(all) struct Neighbor {
 /// order, with flat array nodes for zero-allocation traversal and fast periodic lattice search.
 pub struct KdTree {
   points : Array[Array[Double]]
-  dim : Int
+  dim : Int32
   box : Array[Double]? // None = open or lattice; Some(L) = orthogonal periodic box lengths
   lattice : @matrix.Mat3? // Some(H) for general 3D non-orthogonal crystal lattice (columns = a, b, c)
   lattice_inv : @matrix.Mat3?
-  priv n_points : Int
+  priv n_points : Int32
   priv coords_perm : FixedArray[Double] // tree-leaf order (n * dim) for cache-local leaf scans
-  priv perm : FixedArray[Int] // tree-leaf position -> original point index
+  priv perm : FixedArray[Int32] // tree-leaf position -> original point index
   priv box_flat : FixedArray[Double] // length dim when orthogonal periodic, else length 0
-  priv node_axis : FixedArray[Int] // >= 0: split axis, -1: leaf
+  priv node_axis : FixedArray[Int32] // >= 0: split axis, -1: leaf
   priv node_split : FixedArray[Double]
-  priv node_left : FixedArray[Int] // branch: left child index; leaf: start in perm
-  priv node_right : FixedArray[Int] // branch: right child index; leaf: end (exclusive) in perm
+  priv node_left : FixedArray[Int32] // branch: left child index; leaf: start in perm
+  priv node_right : FixedArray[Int32] // branch: right child index; leaf: end (exclusive) in perm
   priv bbox_min : FixedArray[Double] // length 3 when lattice is Some, else 0
   priv bbox_max : FixedArray[Double] // length 3 when lattice is Some, else 0
 }
@@ -50,22 +50,30 @@ pub struct KdTree {
 ///|
 fn wrap_coord(v : Double, box_len : Double) -> Double {
   let r = v - @math.floor(v / box_len) * box_len
-  if r >= box_len { 0.0 } else { r }
+  if r >= box_len {
+    0.0
+  } else {
+    r
+  }
 }
 
 ///|
 fn axis_dist_periodic(a : Double, b : Double, l : Double) -> Double {
   let d = (a - b).abs()
   let w = if d >= l { d - @math.floor(d / l) * l } else { d }
-  if w > 0.5 * l { l - w } else { w }
+  if w > 0.5 * l {
+    l - w
+  } else {
+    w
+  }
 }
 
 ///|
 fn flat_dist_sq(
   coords : FixedArray[Double],
-  idx : Int,
+  idx : Int32,
   q : FixedArray[Double],
-  dim : Int,
+  dim : Int32,
   box_flat : FixedArray[Double],
 ) -> Double {
   let off = idx * dim
@@ -76,8 +84,16 @@ fn flat_dist_sq(
       let ly = box_flat.unsafe_get(1)
       let lz = box_flat.unsafe_get(2)
       let dx = axis_dist_periodic(coords.unsafe_get(off), q.unsafe_get(0), lx)
-      let dy = axis_dist_periodic(coords.unsafe_get(off + 1), q.unsafe_get(1), ly)
-      let dz = axis_dist_periodic(coords.unsafe_get(off + 2), q.unsafe_get(2), lz)
+      let dy = axis_dist_periodic(
+        coords.unsafe_get(off + 1),
+        q.unsafe_get(1),
+        ly,
+      )
+      let dz = axis_dist_periodic(
+        coords.unsafe_get(off + 2),
+        q.unsafe_get(2),
+        lz,
+      )
       return dx * dx + dy * dy + dz * dz
     } else {
       let dx = coords.unsafe_get(off) - q.unsafe_get(0)
@@ -110,12 +126,12 @@ fn flat_dist_sq(
 /// element along coordinate `axis` directly on flat packed `coords` (`O(hi - lo)` even with duplicates).
 fn quickselect_axis_flat(
   coords : FixedArray[Double],
-  dim : Int,
-  indices : FixedArray[Int],
-  lo_in : Int,
-  hi_in : Int,
-  k : Int,
-  axis : Int,
+  dim : Int32,
+  indices : FixedArray[Int32],
+  lo_in : Int32,
+  hi_in : Int32,
+  k : Int32,
+  axis : Int32,
 ) -> Unit {
   let mut lo = lo_in
   let mut hi = hi_in
@@ -128,7 +144,8 @@ fn quickselect_axis_flat(
     let vmid = coords.unsafe_get(imid * dim + axis)
     let vhi = coords.unsafe_get(ihi * dim + axis)
     // Median-of-three pivot value
-    let piv_val = if (vlo <= vmid && vmid <= vhi) || (vhi <= vmid && vmid <= vlo) {
+    let piv_val = if (vlo <= vmid && vmid <= vhi) ||
+      (vhi <= vmid && vmid <= vlo) {
       vmid
     } else if (vmid <= vlo && vlo <= vhi) || (vhi <= vlo && vlo <= vmid) {
       vlo
@@ -166,10 +183,10 @@ fn quickselect_axis_flat(
 /// (SoA layout for 3D KD-Tree build: zero index multiplication and 3x higher cache density).
 fn quickselect_1d_soa(
   axis_vals : FixedArray[Double],
-  indices : FixedArray[Int],
-  lo_in : Int,
-  hi_in : Int,
-  k : Int,
+  indices : FixedArray[Int32],
+  lo_in : Int32,
+  hi_in : Int32,
+  k : Int32,
 ) -> Unit {
   let mut lo = lo_in
   let mut hi = hi_in
@@ -178,7 +195,8 @@ fn quickselect_1d_soa(
     let vlo = axis_vals.unsafe_get(indices.unsafe_get(lo))
     let vmid = axis_vals.unsafe_get(indices.unsafe_get(mid))
     let vhi = axis_vals.unsafe_get(indices.unsafe_get(hi))
-    let piv_val = if (vlo <= vmid && vmid <= vhi) || (vhi <= vmid && vmid <= vlo) {
+    let piv_val = if (vlo <= vmid && vmid <= vhi) ||
+      (vhi <= vmid && vmid <= vlo) {
       vmid
     } else if (vmid <= vlo && vlo <= vhi) || (vhi <= vlo && vlo <= vmid) {
       vlo
@@ -216,16 +234,16 @@ fn build_kd_flat_nodes_3d(
   xs : FixedArray[Double],
   ys : FixedArray[Double],
   zs : FixedArray[Double],
-  indices : FixedArray[Int],
-  lo : Int,
-  hi : Int,
-  depth : Int,
-  leaf_size : Int,
-  node_axis : Array[Int],
+  indices : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  depth : Int32,
+  leaf_size : Int32,
+  node_axis : Array[Int32],
   node_split : Array[Double],
-  node_left : Array[Int],
-  node_right : Array[Int],
-) -> Int {
+  node_left : Array[Int32],
+  node_right : Array[Int32],
+) -> Int32 {
   let my_id = node_axis.length()
   let n = hi - lo
   if n <= leaf_size {
@@ -245,12 +263,32 @@ fn build_kd_flat_nodes_3d(
   node_left.push(0)
   node_right.push(0)
   let left_id = build_kd_flat_nodes_3d(
-    xs, ys, zs, indices, lo, mid, depth + 1, leaf_size, node_axis, node_split,
-    node_left, node_right,
+    xs,
+    ys,
+    zs,
+    indices,
+    lo,
+    mid,
+    depth + 1,
+    leaf_size,
+    node_axis,
+    node_split,
+    node_left,
+    node_right,
   )
   let right_id = build_kd_flat_nodes_3d(
-    xs, ys, zs, indices, mid, hi, depth + 1, leaf_size, node_axis, node_split,
-    node_left, node_right,
+    xs,
+    ys,
+    zs,
+    indices,
+    mid,
+    hi,
+    depth + 1,
+    leaf_size,
+    node_axis,
+    node_split,
+    node_left,
+    node_right,
   )
   node_left[my_id] = left_id
   node_right[my_id] = right_id
@@ -260,17 +298,17 @@ fn build_kd_flat_nodes_3d(
 ///|
 fn build_kd_flat_nodes(
   coords : FixedArray[Double],
-  dim : Int,
-  indices : FixedArray[Int],
-  lo : Int,
-  hi : Int,
-  depth : Int,
-  leaf_size : Int,
-  node_axis : Array[Int],
+  dim : Int32,
+  indices : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  depth : Int32,
+  leaf_size : Int32,
+  node_axis : Array[Int32],
   node_split : Array[Double],
-  node_left : Array[Int],
-  node_right : Array[Int],
-) -> Int {
+  node_left : Array[Int32],
+  node_right : Array[Int32],
+) -> Int32 {
   let my_id = node_axis.length()
   let n = hi - lo
   if n <= leaf_size {
@@ -289,12 +327,30 @@ fn build_kd_flat_nodes(
   node_left.push(0)
   node_right.push(0)
   let left_id = build_kd_flat_nodes(
-    coords, dim, indices, lo, mid, depth + 1, leaf_size, node_axis, node_split,
-    node_left, node_right,
+    coords,
+    dim,
+    indices,
+    lo,
+    mid,
+    depth + 1,
+    leaf_size,
+    node_axis,
+    node_split,
+    node_left,
+    node_right,
   )
   let right_id = build_kd_flat_nodes(
-    coords, dim, indices, mid, hi, depth + 1, leaf_size, node_axis, node_split,
-    node_left, node_right,
+    coords,
+    dim,
+    indices,
+    mid,
+    hi,
+    depth + 1,
+    leaf_size,
+    node_axis,
+    node_split,
+    node_left,
+    node_right,
   )
   node_left[my_id] = left_id
   node_right[my_id] = right_id
@@ -302,6 +358,7 @@ fn build_kd_flat_nodes(
 }
 
 ///|
+
 ///|
 /// 3D LLL (Lenstra–Lenstra–Lovász) unimodular lattice basis reduction on column vectors of `Mat3`.
 /// Produces a nearly orthogonal basis spanning the exact same 3D Bravais lattice, ensuring that
@@ -364,15 +421,21 @@ fn lll_reduce_mat3(h : @matrix.Mat3) -> @matrix.Mat3 {
     }
   }
   @matrix.Mat3::new(
-    b[0].x, b[1].x, b[2].x,
-    b[0].y, b[1].y, b[2].y,
-    b[0].z, b[1].z, b[2].z,
+    b[0].x,
+    b[1].x,
+    b[2].x,
+    b[0].y,
+    b[1].y,
+    b[2].y,
+    b[0].z,
+    b[1].z,
+    b[2].z,
   )
 }
 
 ///|
 fn resolve_box_config(
-  dim : Int,
+  dim : Int32,
   boxsize : BoxSize,
 ) -> (Array[Double]?, FixedArray[Double], @matrix.Mat3?, @matrix.Mat3?) raise @numeric.NumericError {
   match boxsize {
@@ -391,7 +454,9 @@ fn resolve_box_config(
       for d = 0; d < dim; d = d + 1 {
         let l = ls[d]
         if l <= 0.0 {
-          raise @numeric.InvalidInput("KdTree: periodic box lengths must be > 0")
+          raise @numeric.InvalidInput(
+            "KdTree: periodic box lengths must be > 0",
+          )
         }
         bf.unsafe_set(d, l)
       }
@@ -399,7 +464,9 @@ fn resolve_box_config(
     }
     Lattice(h) => {
       if dim != 3 {
-        raise @numeric.InvalidDimension("KdTree: BoxSize::Lattice requires 3D points")
+        raise @numeric.InvalidDimension(
+          "KdTree: BoxSize::Lattice requires 3D points",
+        )
       }
       let _ = h.inv()
       let h_red = lll_reduce_mat3(h)
@@ -411,21 +478,21 @@ fn resolve_box_config(
 ///|
 fn finalize_kdtree_from_wrapped(
   coords : FixedArray[Double],
-  n : Int,
-  dim : Int,
+  n : Int32,
+  dim : Int32,
   box : Array[Double]?,
   box_flat : FixedArray[Double],
   lattice : @matrix.Mat3?,
   lattice_inv : @matrix.Mat3?,
-  leaf_size : Int,
+  leaf_size : Int32,
   points : Array[Array[Double]],
 ) -> KdTree {
   let perm = FixedArray::makei(n, fn(i) { i })
   let est_nodes = if n / leaf_size > 1 { 2 * (n / leaf_size) + 4 } else { 4 }
-  let na : Array[Int] = Array(capacity=est_nodes)
+  let na : Array[Int32] = Array(capacity=est_nodes)
   let ns : Array[Double] = Array(capacity=est_nodes)
-  let nl : Array[Int] = Array(capacity=est_nodes)
-  let nr : Array[Int] = Array(capacity=est_nodes)
+  let nl : Array[Int32] = Array(capacity=est_nodes)
+  let nr : Array[Int32] = Array(capacity=est_nodes)
   if dim == 3 {
     let xs = FixedArray::make(n, 0.0)
     let ys = FixedArray::make(n, 0.0)
@@ -476,12 +543,24 @@ fn finalize_kdtree_from_wrapped(
         let x = coords.unsafe_get(off)
         let y = coords.unsafe_get(off + 1)
         let z = coords.unsafe_get(off + 2)
-        if x < bmin.unsafe_get(0) { bmin.unsafe_set(0, x) }
-        if x > bmax.unsafe_get(0) { bmax.unsafe_set(0, x) }
-        if y < bmin.unsafe_get(1) { bmin.unsafe_set(1, y) }
-        if y > bmax.unsafe_get(1) { bmax.unsafe_set(1, y) }
-        if z < bmin.unsafe_get(2) { bmin.unsafe_set(2, z) }
-        if z > bmax.unsafe_get(2) { bmax.unsafe_set(2, z) }
+        if x < bmin.unsafe_get(0) {
+          bmin.unsafe_set(0, x)
+        }
+        if x > bmax.unsafe_get(0) {
+          bmax.unsafe_set(0, x)
+        }
+        if y < bmin.unsafe_get(1) {
+          bmin.unsafe_set(1, y)
+        }
+        if y > bmax.unsafe_get(1) {
+          bmax.unsafe_set(1, y)
+        }
+        if z < bmin.unsafe_get(2) {
+          bmin.unsafe_set(2, z)
+        }
+        if z > bmax.unsafe_get(2) {
+          bmax.unsafe_set(2, z)
+        }
       }
       (bmin, bmax)
     }
@@ -511,9 +590,9 @@ fn finalize_kdtree_from_wrapped(
 /// (avoids allocating `n` separate coordinate arrays; ideal for crystal neighbor search).
 pub fn KdTree::from_flat(
   raw_coords : FixedArray[Double],
-  dim : Int,
-  boxsize? : BoxSize = BoxSize::Open,
-  leaf_size? : Int = 16,
+  dim : Int32,
+  boxsize~ : BoxSize = BoxSize::Open,
+  leaf_size~ : Int32 = 16,
 ) -> KdTree raise @numeric.NumericError {
   if dim <= 0 {
     raise @numeric.InvalidDimension("KdTree::from_flat: dim must be positive")
@@ -568,7 +647,15 @@ pub fn KdTree::from_flat(
       }
   }
   finalize_kdtree_from_wrapped(
-    coords, n, dim, box, box_flat, lattice, lattice_inv, leaf_size, [],
+    coords,
+    n,
+    dim,
+    box,
+    box_flat,
+    lattice,
+    lattice_inv,
+    leaf_size,
+    [],
   )
 }
 
@@ -576,8 +663,8 @@ pub fn KdTree::from_flat(
 /// Builds a KD-Tree over `points` with optional periodic `boxsize` (`Open`, `Uniform(L)`, `Orthogonal(Ls)`, or `Lattice(Mat3)`).
 pub fn KdTree::new(
   points : Array[Array[Double]],
-  boxsize? : BoxSize = BoxSize::Open,
-  leaf_size? : Int = 16,
+  boxsize~ : BoxSize = BoxSize::Open,
+  leaf_size~ : Int32 = 16,
 ) -> KdTree raise @numeric.NumericError {
   if points.is_empty() {
     raise @numeric.InvalidInput("KdTree::new: empty point set")
@@ -598,7 +685,9 @@ pub fn KdTree::new(
       for i = 0; i < n; i = i + 1 {
         let p = points.unsafe_get(i)
         if p.length() != 3 {
-          raise @numeric.InvalidDimension("KdTree::new: ragged point at index \{i}")
+          raise @numeric.InvalidDimension(
+            "KdTree::new: ragged point at index \{i}",
+          )
         }
         let f = hi.mul_vec3(
           @vector.Vec3::new(p.unsafe_get(0), p.unsafe_get(1), p.unsafe_get(2)),
@@ -620,7 +709,9 @@ pub fn KdTree::new(
         for i = 0; i < n; i = i + 1 {
           let p = points.unsafe_get(i)
           if p.length() != dim {
-            raise @numeric.InvalidDimension("KdTree::new: ragged point at index \{i}")
+            raise @numeric.InvalidDimension(
+              "KdTree::new: ragged point at index \{i}",
+            )
           }
           let off = i * dim
           let row = Array::make(dim, 0.0)
@@ -635,7 +726,9 @@ pub fn KdTree::new(
         for i = 0; i < n; i = i + 1 {
           let p = points.unsafe_get(i)
           if p.length() != dim {
-            raise @numeric.InvalidDimension("KdTree::new: ragged point at index \{i}")
+            raise @numeric.InvalidDimension(
+              "KdTree::new: ragged point at index \{i}",
+            )
           }
           let off = i * dim
           for d = 0; d < dim; d = d + 1 {
@@ -693,9 +786,9 @@ fn bbox_dist_sq_3d(
 ///|
 /// Inserts `(idx, d2)` into sorted top-`max_k` list `best`, deduplicating by `idx` when `dedup` is true.
 fn knn_insert_best(
-  best : Array[(Int, Double)],
-  max_k : Int,
-  idx : Int,
+  best : Array[(Int32, Double)],
+  max_k : Int32,
+  idx : Int32,
   d2 : Double,
   dedup : Bool,
 ) -> Unit {
@@ -739,9 +832,9 @@ fn kdtree_knn_3d_open(
   qx : Double,
   qy : Double,
   qz : Double,
-  max_k : Int,
-  best : Array[(Int, Double)],
-  st_node : FixedArray[Int],
+  max_k : Int32,
+  best : Array[(Int32, Double)],
+  st_node : FixedArray[Int32],
   st_d2 : FixedArray[Double],
   dedup : Bool,
 ) -> Unit {
@@ -809,8 +902,8 @@ fn kdtree_radius_3d_open(
   qy : Double,
   qz : Double,
   r2 : Double,
-  hits : Array[(Int, Double)],
-  st_node : FixedArray[Int],
+  hits : Array[(Int32, Double)],
+  st_node : FixedArray[Int32],
 ) -> Unit {
   let coords_p = self.coords_perm
   let perm = self.perm
@@ -863,8 +956,8 @@ fn kdtree_radius_indices_3d_open(
   qy : Double,
   qz : Double,
   r2 : Double,
-  hits : Array[Int],
-  st_node : FixedArray[Int],
+  hits : Array[Int32],
+  st_node : FixedArray[Int32],
 ) -> Unit {
   let coords_p = self.coords_perm
   let perm = self.perm
@@ -937,7 +1030,7 @@ fn wrap_lattice_query(
 pub fn KdTree::knn(
   self : KdTree,
   query : Array[Double],
-  k : Int,
+  k : Int32,
 ) -> Array[Neighbor] raise @numeric.NumericError {
   if query.length() != self.dim {
     raise @numeric.InvalidDimension("KdTree::knn: query dimension mismatch")
@@ -952,9 +1045,11 @@ pub fn KdTree::knn(
   match (self.lattice, self.lattice_inv) {
     (Some(h), Some(hi)) => {
       let (q0x, q0y, q0z) = wrap_lattice_query(query, h, hi)
-      let best : Array[(Int, Double)] = []
+      let best : Array[(Int32, Double)] = []
       // Query central cell (0,0,0) first to tighten best_d2 immediately
-      kdtree_knn_3d_open(self, q0x, q0y, q0z, max_k, best, st_node, st_d2, false)
+      kdtree_knn_3d_open(
+        self, q0x, q0y, q0z, max_k, best, st_node, st_d2, false,
+      )
       // Query remaining 26 periodic shifts, pruning any shift whose AABB distance exceeds worst_d2
       let bmin = self.bbox_min
       let bmax = self.bbox_max
@@ -984,13 +1079,13 @@ pub fn KdTree::knn(
           }
         }
       }
-      return best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+      return best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
     }
     _ => ()
   }
   let has_box = self.box_flat.length() == self.dim
   if self.dim == 3 && !has_box {
-    let best : Array[(Int, Double)] = []
+    let best : Array[(Int32, Double)] = []
     kdtree_knn_3d_open(
       self,
       query.unsafe_get(0),
@@ -1002,7 +1097,7 @@ pub fn KdTree::knn(
       st_d2,
       false,
     )
-    return best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+    return best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
   }
   let q = FixedArray::makei(self.dim, fn(d) {
     if has_box {
@@ -1011,7 +1106,7 @@ pub fn KdTree::knn(
       query.unsafe_get(d)
     }
   })
-  let best : Array[(Int, Double)] = []
+  let best : Array[(Int32, Double)] = []
   let coords_p = self.coords_perm
   let perm = self.perm
   let n_axis = self.node_axis
@@ -1056,7 +1151,11 @@ pub fn KdTree::knn(
         let l = self.box_flat.unsafe_get(axis)
         let d_split = axis_dist_periodic(qv, split, l)
         let d_edge = axis_dist_periodic(qv, 0.0, l)
-        if d_split < d_edge { d_split } else { d_edge }
+        if d_split < d_edge {
+          d_split
+        } else {
+          d_edge
+        }
       } else {
         diff.abs()
       }
@@ -1068,7 +1167,7 @@ pub fn KdTree::knn(
       sp += 1
     }
   }
-  best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+  best.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
 }
 
 ///|
@@ -1078,7 +1177,7 @@ pub fn KdTree::radius_search_indices(
   self : KdTree,
   query : Array[Double],
   radius : Double,
-) -> Array[Int] raise @numeric.NumericError {
+) -> Array[Int32] raise @numeric.NumericError {
   if query.length() != self.dim {
     raise @numeric.InvalidDimension(
       "KdTree::radius_search_indices: query dimension mismatch",
@@ -1088,7 +1187,7 @@ pub fn KdTree::radius_search_indices(
     return []
   }
   let r2 = radius * radius
-  let hits : Array[Int] = []
+  let hits : Array[Int32] = []
   let st_node = FixedArray::make(64, 0)
   match (self.lattice, self.lattice_inv) {
     (Some(h), Some(hi)) => {
@@ -1117,7 +1216,7 @@ pub fn KdTree::radius_search_indices(
       }
       if shifts_visited > 1 && hits.length() > 1 {
         hits.sort()
-        let unique : Array[Int] = [hits[0]]
+        let unique : Array[Int32] = [hits[0]]
         for i = 1; i < hits.length(); i = i + 1 {
           if hits[i] != hits[i - 1] {
             unique.push(hits[i])
@@ -1182,7 +1281,11 @@ pub fn KdTree::radius_search_indices(
         let l = self.box_flat.unsafe_get(axis)
         let d_split = axis_dist_periodic(qv, split, l)
         let d_edge = axis_dist_periodic(qv, 0.0, l)
-        if d_split < d_edge { d_split } else { d_edge }
+        if d_split < d_edge {
+          d_split
+        } else {
+          d_edge
+        }
       } else {
         diff.abs()
       }
@@ -1205,7 +1308,9 @@ pub fn KdTree::radius_search(
   radius : Double,
 ) -> Array[Neighbor] raise @numeric.NumericError {
   if query.length() != self.dim {
-    raise @numeric.InvalidDimension("KdTree::radius_search: query dimension mismatch")
+    raise @numeric.InvalidDimension(
+      "KdTree::radius_search: query dimension mismatch",
+    )
   }
   if radius < 0.0 {
     return []
@@ -1217,7 +1322,7 @@ pub fn KdTree::radius_search(
       let (q0x, q0y, q0z) = wrap_lattice_query(query, h, hi)
       let bmin = self.bbox_min
       let bmax = self.bbox_max
-      let raw_hits : Array[(Int, Double)] = []
+      let raw_hits : Array[(Int32, Double)] = []
       let mut shifts_visited = 0
       for sx = -1; sx <= 1; sx = sx + 1 {
         let fx = sx.to_double()
@@ -1232,9 +1337,7 @@ pub fn KdTree::radius_search(
               continue
             }
             shifts_visited += 1
-            kdtree_radius_3d_open(
-              self, qs_x, qs_y, qs_z, r2, raw_hits, st_node,
-            )
+            kdtree_radius_3d_open(self, qs_x, qs_y, qs_z, r2, raw_hits, st_node)
           }
         }
       }
@@ -1250,7 +1353,7 @@ pub fn KdTree::radius_search(
             0
           }
         })
-        let dedup : Array[(Int, Double)] = [raw_hits[0]]
+        let dedup : Array[(Int32, Double)] = [raw_hits[0]]
         for i = 1; i < raw_hits.length(); i = i + 1 {
           if raw_hits[i].0 != raw_hits[i - 1].0 {
             dedup.push(raw_hits[i])
@@ -1261,14 +1364,20 @@ pub fn KdTree::radius_search(
         raw_hits
       }
       hits.sort_by(fn(a, b) {
-        if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 }
+        if a.1 < b.1 {
+          -1
+        } else if a.1 > b.1 {
+          1
+        } else {
+          0
+        }
       })
-      return hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+      return hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
     }
     _ => ()
   }
   let has_box = self.box_flat.length() == self.dim
-  let hits : Array[(Int, Double)] = []
+  let hits : Array[(Int32, Double)] = []
   if self.dim == 3 && !has_box {
     kdtree_radius_3d_open(
       self,
@@ -1280,9 +1389,15 @@ pub fn KdTree::radius_search(
       st_node,
     )
     hits.sort_by(fn(a, b) {
-      if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 }
+      if a.1 < b.1 {
+        -1
+      } else if a.1 > b.1 {
+        1
+      } else {
+        0
+      }
     })
-    return hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+    return hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
   }
   let q = FixedArray::makei(self.dim, fn(d) {
     if has_box {
@@ -1325,7 +1440,11 @@ pub fn KdTree::radius_search(
         let l = self.box_flat.unsafe_get(axis)
         let d_split = axis_dist_periodic(qv, split, l)
         let d_edge = axis_dist_periodic(qv, 0.0, l)
-        if d_split < d_edge { d_split } else { d_edge }
+        if d_split < d_edge {
+          d_split
+        } else {
+          d_edge
+        }
       } else {
         diff.abs()
       }
@@ -1337,8 +1456,16 @@ pub fn KdTree::radius_search(
       sp += 1
     }
   }
-  hits.sort_by(fn(a, b) { if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 } })
-  hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt() } })
+  hits.sort_by(fn(a, b) {
+    if a.1 < b.1 {
+      -1
+    } else if a.1 > b.1 {
+      1
+    } else {
+      0
+    }
+  })
+  hits.map(fn(pair) { { index: pair.0, distance: pair.1.sqrt(), } })
 }
 
 ///|
@@ -1349,7 +1476,7 @@ fn cross2d(o : @vector.Vec2, a : @vector.Vec2, b : @vector.Vec2) -> Double {
 ///|
 /// 2D Convex Hull via Andrew's Monotone Chain (`O(N log N)`).
 /// Returns vertex indices in counter-clockwise order.
-pub fn convex_hull_2d(points : Array[@vector.Vec2]) -> Array[Int] {
+pub fn convex_hull_2d(points : Array[@vector.Vec2]) -> Array[Int32] {
   let n = points.length()
   if n <= 1 {
     return Array::makei(n, fn(i) { i })
@@ -1370,29 +1497,29 @@ pub fn convex_hull_2d(points : Array[@vector.Vec2]) -> Array[Int] {
       0
     }
   })
-  let lower : Array[Int] = []
+  let lower : Array[Int32] = []
   for idx in order {
     while lower.length() >= 2 &&
-      cross2d(
-        points[lower[lower.length() - 2]],
-        points[lower[lower.length() - 1]],
-        points[idx],
-      ) <=
-      0.0 {
+          cross2d(
+            points[lower[lower.length() - 2]],
+            points[lower[lower.length() - 1]],
+            points[idx],
+          ) <=
+          0.0 {
       ignore(lower.pop())
     }
     lower.push(idx)
   }
-  let upper : Array[Int] = []
+  let upper : Array[Int32] = []
   for k = n - 1; k >= 0; k = k - 1 {
     let idx = order[k]
     while upper.length() >= 2 &&
-      cross2d(
-        points[upper[upper.length() - 2]],
-        points[upper[upper.length() - 1]],
-        points[idx],
-      ) <=
-      0.0 {
+          cross2d(
+            points[upper[upper.length() - 2]],
+            points[upper[upper.length() - 1]],
+            points[idx],
+          ) <=
+          0.0 {
       ignore(upper.pop())
     }
     upper.push(idx)
@@ -1439,7 +1566,7 @@ fn circumcircle(
 /// Returns counter-clockwise triangle index triples `(i, j, k)`.
 pub fn delaunay_2d(
   points : Array[@vector.Vec2],
-) -> Array[(Int, Int, Int)] raise @numeric.NumericError {
+) -> Array[(Int32, Int32, Int32)] raise @numeric.NumericError {
   let n = points.length()
   if n < 3 {
     raise @numeric.InvalidInput("delaunay_2d: requires at least 3 points")
@@ -1449,10 +1576,18 @@ pub fn delaunay_2d(
   let mut min_y = points[0].y
   let mut max_y = points[0].y
   for p in points {
-    if p.x < min_x { min_x = p.x }
-    if p.x > max_x { max_x = p.x }
-    if p.y < min_y { min_y = p.y }
-    if p.y > max_y { max_y = p.y }
+    if p.x < min_x {
+      min_x = p.x
+    }
+    if p.x > max_x {
+      max_x = p.x
+    }
+    if p.y < min_y {
+      min_y = p.y
+    }
+    if p.y > max_y {
+      max_y = p.y
+    }
   }
   let dx = max_x - min_x
   let dy = max_y - min_y
@@ -1479,20 +1614,26 @@ pub fn delaunay_2d(
   order.sort_by(fn(i, j) {
     let xi = px_arr.unsafe_get(i)
     let xj = px_arr.unsafe_get(j)
-    if xi < xj { -1 } else if xi > xj { 1 } else { 0 }
+    if xi < xj {
+      -1
+    } else if xi > xj {
+      1
+    } else {
+      0
+    }
   })
   // Flat SoA active triangle storage with in-place swap-remove (no per-point copying)
   let cap = 2 * n + 16
-  let ta : Array[Int] = Array(capacity=cap)
-  let tb : Array[Int] = Array(capacity=cap)
-  let tc : Array[Int] = Array(capacity=cap)
+  let ta : Array[Int32] = Array(capacity=cap)
+  let tb : Array[Int32] = Array(capacity=cap)
+  let tc : Array[Int32] = Array(capacity=cap)
   let tux : Array[Double] = Array(capacity=cap)
   let tuy : Array[Double] = Array(capacity=cap)
   let tr2 : Array[Double] = Array(capacity=cap)
   let tmax_x : Array[Double] = Array(capacity=cap)
   let tvalid : Array[Bool] = Array(capacity=cap)
   let mut n_act = 0
-  let push_tri = fn(a : Int, b : Int, c : Int) {
+  let push_tri = fn(a : Int32, b : Int32, c : Int32) {
     let ax = px_arr.unsafe_get(a)
     let ay = py_arr.unsafe_get(a)
     let bx = px_arr.unsafe_get(b)
@@ -1533,12 +1674,12 @@ pub fn delaunay_2d(
     n_act += 1
   }
   push_tri(n, n + 1, n + 2)
-  let completed : Array[(Int, Int, Int)] = Array(capacity=2 * n)
+  let completed : Array[(Int32, Int32, Int32)] = Array(capacity=2 * n)
   // Reusable edge scratch arrays (unboxed) for cavity boundary extraction
-  let elo : Array[Int] = Array(capacity=64)
-  let ehi : Array[Int] = Array(capacity=64)
-  let eu : Array[Int] = Array(capacity=64)
-  let ev : Array[Int] = Array(capacity=64)
+  let elo : Array[Int32] = Array(capacity=64)
+  let ehi : Array[Int32] = Array(capacity=64)
+  let eu : Array[Int32] = Array(capacity=64)
+  let ev : Array[Int32] = Array(capacity=64)
   let eps = 1.0e-12
   for oi = 0; oi < n; oi = oi + 1 {
     let pi = order.unsafe_get(oi)
@@ -1577,7 +1718,7 @@ pub fn delaunay_2d(
           let b = tb.unsafe_get(idx)
           let c = tc.unsafe_get(idx)
           // Push 3 edges into reusable scratch buffers
-          let add_edge = fn(u : Int, v : Int) {
+          let add_edge = fn(u : Int32, v : Int32) {
             let lo = if u < v { u } else { v }
             let hi = if u < v { v } else { u }
             if ne < elo.length() {
@@ -1622,10 +1763,10 @@ pub fn delaunay_2d(
         let kv = ev.unsafe_get(i)
         let mut j = i - 1
         while j >= 0 &&
-          (
-            elo.unsafe_get(j) > klo ||
-            (elo.unsafe_get(j) == klo && ehi.unsafe_get(j) > khi)
-          ) {
+              (
+                elo.unsafe_get(j) > klo ||
+                (elo.unsafe_get(j) == klo && ehi.unsafe_get(j) > khi)
+              ) {
           elo[j + 1] = elo.unsafe_get(j)
           ehi[j + 1] = ehi.unsafe_get(j)
           eu[j + 1] = eu.unsafe_get(j)
@@ -1647,10 +1788,10 @@ pub fn delaunay_2d(
           let kv = ev.unsafe_get(i)
           let mut j = i - gap
           while j >= 0 &&
-            (
-              elo.unsafe_get(j) > klo ||
-              (elo.unsafe_get(j) == klo && ehi.unsafe_get(j) > khi)
-            ) {
+                (
+                  elo.unsafe_get(j) > klo ||
+                  (elo.unsafe_get(j) == klo && ehi.unsafe_get(j) > khi)
+                ) {
             elo[j + gap] = elo.unsafe_get(j)
             ehi[j + gap] = ehi.unsafe_get(j)
             eu[j + gap] = eu.unsafe_get(j)
@@ -1670,9 +1811,7 @@ pub fn delaunay_2d(
       let clo = elo.unsafe_get(i)
       let chi = ehi.unsafe_get(i)
       let mut j = i + 1
-      while j < ne &&
-        elo.unsafe_get(j) == clo &&
-        ehi.unsafe_get(j) == chi {
+      while j < ne && elo.unsafe_get(j) == clo && ehi.unsafe_get(j) == chi {
         j += 1
       }
       if j == i + 1 {
@@ -1707,8 +1846,8 @@ pub fn delaunay_2d(
 #derive(Debug)
 pub struct Voronoi2D {
   vertices : Array[@vector.Vec2]
-  ridges : Array[(Int, Int)] // pairs of Voronoi vertex indices (finite edges)
-  triangles : Array[(Int, Int, Int)]
+  ridges : Array[(Int32, Int32)] // pairs of Voronoi vertex indices (finite edges)
+  triangles : Array[(Int32, Int32, Int32)]
 }
 
 ///|
@@ -1720,7 +1859,7 @@ pub fn voronoi_2d(
   let tris = delaunay_2d(points)
   let nt = tris.length()
   let verts : Array[@vector.Vec2] = Array(capacity=nt)
-  let edge_list : Array[(Int, Int, Int)] = Array(capacity=3 * nt)
+  let edge_list : Array[(Int32, Int32, Int32)] = Array(capacity=3 * nt)
   for i = 0; i < nt; i = i + 1 {
     let (a, b, c) = tris.unsafe_get(i)
     match circumcircle(points[a], points[b], points[c]) {
@@ -1740,7 +1879,7 @@ pub fn voronoi_2d(
       x.2 - y.2
     }
   })
-  let ridges : Array[(Int, Int)] = []
+  let ridges : Array[(Int32, Int32)] = []
   let ne = edge_list.length()
   let mut k = 0
   while k + 1 < ne {
@@ -1753,5 +1892,5 @@ pub fn voronoi_2d(
       k += 1
     }
   }
-  { vertices: verts, ridges, triangles: tris }
+  { vertices: verts, ridges, triangles: tris, }
 }

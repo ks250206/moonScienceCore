@@ -20,7 +20,9 @@ test "stats: numerically stable math primitives" {
   assert_true(@numeric.approx_eq(@stats.sigmoid(0.0), 0.5, atol=1.0e-12))
   assert_true(@numeric.approx_eq(@stats.sigmoid(500.0), 1.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(@stats.sigmoid(-500.0), 0.0, atol=1.0e-12))
-  assert_true(@numeric.approx_eq(@stats.softplus(0.0), @numeric.LN_2, atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(@stats.softplus(0.0), @numeric.LN_2, atol=1.0e-12),
+  )
   assert_true(@numeric.approx_eq(@stats.softplus(500.0), 500.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(@stats.softplus(-500.0), 0.0, atol=1.0e-12))
 
@@ -33,7 +35,9 @@ test "stats: numerically stable math primitives" {
     entropy -= p * @math.ln(p)
   }
   assert_true(@numeric.approx_eq(ce, entropy, atol=1.0e-12))
-  assert_true(@numeric.approx_eq(@stats.kl_divergence(probs, probs), 0.0, atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(@stats.kl_divergence(probs, probs), 0.0, atol=1.0e-12),
+  )
   let q = [0.5, 0.3, 0.2]
   let kl = @stats.kl_divergence(probs, q)
   assert_true(kl > 0.0)
@@ -96,7 +100,7 @@ test "stats::fast_ica separates mixed non-Gaussian sources" {
     let t = i.to_double() / 50.0
     // Sine wave and periodic sawtooth wave (super/sub-Gaussian independent sources)
     s1[i] = @math.sin(2.0 * t)
-    let phase = (t * 0.7) - @math.floor(t * 0.7)
+    let phase = t * 0.7 - @math.floor(t * 0.7)
     s2[i] = 2.0 * phase - 1.0
   }
   // Mixing matrix A = [[1.0, 0.6], [0.4, 1.2]]
@@ -160,8 +164,16 @@ test "stats::krr_fit nonlinear regression" {
 test "stats::logistic_regression_fit binary and multinomial" {
   // Binary linearly separable dataset
   let x_bin = @matrix.Matrix::from_rows([
-    [-2.5, -1.0], [-2.0, -0.5], [-1.8, 0.2], [-1.2, -1.5], [-1.5, 0.5],
-    [1.5, 0.8], [2.0, 1.2], [2.4, -0.3], [1.8, 1.5], [2.2, 0.4],
+    [-2.5, -1.0],
+    [-2.0, -0.5],
+    [-1.8, 0.2],
+    [-1.2, -1.5],
+    [-1.5, 0.5],
+    [1.5, 0.8],
+    [2.0, 1.2],
+    [2.4, -0.3],
+    [1.8, 1.5],
+    [2.2, 0.4],
   ])
   let y_bin = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
   let bin_model = @stats.logistic_regression_fit(x_bin, y_bin, alpha=0.1)
@@ -172,7 +184,11 @@ test "stats::logistic_regression_fit binary and multinomial" {
   assert_eq(bin_probs.cols(), 2)
   for i = 0; i < 10; i = i + 1 {
     assert_true(
-      @numeric.approx_eq(bin_probs.get(i, 0) + bin_probs.get(i, 1), 1.0, atol=1.0e-12),
+      @numeric.approx_eq(
+        bin_probs.get(i, 0) + bin_probs.get(i, 1),
+        1.0,
+        atol=1.0e-12,
+      ),
     )
   }
   let bin_pred = bin_model.predict(x_bin)
@@ -180,9 +196,18 @@ test "stats::logistic_regression_fit binary and multinomial" {
 
   // 3-class multinomial dataset
   let x_multi = @matrix.Matrix::from_rows([
-    [-3.0, 0.0], [-2.5, 0.5], [-2.8, -0.4], [-2.2, 0.1],
-    [0.0, 3.0], [0.4, 2.6], [-0.3, 2.8], [0.2, 2.4],
-    [3.0, -1.0], [2.6, -0.6], [2.8, -1.3], [2.4, -0.8],
+    [-3.0, 0.0],
+    [-2.5, 0.5],
+    [-2.8, -0.4],
+    [-2.2, 0.1],
+    [0.0, 3.0],
+    [0.4, 2.6],
+    [-0.3, 2.8],
+    [0.2, 2.4],
+    [3.0, -1.0],
+    [2.6, -0.6],
+    [2.8, -1.3],
+    [2.4, -0.8],
   ])
   let y_multi = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]
   let multi_model = @stats.logistic_regression_fit(x_multi, y_multi, alpha=0.1)
@@ -210,9 +235,15 @@ test "stats: scalers, cross-validation, and evaluation metrics" {
   // StandardScaler
   let std_s = @stats.StandardScaler::fit(x)
   let x_std = std_s.transform(x)
-  assert_true(@numeric.approx_eq(@stats.mean(x_std.get_col(0)), 0.0, atol=1.0e-12))
   assert_true(
-    @numeric.approx_eq(@stats.std_dev(x_std.get_col(0), ddof=0), 1.0, atol=1.0e-12),
+    @numeric.approx_eq(@stats.mean(x_std.get_col(0)), 0.0, atol=1.0e-12),
+  )
+  assert_true(
+    @numeric.approx_eq(
+      @stats.std_dev(x_std.get_col(0), ddof=0),
+      1.0,
+      atol=1.0e-12,
+    ),
   )
   let x_std_inv = std_s.inverse_transform(x_std)
   assert_true(x_std_inv.approx_eq(x, atol=1.0e-11))
@@ -254,16 +285,38 @@ test "stats: scalers, cross-validation, and evaluation metrics" {
     let mut c0 = 0
     let mut c1 = 0
     for idx in te {
-      if labels[idx] == 0 { c0 += 1 } else { c1 += 1 }
+      if labels[idx] == 0 {
+        c0 += 1
+      } else {
+        c1 += 1
+      }
     }
     assert_eq(c0, 2)
     assert_eq(c1, 2)
   }
 
   // Metrics
-  assert_true(@numeric.approx_eq(@stats.mae_score([1.0, 2.0, 3.0], [1.5, 2.5, 2.5]), 0.5, atol=1.0e-12))
-  assert_true(@numeric.approx_eq(@stats.rmse_score([1.0, 2.0], [2.0, 4.0]), 2.5.sqrt(), atol=1.0e-12))
-  assert_true(@numeric.approx_eq(@stats.f1_score([1, 1, 0, 0], [1, 0, 1, 0]), 0.5, atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(
+      @stats.mae_score([1.0, 2.0, 3.0], [1.5, 2.5, 2.5]),
+      0.5,
+      atol=1.0e-12,
+    ),
+  )
+  assert_true(
+    @numeric.approx_eq(
+      @stats.rmse_score([1.0, 2.0], [2.0, 4.0]),
+      2.5.sqrt(),
+      atol=1.0e-12,
+    ),
+  )
+  assert_true(
+    @numeric.approx_eq(
+      @stats.f1_score([1, 1, 0, 0], [1, 0, 1, 0]),
+      0.5,
+      atol=1.0e-12,
+    ),
+  )
   let cm = @stats.confusion_matrix([0, 0, 1, 1, 2], [0, 1, 1, 2, 2], 3)
   assert_eq(cm[0][0], 1)
   assert_eq(cm[0][1], 1)
@@ -272,10 +325,18 @@ test "stats: scalers, cross-validation, and evaluation metrics" {
   assert_eq(cm[2][2], 1)
   // Perfect separation ROC-AUC == 1.0, ties handled cleanly
   assert_true(
-    @numeric.approx_eq(@stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1.0, atol=1.0e-12),
+    @numeric.approx_eq(
+      @stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]),
+      1.0,
+      atol=1.0e-12,
+    ),
   )
   assert_true(
-    @numeric.approx_eq(@stats.roc_auc_score([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5, atol=1.0e-12),
+    @numeric.approx_eq(
+      @stats.roc_auc_score([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]),
+      0.5,
+      atol=1.0e-12,
+    ),
   )
 }
 
@@ -306,13 +367,19 @@ test "stats: multivariate log-densities" {
   let eye2 = @matrix.Matrix::identity(2)
   let lp_w2 = @stats.wishart_logpdf(eye2, 4.0, eye2)
   // 0.5*(4-3)*0 - 0.5*2 - 0.5*4*2*ln(2) - 0 - (0.5*ln(pi) + lgamma(2) + lgamma(1.5))
-  let expected_w2 = -1.0 - 4.0 * @numeric.LN_2 -
+  let expected_w2 = -1.0 -
+    4.0 * @numeric.LN_2 -
     (0.5 * @math.ln(@numeric.PI) + @special.lgamma(2.0) + @special.lgamma(1.5))
   assert_true(@numeric.approx_eq(lp_w2, expected_w2, atol=1.0e-12))
 
   // mvstudent_t converges to mvnormal as df -> infinity
   let corr_cov = @matrix.Matrix::from_rows([[2.0, 0.5], [0.5, 1.5]])
-  let lp_t_hi = @stats.mvstudent_t_logpdf([1.0, -0.5], [0.2, 0.1], corr_cov, 1.0e6)
+  let lp_t_hi = @stats.mvstudent_t_logpdf(
+    [1.0, -0.5],
+    [0.2, 0.1],
+    corr_cov,
+    1.0e6,
+  )
   let lp_n = @stats.mvnormal_logpdf([1.0, -0.5], [0.2, 0.1], corr_cov)
   assert_true(@numeric.approx_eq(lp_t_hi, lp_n, atol=1.0e-4))
 }
@@ -329,7 +396,9 @@ test "stats: OnlineStats Welford + Chan merge and EmaTracker" {
   assert_true(
     @numeric.approx_eq(st_all.variance(), @stats.variance(xs), atol=1.0e-12),
   )
-  assert_true(@numeric.approx_eq(st_all.std(), @stats.std_dev(xs), atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(st_all.std(), @stats.std_dev(xs), atol=1.0e-12),
+  )
   assert_true(@numeric.approx_eq(st_all.min(), 2.5, atol=1.0e-12))
   assert_true(@numeric.approx_eq(st_all.max(), 17.5, atol=1.0e-12))
 

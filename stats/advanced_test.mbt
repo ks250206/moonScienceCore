@@ -16,7 +16,9 @@ test "stats: Spearman, Multiple OLS, Mann-Whitney U, KS 2-sample, F-CDF, and KDE
   ])
   let yvec = [1.0, 3.0, -2.0, 0.0, 2.0, -3.0]
   let res = @stats.ols(xmat, yvec)
-  assert_true(@numeric.all_close(res.coefficients, [1.0, 2.0, -3.0], atol=1.0e-11))
+  assert_true(
+    @numeric.all_close(res.coefficients, [1.0, 2.0, -3.0], atol=1.0e-11),
+  )
   assert_true(@numeric.approx_eq(res.r_squared, 1.0, atol=1.0e-11))
 
   // Mann-Whitney U & KS 2-sample detect separated distributions
@@ -28,14 +30,17 @@ test "stats: Spearman, Multiple OLS, Mann-Whitney U, KS 2-sample, F-CDF, and KDE
   assert_true(ks.p_value < 0.005)
 
   // F-distribution CDF reference: F(1.0; d, d) == 0.5 by symmetry
-  assert_true(@numeric.approx_eq(@stats.f_cdf(1.0, 5.0, 5.0), 0.5, atol=1.0e-12))
+  assert_true(
+    @numeric.approx_eq(@stats.f_cdf(1.0, 5.0, 5.0), 0.5, atol=1.0e-12),
+  )
 
   // KDE integrates to ~1.0 over wide range and matches direct Gaussian sum to < 1e-13
   let grid = @numeric.linspace(-5.0, 10.0, 301)
   let dens = @stats.kde_1d(a, grid, bandwidth=0.4)
   assert_true(@numeric.approx_eq(@numeric.trapz(dens, grid), 1.0, atol=0.02))
   let inv_bw = 1.0 / 0.4
-  let norm = inv_bw / (a.length().to_double() * @numeric.SQRT_2 * @numeric.SQRT_PI)
+  let norm = inv_bw /
+    (a.length().to_double() * @numeric.SQRT_2 * @numeric.SQRT_PI)
   for gi = 0; gi < grid.length(); gi = gi + 1 {
     let x = grid[gi]
     let mut exact = 0.0
@@ -62,6 +67,7 @@ test "kde_1d propagates NaN safely without corrupting grid bounds" {
 test "kde_1d does not misclassify small-scale nonuniform grid as uniform" {
   let d = @stats.kde_1d([0.0, 0.0], [0.0, 1.0e-12, 4.0e-12], bandwidth=2.0e-12)
   // Exact density at x = 1e-12 with bw = 2e-12: exp(-0.125) / (2e-12 * sqrt(2*pi))
-  let expected = @math.exp(-0.125) / (2.0e-12 * @numeric.SQRT_2 * @numeric.SQRT_PI)
+  let expected = @math.exp(-0.125) /
+    (2.0e-12 * @numeric.SQRT_2 * @numeric.SQRT_PI)
   assert_true((d[1] - expected).abs() <= 1.0e-11 * expected)
 }

@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "0.3.1")
+  assert_eq(@moonScienceCore.version(), "0.4.0")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),
@@ -115,7 +115,7 @@ test "full-stack Phases 3-6 smoke test across all 26 packages" {
   )
   assert_true(@numeric.approx_eq(u1[5], 0.25, atol=1.0e-3))
 
-  // Phase 6: tensor NDArray broadcasting + graph + io (.npy / CSV)
+  // Layer 4: tensor NDArray broadcasting + io (.npy / CSV) & Layer 2 graph
   let t = @tensor.Tensor::ones([2, 3]).add(@tensor.Tensor::full([1, 3], 2.0))
   assert_true(@numeric.approx_eq(t.sum(), 18.0))
   let g = @graph.Graph::new(3)

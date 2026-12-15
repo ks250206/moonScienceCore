@@ -789,3 +789,53 @@ pub fn lstsq_complex(
 ```
 
 `svd_complex` による複素最小ノルム最小二乗解 $\min_x \|Ax - b\|_2$。
+
+---
+
+### ゼロアロケーション平坦小行列ルーチン（v0.4.0）
+
+#### `solve_flat_into`
+
+```moonbit
+pub fn solve_flat_into(
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  n : Int,
+  x_out : FixedArray[Double],
+  piv_tol? : Double = 1.0e-13,
+) -> Bool
+```
+
+平坦な行優先 `FixedArray[Double]` スクラッチバッファ上で、部分ピボット付きガウス消去法により $n \times n$ 連立一次方程式 $Ax = b$ をインプレースに解き、解を `x_out[0 ..< n]` へゼロアロケーションで書き込みます（`a`, `b` を破壊的に更新）。`n <= 0`、`piv_tol` が負または非有限、バッファ長不足、またはピボット絶対値が `piv_tol` 以下・非有限の場合に `false`、成功時に `true` を返します。
+
+- **エイリアス制約:** `a` と `x_out` に同一の `FixedArray` を渡してはなりません（`b` と `x_out` のエイリアスは安全に許可されます）。
+- **失敗時の状態:** `false` を返した場合、`a`・`b`・`x_out` の内容は未規定（部分的に書き換えられた状態）となります。
+- **ピボット閾値:** `piv_tol`（既定 `1e-13`）は**絶対値**のピボット閾値です。要素が `1e-12` よりはるかに小さい行列を解く場合は、入力をスケーリングするか `piv_tol` を調整してください。
+
+#### `invert_flat_into`
+
+```moonbit
+pub fn invert_flat_into(
+  a : FixedArray[Double],
+  inv_out : FixedArray[Double],
+  n : Int,
+  inv_offset? : Int = 0,
+  piv_tol? : Double = 1.0e-14,
+) -> Bool
+```
+
+部分ピボット付きガウス・ジョルダン消去法により $n \times n$ 行列の逆行列 $A^{-1}$ をゼロアロケーションで計算し、`inv_out[inv_offset ..< inv_offset + n * n]` へ行優先で格納します（`a` は破壊的に更新されます）。不正次元・オフセット／バッファ長不足・特異または非有限ピボット（$\le \text{piv\_tol}$）時に `false`、成功時に `true` を返します。
+
+- **エイリアス制約:** `a` と `inv_out` に同一の `FixedArray` を渡してはなりません。
+- **失敗時の状態:** `false` を返した場合、`a` および `inv_out` の内容は未規定（部分的に書き換えられた状態）となります。
+- **ピボット閾値:** `piv_tol`（既定 `1e-14`）は**絶対値**のピボット閾値です。要素が `1e-12` よりはるかに小さい行列を反転する場合は、入力をスケーリングするか `piv_tol` を調整してください。
+
+```moonbit
+let a : FixedArray[Double] = [4.0, 1.0, 2.0, 3.0]
+let b : FixedArray[Double] = [1.0, 2.0]
+let x_out = FixedArray::make(2, 0.0)
+let ok_solve = @linalg.solve_flat_into(a.copy(), b, 2, x_out)
+
+let inv_out = FixedArray::make(4, 0.0)
+let ok_inv = @linalg.invert_flat_into(a, inv_out, 2, inv_offset=0)
+```

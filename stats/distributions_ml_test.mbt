@@ -19,14 +19,20 @@ test "probability distributions: gamma, beta, weibull, lognormal, poisson, binom
 
   // LogNormal(mu=0, sigma=0.5)
   let lc = @stats.lognormal_cdf(1.5, mu=0.0, sigma=0.5)
-  assert_true((@stats.lognormal_ppf(lc, mu=0.0, sigma=0.5) - 1.5).abs() < 1.0e-10)
+  assert_true(
+    (@stats.lognormal_ppf(lc, mu=0.0, sigma=0.5) - 1.5).abs() < 1.0e-10,
+  )
 
   // Poisson(lam=3.0): sum_{k=0}^2 PMF(k) == CDF(2)
-  let psum = @stats.poisson_pmf(0, 3.0) + @stats.poisson_pmf(1, 3.0) + @stats.poisson_pmf(2, 3.0)
+  let psum = @stats.poisson_pmf(0, 3.0) +
+    @stats.poisson_pmf(1, 3.0) +
+    @stats.poisson_pmf(2, 3.0)
   assert_true((psum - @stats.poisson_cdf(2, 3.0)).abs() < 1.0e-12)
 
   // Binomial(n=5, p=0.3): sum_{k=0}^2 PMF(k) == CDF(2)
-  let bsum = @stats.binomial_pmf(0, 5, 0.3) + @stats.binomial_pmf(1, 5, 0.3) + @stats.binomial_pmf(2, 5, 0.3)
+  let bsum = @stats.binomial_pmf(0, 5, 0.3) +
+    @stats.binomial_pmf(1, 5, 0.3) +
+    @stats.binomial_pmf(2, 5, 0.3)
   assert_true((bsum - @stats.binomial_cdf(2, 5, 0.3)).abs() < 1.0e-12)
 }
 
@@ -61,8 +67,16 @@ test "ridge, lasso, elastic_net, pls_regression, kmeans, dbscan, gmm" {
 
   // Clustering on two well-separated 2D Gaussian-like clusters + 1 outlier
   let pts : Array[Array[Double]] = [
-    [0.0, 0.0], [0.2, 0.1], [-0.1, 0.2], [0.1, -0.2], [-0.2, -0.1],
-    [10.0, 10.0], [10.2, 9.9], [9.8, 10.1], [10.1, 10.2], [9.9, 9.8],
+    [0.0, 0.0],
+    [0.2, 0.1],
+    [-0.1, 0.2],
+    [0.1, -0.2],
+    [-0.2, -0.1],
+    [10.0, 10.0],
+    [10.2, 9.9],
+    [9.8, 10.1],
+    [10.1, 10.2],
+    [9.9, 9.8],
   ]
   let km = @stats.kmeans(pts, 2, seed=7UL)
   assert_true(km.labels[0] == km.labels[1] && km.labels[0] != km.labels[5])
@@ -92,7 +106,12 @@ test "ridge, lasso, elastic_net, pls_regression, kmeans, dbscan, gmm" {
 
   // Verify Hamerly KMeans exactness on 4 clusters in 3D (n = 80, k = 4) + k = 1 edge case
   let pts3d : Array[Array[Double]] = []
-  let centers = [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]]
+  let centers = [
+    [0.0, 0.0, 0.0],
+    [8.0, 0.0, 0.0],
+    [0.0, 8.0, 0.0],
+    [0.0, 0.0, 8.0],
+  ]
   for c = 0; c < 4; c = c + 1 {
     for i = 0; i < 20; i = i + 1 {
       let fi = i.to_double() * 0.05

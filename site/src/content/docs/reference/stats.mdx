@@ -13,7 +13,7 @@ The `stats` package provides an end-to-end pure MoonBit scientific statistics, c
 - **Hypothesis Testing & KDE**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, and binary-search-accelerated 1D Gaussian `kde_1d`.
 - **Linear, Regularized & Supervised ML Models**: `linregress`, single-SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`, plus v0.3.0 `krr_fit` (`KrrModel`) and L-BFGS-B binary/multinomial `logistic_regression_fit` (`LogisticModel`).
 - **Factor Analysis, Spectral Unmixing & Clustering**: `pca`, HALS `nmf`, SVD-whitened `fast_ica`, Hamerly-accelerated `kmeans` (K-Means++), KD-Tree `dbscan`, and full-covariance EM `gmm_fit`.
-- **ML Math Primitives, Preprocessing, CV, Metrics & Streaming (v0.3.0)**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`; `StandardScaler`, `MinMaxScaler`, `RobustScaler`; `kfold_split`, `stratified_kfold_split`; `r2_score`, `mae_score`, `rmse_score`, `accuracy_score`, `f1_score`, `confusion_matrix`, `roc_auc_score`; and Welford/Chan `OnlineStats` & `EmaTracker`.
+- **ML Math Primitives, Preprocessing, CV, Metrics & Streaming (v0.3.0 / v0.4.0)**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`; `StandardScaler` (including `transform_row`), `MinMaxScaler`, `RobustScaler`; `kfold_split`, `stratified_kfold_split`; `r2_score`, `mae_score`, `rmse_score`, `accuracy_score`, `f1_score`, `confusion_matrix`, `roc_auc_score`; and Welford/Chan `OnlineStats`, shifted-data Welford `OnlineLinRegress` & `EmaTracker`.
 
 ## Target & OS Support
 
@@ -26,9 +26,9 @@ The `stats` package provides an end-to-end pure MoonBit scientific statistics, c
 
 ## Mathematical & Algorithmic Notes
 
-- **Single-SVD OLS (`ols`) & Tall-Matrix PCA (`pca`)**: `ols` computes $\hat{\beta}$, $(X^T X)^+$ standard errors, $t$-statistics, $R^2$, adjusted $R^2$, and the overall $F$-test from one thin SVD without forming $X^T X$. `pca` automatically switches to $O(np^2 + p^3)$ symmetric eigendecomposition of $X_c^T X_c$ when $n \ge 4p$.
+- **Single-SVD OLS (`ols`) & Dual-Gram / Primal PCA (`pca`, v0.4.0)**: `ols` computes $\hat{\beta}$, $(X^T X)^+$ standard errors, $t$-statistics, $R^2$, adjusted $R^2$, and the overall $F$-test from one thin SVD without forming $X^T X$. `pca` validates finiteness upfront, uses the scale-invariant $O(n^2 p + n^3)$ dual Gram matrix $G = \frac{1}{n-1} X_c X_c^T$ with Modified Gram-Schmidt re-orthogonalization and orthonormal nullspace completion when $n < p$ (`n_components > rank`), and accumulates the upper triangle of $C = \frac{1}{n-1} X_c^T X_c$ in flat row-major arrays when $n \ge p$, with deterministic largest-magnitude sign canonicalization on both paths.
 - **Spectral Unmixing (`nmf`, `fast_ica`)**: `nmf` minimizes $\|V - W H\|_F$ ($W \ge 0, H \ge 0$) via BLAS-accelerated Hierarchical Alternating Least Squares (HALS). `fast_ica` performs centering, SVD whitening, and symmetric `logcosh` ($g(u) = \tanh u$) updates with $(W W^T)^{-1/2} W$ symmetric decorrelation.
-- **Exact Streaming Statistics (`OnlineStats`)**: Implements Welford's one-pass variance recurrence paired with Chan's parallel merge formula, allowing exact distributed aggregation across shards.
+- **Exact Streaming Statistics (`OnlineStats`, `OnlineLinRegress`)**: Implements Welford's one-pass variance recurrence paired with Chan's parallel merge formula (`OnlineStats`), plus zero-allocation shifted-data Welford online 1D OLS linear regression (`OnlineLinRegress`, v0.4.0).
 
 ## Quick Start
 
@@ -59,8 +59,8 @@ The `stats` package defines no package-local constants or error types. All falli
 
 | Variant | When Raised in `stats` |
 | :--- | :--- |
-| `@numeric.InvalidDimension(String)` | Empty matrices/arrays, mismatched sample/feature counts across `X`/`y`/`x_test`, `n <= p` in `ols`, or non-square covariance/scale matrices in multivariate log-PDFs. |
-| `@numeric.InvalidInput(String)` | Empty samples, `length <= ddof`, zero variance in `pearson_r`/`linregress`, negative entries in `nmf`, non-binary labels in `roc_auc_score`, `< 2` classes in `logistic_regression_fit`, simplex sum violation in `dirichlet_logpdf`, or reading empty `OnlineStats`/`EmaTracker`. |
+| `@numeric.InvalidDimension(String)` | Empty matrices/arrays, mismatched sample/feature counts across `X`/`y`/`x_test`, `n < 3` in `linregress`/`OnlineLinRegress::finish`, `n <= p` in `ols`, or non-square covariance/scale matrices in multivariate log-PDFs. |
+| `@numeric.InvalidInput(String)` | Empty samples, `length <= ddof`, zero variance in `pearson_r`/`linregress`/`OnlineLinRegress`, NaN/Inf entries in `pca`/`OnlineLinRegress`, negative entries in `nmf`, non-binary labels in `roc_auc_score`, `< 2` classes in `logistic_regression_fit`, simplex sum violation in `dirichlet_logpdf`, or reading empty `OnlineStats`/`EmaTracker`. |
 | `@numeric.OutOfRange(String)` | Probability outside `[0, 1]` or `(0, 1)`, non-positive `sigma`/`shape`/`scale`/`dof`/`bandwidth`, invalid `alpha`/`l1_ratio`/`n_components`/`k`, `feature_min >= feature_max`, negative class labels, or `df <= p - 1` in `wishart_logpdf`. |
 | `@numeric.BoundsError(String)` | Label outside `[0, n_classes)` in `confusion_matrix`. |
 | `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | Non-SPD covariance/scale matrix in `mvnormal_logpdf`/`wishart_logpdf`/`mvstudent_t_logpdf`/`gmm_fit`, or rank-deficient matrix in `fast_ica`. |
@@ -330,9 +330,9 @@ pub struct RobustScaler {
 | `MinMaxScaler` | $(x_j - \min_j) \frac{b - a}{\max_j - \min_j} + a$ | Constant columns map to `feature_min`. |
 | `RobustScaler` | $(x_j - \text{median}_j) / \mathrm{IQR}_j$ | Zero-IQR columns use `scale[j] = 1.0`. |
 
-### `OnlineStats` & `EmaTracker` (v0.3.0)
+### `OnlineStats`, `OnlineLinRegress` & `EmaTracker` (v0.3.0 / v0.4.0)
 
-Streaming single-pass statistics trackers.
+Streaming single-pass statistics and online regression trackers.
 
 ```moonbit
 #derive(@debug.Debug)
@@ -342,6 +342,19 @@ pub struct OnlineStats {
   mut m2 : Double
   mut min_val : Double
   mut max_val : Double
+}
+
+#derive(@debug.Debug)
+pub struct OnlineLinRegress {
+  mut n : Int
+  mut x0 : Double
+  mut y0 : Double
+  mut shifted_mean_x : Double
+  mut shifted_mean_y : Double
+  mut m2_x : Double
+  mut m2_y : Double
+  mut c_xy : Double
+  mut has_non_finite : Bool
 }
 
 #derive(@debug.Debug)
@@ -356,6 +369,7 @@ pub struct EmaTracker {
 | Struct | Fields |
 | :--- | :--- |
 | `OnlineStats` | Running sample count `n`, mean `mean_val`, sum of squared deviations `m2`, running `min_val` and `max_val`. |
+| `OnlineLinRegress` | Running finite sample count `n`, first-observation shift anchors `x0`/`y0`, shifted means `shifted_mean_x`/`shifted_mean_y`, sums of squared deviations `m2_x`/`m2_y`, cross-product moment `c_xy`, and non-finite input flag `has_non_finite` (v0.4.0). |
 | `EmaTracker` | Smoothing factor `alpha` $\in (0, 1]$, `initialized` flag, exponential moving `mean_val`, and incremental `var_val`. |
 
 ---
@@ -652,10 +666,12 @@ let preds = lr.predict(x_test)
 
 ### Dimensionality Reduction, Spectral Unmixing & Clustering
 
-#### `pca`, `nmf`, `fast_ica`
+#### `pca`, `PcaResult::transform`, `PcaResult::transform_row`, `nmf`, `fast_ica`
 
 ```moonbit
 pub fn pca(data : @matrix.Matrix, n_components? : Int) -> PcaResult raise @numeric.NumericError
+pub fn PcaResult::transform(self : PcaResult, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn PcaResult::transform_row(self : PcaResult, row : Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 pub fn nmf(
   v : @matrix.Matrix,
@@ -765,6 +781,7 @@ let kl = @stats.kl_divergence([0.5, 0.5], [0.25, 0.75])
 ```moonbit
 pub fn StandardScaler::fit(x : @matrix.Matrix) -> StandardScaler raise @numeric.NumericError
 pub fn StandardScaler::transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::transform_row(self : StandardScaler, row : Array[Double]) -> Array[Double] raise @numeric.NumericError
 pub fn StandardScaler::inverse_transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn MinMaxScaler::fit(x : @matrix.Matrix, feature_min? : Double = 0.0, feature_max? : Double = 1.0) -> MinMaxScaler raise @numeric.NumericError
@@ -818,7 +835,7 @@ let auc = @stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8])
 
 ---
 
-### Streaming / Online Statistics (v0.3.0)
+### Streaming / Online Statistics (v0.3.0 / v0.4.0)
 
 #### `OnlineStats` Methods
 
@@ -835,6 +852,22 @@ pub fn OnlineStats::merge(self : OnlineStats, other : OnlineStats) -> OnlineStat
 ```
 
 Single-pass Welford mean/variance/min/max accumulator with exact Chan parallel `merge`.
+
+#### `OnlineLinRegress` Methods (v0.4.0)
+
+```moonbit
+pub fn OnlineLinRegress::new() -> OnlineLinRegress
+pub fn OnlineLinRegress::reset(self : OnlineLinRegress) -> Unit
+pub fn OnlineLinRegress::update(self : OnlineLinRegress, x : Double, y : Double) -> Unit
+pub fn OnlineLinRegress::count(self : OnlineLinRegress) -> Int
+pub fn OnlineLinRegress::slope(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::intercept(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::r_squared(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::try_fit(self : OnlineLinRegress) -> (Double, Double, Double)?
+pub fn OnlineLinRegress::finish(self : OnlineLinRegress) -> LinRegressResult raise @numeric.NumericError
+```
+
+Zero-allocation single-pass shifted-data Welford online 1D OLS accumulator. Anchoring the first finite observation `(x0, y0)` preserves full double precision on large-offset streams (e.g. `x = 1e9 + 0.01 * i`), while non-finite inputs (`NaN`/`Inf`) flag the accumulator so `try_fit()` returns `None` and raising methods raise `@numeric.InvalidInput` until `reset()`. `try_fit()` returns `Some((slope, intercept, r_squared))` in $O(1)$ without raising when finite, `count() >= 2`, and `m2_x > 1e-30` (otherwise `None`; for constant `y`, `r_squared` is `1.0`). `finish()` produces full `LinRegressResult` (`slope`, `intercept`, `r_value`, `p_value`, `std_err`) matching `linregress(xs, ys)` (raising `@numeric.InvalidDimension` when `count() < 3` and returning `r_value == 0.0` for constant `y`), with an inherent single-pass `std_err` floating-point floor of approximately $\sqrt{\varepsilon \cdot m_{2,y} / (\text{dof} \cdot m_{2,x})}$ on exact collinear data.
 
 #### `EmaTracker` Methods
 

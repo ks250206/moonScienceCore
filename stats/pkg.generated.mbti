@@ -265,6 +265,28 @@ pub struct OlsResult {
 }
 
 #derive(@debug.Debug)
+pub struct OnlineLinRegress {
+  mut n : Int32
+  mut x0 : Double
+  mut y0 : Double
+  mut shifted_mean_x : Double
+  mut shifted_mean_y : Double
+  mut m2_x : Double
+  mut m2_y : Double
+  mut c_xy : Double
+  mut has_non_finite : Bool
+}
+pub fn OnlineLinRegress::count(Self) -> Int32
+pub fn OnlineLinRegress::finish(Self) -> LinRegressResult raise @numeric.NumericError
+pub fn OnlineLinRegress::intercept(Self) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::new() -> Self
+pub fn OnlineLinRegress::r_squared(Self) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::reset(Self) -> Unit
+pub fn OnlineLinRegress::slope(Self) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::try_fit(Self) -> (Double, Double, Double)?
+pub fn OnlineLinRegress::update(Self, Double, Double) -> Unit
+
+#derive(@debug.Debug)
 pub struct OnlineStats {
   mut n : Int32
   mut mean_val : Double
@@ -290,6 +312,8 @@ pub struct PcaResult {
   mean : Array[Double]
   transformed : @matrix.Matrix
 }
+pub fn PcaResult::transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn PcaResult::transform_row(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct PlsResult {
@@ -329,6 +353,7 @@ pub struct StandardScaler {
 pub fn StandardScaler::fit(@matrix.Matrix) -> Self raise @numeric.NumericError
 pub fn StandardScaler::inverse_transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 pub fn StandardScaler::transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::transform_row(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct TestResult {

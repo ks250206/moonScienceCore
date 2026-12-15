@@ -170,7 +170,7 @@ pub struct NmfResult {
   w : @matrix.Matrix
   h : @matrix.Matrix
   reconstruction_err : Double
-  iterations : Int
+  iterations : Int32
 }
 
 ///|
@@ -179,15 +179,17 @@ pub struct NmfResult {
 /// Rejects negative entries in `v`.
 pub fn nmf(
   v : @matrix.Matrix,
-  n_components : Int,
-  max_iter? : Int = 300,
-  tol? : Double = 1.0e-6,
-  seed? : UInt64 = 42UL,
+  n_components : Int32,
+  max_iter~ : Int32 = 300,
+  tol~ : Double = 1.0e-6,
+  seed~ : UInt64 = 42UL,
 ) -> NmfResult raise @numeric.NumericError {
   let m = v.rows()
   let n = v.cols()
   if m == 0 || n == 0 {
-    raise @numeric.InvalidDimension("stats::nmf: input matrix must be non-empty")
+    raise @numeric.InvalidDimension(
+      "stats::nmf: input matrix must be non-empty",
+    )
   }
   if n_components < 1 {
     raise @numeric.OutOfRange("stats::nmf: n_components must be >= 1")
@@ -340,7 +342,11 @@ pub fn nmf(
       tr_bd += b_buf.unsafe_get(idx) * d_buf.unsafe_get(idx)
     }
     let raw_sq = v_sq - 2.0 * tr_wc + tr_bd
-    err = if raw_sq <= 1.0e-10 * v_sq { exact_residual() } else { raw_sq.sqrt() }
+    err = if raw_sq <= 1.0e-10 * v_sq {
+      exact_residual()
+    } else {
+      raw_sq.sqrt()
+    }
     if it > 1 && (prev_err - err).abs() <= tol * @cmp.maximum(1.0, v_norm) {
       break
     }
@@ -348,7 +354,7 @@ pub fn nmf(
   }
   // Exact final reconstruction error on exit
   err = exact_residual()
-  { w, h, reconstruction_err: err, iterations: iters }
+  { w, h, reconstruction_err: err, iterations: iters, }
 }
 
 ///|
@@ -363,12 +369,14 @@ pub struct IcaResult {
   mixing : @matrix.Matrix
   unmixing : @matrix.Matrix
   mean : Array[Double]
-  iterations : Int
+  iterations : Int32
 }
 
 ///|
 /// Symmetric decorrelation `W <- (W W^T)^{-1/2} W` via symmetric eigendecomposition.
-fn sym_decorrelate(w : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
+fn sym_decorrelate(
+  w : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError {
   let k = w.rows()
   let wwt = w.mat_mul(w.transpose())
   let eig = @linalg.eigh(wwt)
@@ -395,10 +403,10 @@ fn sym_decorrelate(w : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericE
 /// Input `x` has shape `(n_samples, n_features)`.
 pub fn fast_ica(
   x : @matrix.Matrix,
-  n_components : Int,
-  max_iter? : Int = 200,
-  tol? : Double = 1.0e-6,
-  seed? : UInt64 = 42UL,
+  n_components : Int32,
+  max_iter~ : Int32 = 200,
+  tol~ : Double = 1.0e-6,
+  seed~ : UInt64 = 42UL,
 ) -> IcaResult raise @numeric.NumericError {
   let n_samples = x.rows()
   let n_features = x.cols()
@@ -414,7 +422,9 @@ pub fn fast_ica(
     )
   }
   if max_iter < 1 || tol <= 0.0 {
-    raise @numeric.OutOfRange("stats::fast_ica: requires max_iter >= 1 and tol > 0")
+    raise @numeric.OutOfRange(
+      "stats::fast_ica: requires max_iter >= 1 and tol > 0",
+    )
   }
   // 1. Center columns directly into Matrix::zeros buffer
   let x_raw = x.raw_data()
@@ -434,7 +444,10 @@ pub fn fast_ica(
   for i = 0; i < n_samples; i = i + 1 {
     let off = i * n_features
     for j = 0; j < n_features; j = j + 1 {
-      xc_data.unsafe_set(off + j, x_raw.unsafe_get(off + j) - col_mean.unsafe_get(j))
+      xc_data.unsafe_set(
+        off + j,
+        x_raw.unsafe_get(off + j) - col_mean.unsafe_get(j),
+      )
     }
   }
   // 2. SVD whitening: Xc = U * diag(s) * Vt
@@ -542,9 +555,18 @@ pub fn fast_ica(
   let unmixing = w.mat_mul(whitening)
   let wt = w.transpose()
   let sources = @matrix.Matrix::zeros(n_samples, k)
-  @matrix.dgemm_raw(n_samples, k, k, 1.0, x1t_raw, wt.raw_data(), 0.0, sources.raw_data())
+  @matrix.dgemm_raw(
+    n_samples,
+    k,
+    k,
+    1.0,
+    x1t_raw,
+    wt.raw_data(),
+    0.0,
+    sources.raw_data(),
+  )
   let mixing = dewhitening.mat_mul(wt)
-  { sources, mixing, unmixing, mean: col_mean, iterations: iters }
+  { sources, mixing, unmixing, mean: col_mean, iterations: iters, }
 }
 
 // ============================================================================
@@ -569,7 +591,7 @@ pub fn krr_fit(
   x : @matrix.Matrix,
   y : Array[Double],
   kernel : @spatial.KernelKind,
-  alpha? : Double = 1.0,
+  alpha~ : Double = 1.0,
 ) -> KrrModel raise @numeric.NumericError {
   let n = x.rows()
   if n == 0 || x.cols() == 0 || y.length() != n {
@@ -591,7 +613,7 @@ pub fn krr_fit(
   } catch {
     _ => @linalg.solve(k_mat, y)
   }
-  { x_train: x.copy(), dual_coef, kernel, alpha }
+  { x_train: x.copy(), dual_coef, kernel, alpha, }
 }
 
 ///|
@@ -619,10 +641,10 @@ pub fn KrrModel::predict(
 pub struct LogisticModel {
   weights : @matrix.Matrix
   intercepts : Array[Double]
-  n_classes : Int
-  n_features : Int
+  n_classes : Int32
+  n_features : Int32
   fit_intercept : Bool
-  n_iter : Int
+  n_iter : Int32
   converged : Bool
 }
 
@@ -631,11 +653,11 @@ pub struct LogisticModel {
 /// with exact analytic gradients. Class labels in `y` must be integers in `0 ..< n_classes`.
 pub fn logistic_regression_fit(
   x : @matrix.Matrix,
-  y : Array[Int],
-  alpha? : Double = 1.0,
-  fit_intercept? : Bool = true,
-  max_iter? : Int = 200,
-  tol? : Double = 1.0e-6,
+  y : Array[Int32],
+  alpha~ : Double = 1.0,
+  fit_intercept~ : Bool = true,
+  max_iter~ : Int32 = 200,
+  tol~ : Double = 1.0e-6,
 ) -> LogisticModel raise @numeric.NumericError {
   let n = x.rows()
   let d = x.cols()
@@ -745,7 +767,10 @@ pub fn logistic_regression_fit(
         db += diff
         let off = i * d
         for j = 0; j < d; j = j + 1 {
-          grad.unsafe_set(j, grad.unsafe_get(j) + diff * x_raw.unsafe_get(off + j))
+          grad.unsafe_set(
+            j,
+            grad.unsafe_get(j) + diff * x_raw.unsafe_get(off + j),
+          )
         }
       }
       for j = 0; j < d; j = j + 1 {
@@ -796,9 +821,21 @@ pub fn logistic_regression_fit(
     let mut use_grad_a = true
     let logits = FixedArray::make(n_classes, 0.0)
     let probs = FixedArray::make(n_classes, 0.0)
-    let w_t_buf = if use_gemm { FixedArray::make(d * n_classes, 0.0) } else { [] }
-    let diff_t_buf = if use_gemm { FixedArray::make(n_classes * n, 0.0) } else { [] }
-    let g_w_buf = if use_gemm { FixedArray::make(n_classes * d, 0.0) } else { [] }
+    let w_t_buf = if use_gemm {
+      FixedArray::make(d * n_classes, 0.0)
+    } else {
+      []
+    }
+    let diff_t_buf = if use_gemm {
+      FixedArray::make(n_classes * n, 0.0)
+    } else {
+      []
+    }
+    let g_w_buf = if use_gemm {
+      FixedArray::make(n_classes * d, 0.0)
+    } else {
+      []
+    }
     let eval_and_cache = fn(params : Array[Double]) -> Double {
       if cache_valid {
         let mut same = true
@@ -820,17 +857,21 @@ pub fn logistic_regression_fit(
             w_t_buf.unsafe_set(j * n_classes + c, params.unsafe_get(p_off + j))
           }
         }
-        try {
-          @matrix.dgemm_raw(n, n_classes, d, 1.0, x_raw, w_t_buf, 0.0, cached_diff)
-        } catch {
-          _ => abort("stats::logistic_regression_fit: dgemm_raw dimension mismatch")
+        @matrix.dgemm_raw(
+          n, n_classes, d, 1.0, x_raw, w_t_buf, 0.0, cached_diff,
+        ) catch {
+          _ =>
+            abort(
+              "stats::logistic_regression_fit: dgemm_raw dimension mismatch",
+            )
         }
         for i = 0; i < n; i = i + 1 {
           let row_off = i * n_classes
           let mut max_z = -1.0 / 0.0
           if fit_intercept {
             for c = 0; c < n_classes; c = c + 1 {
-              let z = cached_diff.unsafe_get(row_off + c) + params.unsafe_get(c * stride + d)
+              let z = cached_diff.unsafe_get(row_off + c) +
+                params.unsafe_get(c * stride + d)
               cached_diff.unsafe_set(row_off + c, z)
               if z > max_z {
                 max_z = z
@@ -858,7 +899,11 @@ pub fn logistic_regression_fit(
             let p_c = cached_diff.unsafe_get(row_off + c) * inv_s
             cached_diff.unsafe_set(
               row_off + c,
-              if c == yi { p_c - 1.0 } else { p_c },
+              if c == yi {
+                p_c - 1.0
+              } else {
+                p_c
+              },
             )
           }
         }
@@ -895,7 +940,11 @@ pub fn logistic_regression_fit(
             let p_c = probs.unsafe_get(c) * inv_s
             cached_diff.unsafe_set(
               row_off + c,
-              if c == yi { p_c - 1.0 } else { p_c },
+              if c == yi {
+                p_c - 1.0
+              } else {
+                p_c
+              },
             )
           }
         }
@@ -928,10 +977,13 @@ pub fn logistic_regression_fit(
             diff_t_buf.unsafe_set(c * n + i, cached_diff.unsafe_get(r_off + c))
           }
         }
-        try {
-          @matrix.dgemm_raw(n_classes, d, n, inv_n, diff_t_buf, x_raw, 0.0, g_w_buf)
-        } catch {
-          _ => abort("stats::logistic_regression_fit: dgemm_raw dimension mismatch")
+        @matrix.dgemm_raw(
+          n_classes, d, n, inv_n, diff_t_buf, x_raw, 0.0, g_w_buf,
+        ) catch {
+          _ =>
+            abort(
+              "stats::logistic_regression_fit: dgemm_raw dimension mismatch",
+            )
         }
         for c = 0; c < n_classes; c = c + 1 {
           let p_off = c * stride
@@ -939,7 +991,8 @@ pub fn logistic_regression_fit(
           for j = 0; j < d; j = j + 1 {
             grad.unsafe_set(
               p_off + j,
-              g_w_buf.unsafe_get(g_off + j) + reg_scale * params.unsafe_get(p_off + j),
+              g_w_buf.unsafe_get(g_off + j) +
+              reg_scale * params.unsafe_get(p_off + j),
             )
           }
           if fit_intercept {
@@ -977,7 +1030,8 @@ pub fn logistic_regression_fit(
           for j = 0; j < d; j = j + 1 {
             grad.unsafe_set(
               p_off + j,
-              grad.unsafe_get(p_off + j) * inv_n + reg_scale * params.unsafe_get(p_off + j),
+              grad.unsafe_get(p_off + j) * inv_n +
+              reg_scale * params.unsafe_get(p_off + j),
             )
           }
           if fit_intercept {
@@ -1086,7 +1140,7 @@ pub fn LogisticModel::predict_proba(
 pub fn LogisticModel::predict(
   self : LogisticModel,
   x : @matrix.Matrix,
-) -> Array[Int] raise @numeric.NumericError {
+) -> Array[Int32] raise @numeric.NumericError {
   let probs = self.predict_proba(x)
   let n = probs.rows()
   let c_num = self.n_classes
@@ -1124,9 +1178,9 @@ pub struct StandardScaler {
 /// Range-bounded 3-way Hoare Quickselect on `a[left_in..right_in]` for index `k`.
 fn quickselect_range(
   a : FixedArray[Double],
-  left_in : Int,
-  right_in : Int,
-  k : Int,
+  left_in : Int32,
+  right_in : Int32,
+  k : Int32,
 ) -> Double {
   let mut left = left_in
   let mut right = right_in
@@ -1136,7 +1190,13 @@ fn quickselect_range(
     let am = a.unsafe_get(mid)
     let ar = a.unsafe_get(right)
     let pivot = if al <= am {
-      if am <= ar { am } else if al <= ar { ar } else { al }
+      if am <= ar {
+        am
+      } else if al <= ar {
+        ar
+      } else {
+        al
+      }
     } else if al <= ar {
       al
     } else if am <= ar {
@@ -1180,7 +1240,9 @@ pub fn StandardScaler::fit(
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d == 0 {
-    raise @numeric.InvalidDimension("StandardScaler::fit: input must be non-empty")
+    raise @numeric.InvalidDimension(
+      "StandardScaler::fit: input must be non-empty",
+    )
   }
   let raw = x.raw_data()
   let m = Array::make(d, 0.0)
@@ -1208,7 +1270,7 @@ pub fn StandardScaler::fit(
     let sd = (s.unsafe_get(j) * inv_n).sqrt()
     s.unsafe_set(j, if sd > 0.0 { sd } else { 1.0 })
   }
-  { mean: m, scale: s }
+  { mean: m, scale: s, }
 }
 
 ///|
@@ -1219,7 +1281,9 @@ pub fn StandardScaler::transform(
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d != self.mean.length() {
-    raise @numeric.InvalidDimension("StandardScaler::transform: feature count mismatch")
+    raise @numeric.InvalidDimension(
+      "StandardScaler::transform: feature count mismatch",
+    )
   }
   let raw = x.raw_data()
   let out_mat = @matrix.Matrix::zeros(n, d)
@@ -1230,11 +1294,34 @@ pub fn StandardScaler::transform(
     for j = 0; j < d; j = j + 1 {
       out.unsafe_set(
         off + j,
-        (raw.unsafe_get(off + j) - self.mean.unsafe_get(j)) * inv_s.unsafe_get(j),
+        (raw.unsafe_get(off + j) - self.mean.unsafe_get(j)) *
+        inv_s.unsafe_get(j),
       )
     }
   }
   out_mat
+}
+
+///|
+/// Standardizes a single feature vector `row` using the fitted per-feature
+/// `mean` and `scale`: `(row[j] - mean[j]) * (1.0 / scale[j])`, matching
+/// `StandardScaler::transform` bit-for-bit.
+pub fn StandardScaler::transform_row(
+  self : StandardScaler,
+  row : Array[Double],
+) -> Array[Double] raise @numeric.NumericError {
+  let d = row.length()
+  if d != self.mean.length() || d != self.scale.length() {
+    raise @numeric.InvalidDimension(
+      "StandardScaler::transform_row: feature count mismatch",
+    )
+  }
+  let out = Array::make(d, 0.0)
+  for j = 0; j < d; j = j + 1 {
+    let s = self.scale.unsafe_get(j)
+    out.unsafe_set(j, (row.unsafe_get(j) - self.mean.unsafe_get(j)) * (1.0 / s))
+  }
+  out
 }
 
 ///|
@@ -1278,13 +1365,15 @@ pub struct MinMaxScaler {
 ///|
 pub fn MinMaxScaler::fit(
   x : @matrix.Matrix,
-  feature_min? : Double = 0.0,
-  feature_max? : Double = 1.0,
+  feature_min~ : Double = 0.0,
+  feature_max~ : Double = 1.0,
 ) -> MinMaxScaler raise @numeric.NumericError {
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d == 0 {
-    raise @numeric.InvalidDimension("MinMaxScaler::fit: input must be non-empty")
+    raise @numeric.InvalidDimension(
+      "MinMaxScaler::fit: input must be non-empty",
+    )
   }
   if feature_min >= feature_max {
     raise @numeric.OutOfRange(
@@ -1307,7 +1396,7 @@ pub fn MinMaxScaler::fit(
       }
     }
   }
-  { data_min: dmin, data_max: dmax, feature_min, feature_max }
+  { data_min: dmin, data_max: dmax, feature_min, feature_max, }
 }
 
 ///|
@@ -1318,7 +1407,9 @@ pub fn MinMaxScaler::transform(
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d != self.data_min.length() {
-    raise @numeric.InvalidDimension("MinMaxScaler::transform: feature count mismatch")
+    raise @numeric.InvalidDimension(
+      "MinMaxScaler::transform: feature count mismatch",
+    )
   }
   let raw = x.raw_data()
   let out_mat = @matrix.Matrix::zeros(n, d)
@@ -1326,7 +1417,11 @@ pub fn MinMaxScaler::transform(
   let fspan = self.feature_max - self.feature_min
   let scales = FixedArray::makei(d, fn(j) {
     let span = self.data_max.unsafe_get(j) - self.data_min.unsafe_get(j)
-    if span > 0.0 { fspan / span } else { 0.0 }
+    if span > 0.0 {
+      fspan / span
+    } else {
+      0.0
+    }
   })
   let fmin = self.feature_min
   for i = 0; i < n; i = i + 1 {
@@ -1335,7 +1430,8 @@ pub fn MinMaxScaler::transform(
       out.unsafe_set(
         off + j,
         (raw.unsafe_get(off + j) - self.data_min.unsafe_get(j)) *
-        scales.unsafe_get(j) + fmin,
+        scales.unsafe_get(j) +
+        fmin,
       )
     }
   }
@@ -1390,7 +1486,9 @@ pub fn RobustScaler::fit(
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d == 0 {
-    raise @numeric.InvalidDimension("RobustScaler::fit: input must be non-empty")
+    raise @numeric.InvalidDimension(
+      "RobustScaler::fit: input must be non-empty",
+    )
   }
   let raw = x.raw_data()
   let center = Array::make(d, 0.0)
@@ -1400,7 +1498,7 @@ pub fn RobustScaler::fit(
       center.unsafe_set(j, raw.unsafe_get(j))
       scale.unsafe_set(j, 1.0)
     }
-    return { center, scale }
+    return { center, scale, }
   }
   let col_buf = FixedArray::make(n, 0.0)
   let nm1 = (n - 1).to_double()
@@ -1425,7 +1523,9 @@ pub fn RobustScaler::fit(
       let mut v_hi = col_buf.unsafe_get(lo50 + 1)
       for i = lo50 + 2; i < n; i = i + 1 {
         let v = col_buf.unsafe_get(i)
-        if v < v_hi { v_hi = v }
+        if v < v_hi {
+          v_hi = v
+        }
       }
       v_lo50 + frac50 * (v_hi - v_lo50)
     }
@@ -1438,7 +1538,9 @@ pub fn RobustScaler::fit(
       let mut v_hi = col_buf.unsafe_get(lo25 + 1)
       for i = lo25 + 2; i < r_lim; i = i + 1 {
         let v = col_buf.unsafe_get(i)
-        if v < v_hi { v_hi = v }
+        if v < v_hi {
+          v_hi = v
+        }
       }
       v_lo25 + frac25 * (v_hi - v_lo25)
     }
@@ -1450,7 +1552,9 @@ pub fn RobustScaler::fit(
       let mut v_hi = col_buf.unsafe_get(lo75 + 1)
       for i = lo75 + 2; i < n; i = i + 1 {
         let v = col_buf.unsafe_get(i)
-        if v < v_hi { v_hi = v }
+        if v < v_hi {
+          v_hi = v
+        }
       }
       v_lo75 + frac75 * (v_hi - v_lo75)
     }
@@ -1458,7 +1562,7 @@ pub fn RobustScaler::fit(
     center.unsafe_set(j, med)
     scale.unsafe_set(j, if iqr > 0.0 { iqr } else { 1.0 })
   }
-  { center, scale }
+  { center, scale, }
 }
 
 ///|
@@ -1469,7 +1573,9 @@ pub fn RobustScaler::transform(
   let n = x.rows()
   let d = x.cols()
   if n == 0 || d != self.center.length() {
-    raise @numeric.InvalidDimension("RobustScaler::transform: feature count mismatch")
+    raise @numeric.InvalidDimension(
+      "RobustScaler::transform: feature count mismatch",
+    )
   }
   let raw = x.raw_data()
   let out_mat = @matrix.Matrix::zeros(n, d)
@@ -1480,7 +1586,8 @@ pub fn RobustScaler::transform(
     for j = 0; j < d; j = j + 1 {
       out.unsafe_set(
         off + j,
-        (raw.unsafe_get(off + j) - self.center.unsafe_get(j)) * inv_s.unsafe_get(j),
+        (raw.unsafe_get(off + j) - self.center.unsafe_get(j)) *
+        inv_s.unsafe_get(j),
       )
     }
   }
@@ -1522,15 +1629,13 @@ pub fn RobustScaler::inverse_transform(
 ///|
 /// K-Fold cross-validation index splits returning `k` pairs `(train_indices, test_indices)`.
 pub fn kfold_split(
-  n : Int,
-  k : Int,
-  shuffle? : Bool = false,
-  seed? : UInt64 = 42UL,
-) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError {
+  n : Int32,
+  k : Int32,
+  shuffle~ : Bool = false,
+  seed~ : UInt64 = 42UL,
+) -> Array[(Array[Int32], Array[Int32])] raise @numeric.NumericError {
   if k < 2 || n < k {
-    raise @numeric.OutOfRange(
-      "stats::kfold_split: requires k >= 2 and n >= k",
-    )
+    raise @numeric.OutOfRange("stats::kfold_split: requires k >= 2 and n >= k")
   }
   let indices = Array::makei(n, fn(i) { i })
   if shuffle {
@@ -1539,13 +1644,13 @@ pub fn kfold_split(
   }
   let base = n / k
   let rem = n % k
-  let folds : Array[(Array[Int], Array[Int])] = []
+  let folds : Array[(Array[Int32], Array[Int32])] = []
   let mut start = 0
   for f = 0; f < k; f = f + 1 {
     let sz = base + (if f < rem { 1 } else { 0 })
     let end = start + sz
-    let test_idx : Array[Int] = []
-    let train_idx : Array[Int] = []
+    let test_idx : Array[Int32] = []
+    let train_idx : Array[Int32] = []
     for i = 0; i < n; i = i + 1 {
       if i >= start && i < end {
         test_idx.push(indices.unsafe_get(i))
@@ -1562,10 +1667,10 @@ pub fn kfold_split(
 ///|
 /// Stratified K-Fold cross-validation preserving class proportions in every fold.
 pub fn stratified_kfold_split(
-  labels : Array[Int],
-  k : Int,
-  seed? : UInt64 = 42UL,
-) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError {
+  labels : Array[Int32],
+  k : Int32,
+  seed~ : UInt64 = 42UL,
+) -> Array[(Array[Int32], Array[Int32])] raise @numeric.NumericError {
   let n = labels.length()
   if k < 2 || n < k {
     raise @numeric.OutOfRange(
@@ -1573,8 +1678,8 @@ pub fn stratified_kfold_split(
     )
   }
   // Collect unique sorted class labels and group sample indices by class
-  let groups : Map[Int, Array[Int]] = Map([])
-  let unique_classes : Array[Int] = []
+  let groups : Map[Int32, Array[Int32]] = Map([])
+  let unique_classes : Array[Int32] = []
   for i = 0; i < n; i = i + 1 {
     let lbl = labels.unsafe_get(i)
     match groups.get(lbl) {
@@ -1587,7 +1692,7 @@ pub fn stratified_kfold_split(
   }
   unique_classes.sort()
   let rng = @random.Rng::new(seed)
-  let fold_buckets : Array[Array[Int]] = Array::makei(k, fn(_) { [] })
+  let fold_buckets : Array[Array[Int32]] = Array::makei(k, fn(_) { [] })
   let mut fold_cursor = 0
   for cls in unique_classes {
     match groups.get(cls) {
@@ -1601,10 +1706,10 @@ pub fn stratified_kfold_split(
       None => ()
     }
   }
-  let folds : Array[(Array[Int], Array[Int])] = []
+  let folds : Array[(Array[Int32], Array[Int32])] = []
   for f = 0; f < k; f = f + 1 {
     let test_idx = fold_buckets.unsafe_get(f).copy()
-    let train_idx : Array[Int] = []
+    let train_idx : Array[Int32] = []
     for other = 0; other < k; other = other + 1 {
       if other != f {
         for idx in fold_buckets.unsafe_get(other) {
@@ -1639,7 +1744,11 @@ pub fn r2_score(
     ss_tot += t * t
   }
   if ss_tot == 0.0 {
-    if ss_res == 0.0 { 1.0 } else { 0.0 }
+    if ss_res == 0.0 {
+      1.0
+    } else {
+      0.0
+    }
   } else {
     1.0 - ss_res / ss_tot
   }
@@ -1687,8 +1796,8 @@ pub fn rmse_score(
 ///|
 /// Classification accuracy: fraction of exact label matches.
 pub fn accuracy_score(
-  y_true : Array[Int],
-  y_pred : Array[Int],
+  y_true : Array[Int32],
+  y_pred : Array[Int32],
 ) -> Double raise @numeric.NumericError {
   let n = y_true.length()
   if n == 0 || y_pred.length() != n {
@@ -1708,9 +1817,9 @@ pub fn accuracy_score(
 ///|
 /// Binary F1 score `2 * TP / (2 * TP + FP + FN)` for `positive_label`.
 pub fn f1_score(
-  y_true : Array[Int],
-  y_pred : Array[Int],
-  positive_label? : Int = 1,
+  y_true : Array[Int32],
+  y_pred : Array[Int32],
+  positive_label~ : Int32 = 1,
 ) -> Double raise @numeric.NumericError {
   let n = y_true.length()
   if n == 0 || y_pred.length() != n {
@@ -1743,10 +1852,10 @@ pub fn f1_score(
 ///|
 /// Multi-class confusion matrix `cm[true_class][pred_class]` of shape `n_classes x n_classes`.
 pub fn confusion_matrix(
-  y_true : Array[Int],
-  y_pred : Array[Int],
-  n_classes : Int,
-) -> Array[Array[Int]] raise @numeric.NumericError {
+  y_true : Array[Int32],
+  y_pred : Array[Int32],
+  n_classes : Int32,
+) -> Array[Array[Int32]] raise @numeric.NumericError {
   let n = y_true.length()
   if n == 0 || y_pred.length() != n {
     raise @numeric.InvalidDimension(
@@ -1775,7 +1884,7 @@ pub fn confusion_matrix(
 /// Area Under the Receiver Operating Characteristic Curve (ROC-AUC) for binary labels (`0` / `1`),
 /// computed exactly via average-rank Mann-Whitney U statistic with proper tie handling.
 pub fn roc_auc_score(
-  y_true : Array[Int],
+  y_true : Array[Int32],
   y_scores : Array[Double],
 ) -> Double raise @numeric.NumericError {
   let n = y_true.length()
@@ -1889,10 +1998,14 @@ pub fn dirichlet_logpdf(
     let xi = x.unsafe_get(i)
     let ai = alpha.unsafe_get(i)
     if ai <= 0.0 || !@numeric.is_finite(ai) {
-      raise @numeric.OutOfRange("stats::dirichlet_logpdf: all alpha[i] must be > 0")
+      raise @numeric.OutOfRange(
+        "stats::dirichlet_logpdf: all alpha[i] must be > 0",
+      )
     }
     if xi < 0.0 || xi > 1.0 || !@numeric.is_finite(xi) {
-      raise @numeric.OutOfRange("stats::dirichlet_logpdf: all x[i] must be in [0, 1]")
+      raise @numeric.OutOfRange(
+        "stats::dirichlet_logpdf: all x[i] must be in [0, 1]",
+      )
     }
     x_sum += xi
     a_sum += ai
@@ -1948,7 +2061,9 @@ pub fn wishart_logpdf(
     log_det_s += 2.0 * @math.ln(ls_raw.unsafe_get(i * p + i))
   }
   // tr(scale^{-1} * x) = ||L_s^{-1} * L_x||_F^2 via in-place forward substitution starting at row = col
-  let inv_ls_diag = FixedArray::makei(p, fn(i) { 1.0 / ls_raw.unsafe_get(i * p + i) })
+  let inv_ls_diag = FixedArray::makei(p, fn(i) {
+    1.0 / ls_raw.unsafe_get(i * p + i)
+  })
   let y_buf = FixedArray::make(p, 0.0)
   let mut trace_s_inv_x = 0.0
   for col = 0; col < p; col = col + 1 {
@@ -1969,8 +2084,11 @@ pub fn wishart_logpdf(
   for j = 1; j <= p; j = j + 1 {
     log_gamma_p += @special.lgamma(0.5 * (df + 1.0 - j.to_double()))
   }
-  0.5 * (df - pf - 1.0) * log_det_x - 0.5 * trace_s_inv_x -
-  0.5 * df * pf * @numeric.LN_2 - 0.5 * df * log_det_s - log_gamma_p
+  0.5 * (df - pf - 1.0) * log_det_x -
+  0.5 * trace_s_inv_x -
+  0.5 * df * pf * @numeric.LN_2 -
+  0.5 * df * log_det_s -
+  log_gamma_p
 }
 
 ///|
@@ -2005,8 +2123,10 @@ pub fn mvstudent_t_logpdf(
     quad += zi * zi
   }
   let df_d = d.to_double()
-  @special.lgamma(0.5 * (df + df_d)) - @special.lgamma(0.5 * df) -
-  0.5 * df_d * @math.ln(df * @numeric.PI) - 0.5 * log_det -
+  @special.lgamma(0.5 * (df + df_d)) -
+  @special.lgamma(0.5 * df) -
+  0.5 * df_d * @math.ln(df * @numeric.PI) -
+  0.5 * log_det -
   0.5 * (df + df_d) * @math.ln(1.0 + quad / df)
 }
 
@@ -2019,7 +2139,7 @@ pub fn mvstudent_t_logpdf(
 /// with Chan's parallel merge formula.
 #derive(Debug)
 pub struct OnlineStats {
-  mut n : Int
+  mut n : Int32
   mut mean_val : Double
   mut m2 : Double
   mut min_val : Double
@@ -2028,13 +2148,7 @@ pub struct OnlineStats {
 
 ///|
 pub fn OnlineStats::new() -> OnlineStats {
-  {
-    n: 0,
-    mean_val: 0.0,
-    m2: 0.0,
-    min_val: 1.0 / 0.0,
-    max_val: -1.0 / 0.0,
-  }
+  { n: 0, mean_val: 0.0, m2: 0.0, min_val: 1.0 / 0.0, max_val: -1.0 / 0.0, }
 }
 
 ///|
@@ -2060,7 +2174,7 @@ pub fn OnlineStats::update(self : OnlineStats, x : Double) -> Unit {
 }
 
 ///|
-pub fn OnlineStats::count(self : OnlineStats) -> Int {
+pub fn OnlineStats::count(self : OnlineStats) -> Int32 {
   self.n
 }
 
@@ -2077,7 +2191,7 @@ pub fn OnlineStats::mean(
 ///|
 pub fn OnlineStats::variance(
   self : OnlineStats,
-  ddof? : Int = 1,
+  ddof~ : Int32 = 1,
 ) -> Double raise @numeric.NumericError {
   if self.n <= ddof || ddof < 0 {
     raise @numeric.InvalidInput(
@@ -2090,7 +2204,7 @@ pub fn OnlineStats::variance(
 ///|
 pub fn OnlineStats::std(
   self : OnlineStats,
-  ddof? : Int = 1,
+  ddof~ : Int32 = 1,
 ) -> Double raise @numeric.NumericError {
   self.variance(ddof~).sqrt()
 }
@@ -2117,7 +2231,10 @@ pub fn OnlineStats::max(
 
 ///|
 /// Merges two `OnlineStats` accumulators via Chan's parallel variance formula.
-pub fn OnlineStats::merge(self : OnlineStats, other : OnlineStats) -> OnlineStats {
+pub fn OnlineStats::merge(
+  self : OnlineStats,
+  other : OnlineStats,
+) -> OnlineStats {
   if self.n == 0 {
     return {
       n: other.n,
@@ -2162,11 +2279,13 @@ pub struct EmaTracker {
 }
 
 ///|
-pub fn EmaTracker::new(alpha : Double) -> EmaTracker raise @numeric.NumericError {
+pub fn EmaTracker::new(
+  alpha : Double,
+) -> EmaTracker raise @numeric.NumericError {
   if alpha <= 0.0 || alpha > 1.0 || !@numeric.is_finite(alpha) {
     raise @numeric.OutOfRange("EmaTracker::new: alpha must be in (0, 1]")
   }
-  { alpha, initialized: false, mean_val: 0.0, var_val: 0.0 }
+  { alpha, initialized: false, mean_val: 0.0, var_val: 0.0, }
 }
 
 ///|
@@ -2198,14 +2317,14 @@ pub fn EmaTracker::variance(
   self : EmaTracker,
 ) -> Double raise @numeric.NumericError {
   if !self.initialized {
-    raise @numeric.InvalidInput("EmaTracker::variance: no observations recorded")
+    raise @numeric.InvalidInput(
+      "EmaTracker::variance: no observations recorded",
+    )
   }
   self.var_val
 }
 
 ///|
-pub fn EmaTracker::std(
-  self : EmaTracker,
-) -> Double raise @numeric.NumericError {
+pub fn EmaTracker::std(self : EmaTracker) -> Double raise @numeric.NumericError {
   self.variance().sqrt()
 }

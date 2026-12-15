@@ -13,26 +13,26 @@ pub struct CsvTable {
 
 ///|
 let pow10_exact : FixedArray[Double] = [
-  1.0e0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9,
-  1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18,
-  1.0e19, 1.0e20, 1.0e21, 1.0e22,
+  1.0e0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21,
+  1.0e22,
 ]
 
 ///|
-fn is_csv_ws(cu : Int, delim_cu : Int) -> Bool {
+fn is_csv_ws(cu : Int32, delim_cu : Int32) -> Bool {
   cu != delim_cu && (cu == 32 || cu == 9 || cu == 13) // ' ', '\t', '\r'
 }
 
 ///|
-fn is_line_ws(cu : Int) -> Bool {
+fn is_line_ws(cu : Int32) -> Bool {
   cu == 32 || cu == 9 || cu == 13 // ' ', '\t', '\r'
 }
 
 ///|
 fn parse_sci_double_range(
   text : String,
-  start : Int,
-  end : Int,
+  start : Int32,
+  end : Int32,
 ) -> Double raise @numeric.NumericError {
   if start >= end {
     raise @numeric.InvalidInput("parse_csv: failed to parse float ''")
@@ -57,7 +57,12 @@ fn parse_sci_double_range(
     if tok == "nan" || tok == "NaN" || tok == "NAN" {
       return 0.0 / 0.0
     }
-    if tok == "inf" || tok == "Inf" || tok == "INF" || tok == "+inf" || tok == "+Inf" || tok == "+INF" {
+    if tok == "inf" ||
+      tok == "Inf" ||
+      tok == "INF" ||
+      tok == "+inf" ||
+      tok == "+Inf" ||
+      tok == "+INF" {
       return 1.0 / 0.0
     }
     if tok == "-inf" || tok == "-Inf" || tok == "-INF" {
@@ -175,7 +180,8 @@ fn parse_sci_double_range(
   // Fallback to exact stdlib double parser for high-precision or extreme exponents
   let tok = text.unsafe_substring(start~, end~)
   @string.parse_double(tok) catch {
-    _ => raise @numeric.InvalidInput("parse_csv: failed to parse float '\{tok}'")
+    _ =>
+      raise @numeric.InvalidInput("parse_csv: failed to parse float '\{tok}'")
   }
 }
 
@@ -186,10 +192,10 @@ fn parse_sci_double_range(
 /// - `has_more` is true iff a delimiter was consumed so another cell follows on this line.
 fn scan_csv_cell(
   text : String,
-  pos : Int,
-  line_end : Int,
-  delim_cu : Int,
-) -> (Int, Int, Int, Bool, Bool) {
+  pos : Int32,
+  line_end : Int32,
+  delim_cu : Int32,
+) -> (Int32, Int32, Int32, Bool, Bool) {
   let mut i = pos
   while i < line_end && is_csv_ws(text.code_unit_at(i).to_int(), delim_cu) {
     i += 1
@@ -239,8 +245,8 @@ fn scan_csv_cell(
 ///|
 fn extract_cell_string(
   text : String,
-  start : Int,
-  end : Int,
+  start : Int32,
+  end : Int32,
   needs_unescape : Bool,
 ) -> String {
   if !needs_unescape {
@@ -266,11 +272,11 @@ fn extract_cell_string(
 /// tracking quotes and only entering quoted mode when `"` opens a cell.
 fn next_line_bounds(
   text : String,
-  pos : Int,
-  len : Int,
-  delim_cu : Int,
-  comment_cu : Int,
-) -> (Int, Int) {
+  pos : Int32,
+  len : Int32,
+  delim_cu : Int32,
+  comment_cu : Int32,
+) -> (Int32, Int32) {
   // Check whether this raw line is blank or starts with `comment_cu` (no quote tracking!)
   let mut k = pos
   while k < len {
@@ -326,9 +332,9 @@ fn next_line_bounds(
 /// comment lines starting with `comment`, and the first `skip_rows` non-comment lines.
 pub fn parse_csv_matrix(
   text : String,
-  delimiter? : Char = ',',
-  skip_rows? : Int = 0,
-  comment? : Char = '#',
+  delimiter~ : Char = ',',
+  skip_rows~ : Int32 = 0,
+  comment~ : Char = '#',
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let len = text.length()
   let delim_cu = delimiter.to_int()
@@ -339,7 +345,9 @@ pub fn parse_csv_matrix(
   let mut skipped = 0
   let mut pos = 0
   while pos < len {
-    let (raw_end, next_pos) = next_line_bounds(text, pos, len, delim_cu, comment_cu)
+    let (raw_end, next_pos) = next_line_bounds(
+      text, pos, len, delim_cu, comment_cu,
+    )
     let mut ls = pos
     let mut le = raw_end
     while ls < le && is_line_ws(text.code_unit_at(ls).to_int()) {
@@ -398,8 +406,8 @@ pub fn parse_csv_matrix(
 /// Parses a CSV/TSV file whose first non-comment, non-empty line contains column headers.
 pub fn parse_csv_table(
   text : String,
-  delimiter? : Char = ',',
-  comment? : Char = '#',
+  delimiter~ : Char = ',',
+  comment~ : Char = '#',
 ) -> CsvTable raise @numeric.NumericError {
   let len = text.length()
   let delim_cu = delimiter.to_int()
@@ -411,7 +419,9 @@ pub fn parse_csv_table(
   let mut n_cols = 0
   let mut pos = 0
   while pos < len {
-    let (raw_end, next_pos) = next_line_bounds(text, pos, len, delim_cu, comment_cu)
+    let (raw_end, next_pos) = next_line_bounds(
+      text, pos, len, delim_cu, comment_cu,
+    )
     let mut ls = pos
     let mut le = raw_end
     while ls < le && is_line_ws(text.code_unit_at(ls).to_int()) {
@@ -430,7 +440,9 @@ pub fn parse_csv_table(
     if !found_header {
       let mut cur = ls
       while true {
-        let (cs, ce, nxt, has_more, needs_unesc) = scan_csv_cell(text, cur, le, delim_cu)
+        let (cs, ce, nxt, has_more, needs_unesc) = scan_csv_cell(
+          text, cur, le, delim_cu,
+        )
         headers.push(extract_cell_string(text, cs, ce, needs_unesc))
         cur = nxt
         if !has_more {
@@ -461,21 +473,23 @@ pub fn parse_csv_table(
       }
     }
     if row_cols != n_cols {
-      raise @numeric.InvalidDimension("parse_csv_table: row length does not match header count")
+      raise @numeric.InvalidDimension(
+        "parse_csv_table: row length does not match header count",
+      )
     }
     n_rows += 1
   }
   if !found_header || n_rows == 0 {
     raise @numeric.InvalidInput("parse_csv_table: missing header or data rows")
   }
-  { headers, data: @matrix.Matrix::new(n_rows, n_cols, flat) }
+  { headers, data: @matrix.Matrix::new(n_rows, n_cols, flat), }
 }
 
 ///|
 /// Formats a `@matrix.Matrix` as CSV/TSV text with optional header row.
 pub fn format_csv_matrix(
   m : @matrix.Matrix,
-  delimiter? : String = ",",
+  delimiter~ : String = ",",
   headers? : Array[String],
 ) -> String raise @numeric.NumericError {
   let r = m.rows()
@@ -484,10 +498,14 @@ pub fn format_csv_matrix(
   match headers {
     Some(h) => {
       if h.length() != c {
-        raise @numeric.InvalidDimension("format_csv_matrix: header count mismatch")
+        raise @numeric.InvalidDimension(
+          "format_csv_matrix: header count mismatch",
+        )
       }
       for j = 0; j < c; j = j + 1 {
-        if j > 0 { buf.write_string(delimiter) }
+        if j > 0 {
+          buf.write_string(delimiter)
+        }
         buf.write_string(h[j])
       }
       buf.write_char('\n')
@@ -496,7 +514,9 @@ pub fn format_csv_matrix(
   }
   for i = 0; i < r; i = i + 1 {
     for j = 0; j < c; j = j + 1 {
-      if j > 0 { buf.write_string(delimiter) }
+      if j > 0 {
+        buf.write_string(delimiter)
+      }
       buf.write_string(m.unsafe_get(i, j).to_string())
     }
     buf.write_char('\n')

@@ -13,7 +13,7 @@ import { Aside } from '@astrojs/starlight/components';
 - **仮説検定・密度推定**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、および二分探索窓付き 1 次元ガウス `kde_1d`。
 - **線形・正則化・教師あり機械学習**: `linregress`, 単一 SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`、および v0.3.0 の `krr_fit`（`KrrModel`）・L-BFGS-B 二値/多クラス `logistic_regression_fit`（`LogisticModel`）。
 - **次元削減・スペクトル分離・クラスタリング**: `pca`, HALS `nmf`, SVD 白色化 `fast_ica`, Hamerly 高速化 `kmeans`（K-Means++）, KD-Tree `dbscan`, フル共分散 EM `gmm_fit`。
-- **ML 数値プリミティブ・前処理・交差検証・評価指標・ストリーミング（v0.3.0）**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`、`StandardScaler` / `MinMaxScaler` / `RobustScaler`、`kfold_split` / `stratified_kfold_split`、`r2_score` / `mae_score` / `rmse_score` / `accuracy_score` / `f1_score` / `confusion_matrix` / `roc_auc_score`、および Welford/Chan `OnlineStats`・`EmaTracker`。
+- **ML 数値プリミティブ・前処理・交差検証・評価指標・ストリーミング（v0.3.0 / v0.4.0）**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`、`StandardScaler`（`transform_row` を含む） / `MinMaxScaler` / `RobustScaler`、`kfold_split` / `stratified_kfold_split`、`r2_score` / `mae_score` / `rmse_score` / `accuracy_score` / `f1_score` / `confusion_matrix` / `roc_auc_score`、および Welford/Chan `OnlineStats`・シフト Welford `OnlineLinRegress`・`EmaTracker`。
 
 ## 対応ターゲット・対応 OS
 
@@ -26,9 +26,9 @@ import { Aside } from '@astrojs/starlight/components';
 
 ## 数学モデル・アルゴリズム概要
 
-- **単一 SVD の OLS（`ols`）と縦長行列高速 PCA（`pca`）**: `ols` は $X^T X$ を陽に構成せず 1 回の Thin SVD から $\hat{\beta}$、標準誤差、$t$ 統計量、$R^2$、自由度調整済み $R^2$、全体 $F$ 検定を算出します。`pca` は $n \ge 4p$ で $O(np^2 + p^3)$ の対称固有値分解へ自動切替します。
+- **単一 SVD の OLS（`ols`）と双対グラム／主共分散 PCA（`pca`, v0.4.0）**: `ols` は $X^T X$ を陽に構成せず 1 回の Thin SVD から $\hat{\beta}$、標準誤差、$t$ 統計量、$R^2$、自由度調整済み $R^2$、全体 $F$ 検定を算出します。`pca` は入力の有限性（非 NaN/Inf）を事前検証し、$n < p$ でスケール不変な $O(n^2 p + n^3)$ の双対グラム行列 $G = \frac{1}{n-1} X_c X_c^T$（修正 Gram–Schmidt 再直交化・`n_components > rank` での正規直交零空間補完付き）、$n \ge p$ で上三角フラット蓄積の主共分散行列 $C = \frac{1}{n-1} X_c^T X_c$ を用い、両経路で最大絶対値成分による決定論的符号正規化を適用します。
 - **スペクトル分離（`nmf`, `fast_ica`）**: `nmf` は BLAS 高速化 HALS（Hierarchical Alternating Least Squares）により $W \ge 0, H \ge 0$ の下で $\|V - W H\|_F$ を最小化します。`fast_ica` は平均中心化・SVD 白色化・対称 `logcosh`（$g(u) = \tanh u$）更新と対称無相関化 $(W W^T)^{-1/2} W$ を実行します。
-- **厳密ストリーミング統計（`OnlineStats`）**: Welford の 1 パス分散更新と Chan の並列マージ公式を実装し、分割ストリームの厳密統合が可能です。
+- **厳密ストリーミング統計（`OnlineStats`, `OnlineLinRegress`）**: Welford の 1 パス分散更新と Chan の並列マージ公式（`OnlineStats`）に加え、ゼロアロケーションのシフト Welford オンライン 1 次元線形回帰（`OnlineLinRegress`, v0.4.0）を備えます。
 
 ## クイックスタート
 
@@ -59,8 +59,8 @@ fn stats_example() -> Unit raise @numeric.NumericError {
 
 | バリアント | `stats` における発生条件 |
 | :--- | :--- |
-| `@numeric.InvalidDimension(String)` | 空の配列・行列、`X`/`y`/`x_test` のサンプル数または特徴量数不一致、`ols` で `n <= p`、多変量対数密度の非正方共分散/スケール行列。 |
-| `@numeric.InvalidInput(String)` | 空入力、`length <= ddof`、`pearson_r`/`linregress` の分散ゼロ、`nmf` の負要素、`roc_auc_score` の非二値ラベル、`logistic_regression_fit` のクラス数 `< 2`、`dirichlet_logpdf` の単体総和違反、空の `OnlineStats`/`EmaTracker` 読み出し。 |
+| `@numeric.InvalidDimension(String)` | 空の配列・行列、`X`/`y`/`x_test` のサンプル数または特徴量数不一致、`linregress`/`OnlineLinRegress::finish` で `n < 3`、`ols` で `n <= p`、多変量対数密度の非正方共分散/スケール行列。 |
+| `@numeric.InvalidInput(String)` | 空入力、`length <= ddof`、`pearson_r`/`linregress`/`OnlineLinRegress` の分散ゼロ、`pca`/`OnlineLinRegress` の NaN/Inf 入力、`nmf` の負要素、`roc_auc_score` の非二値ラベル、`logistic_regression_fit` のクラス数 `< 2`、`dirichlet_logpdf` の単体総和違反、空の `OnlineStats`/`EmaTracker` 読み出し。 |
 | `@numeric.OutOfRange(String)` | 範囲外の確率・非正の `sigma`/`shape`/`scale`/`dof`/`bandwidth`、不正な `alpha`/`l1_ratio`/`n_components`/`k`、`feature_min >= feature_max`、負クラスラベル、`wishart_logpdf` の `df <= p - 1`。 |
 | `@numeric.BoundsError(String)` | `confusion_matrix` で `[0, n_classes)` 外のラベルが与えられた場合。 |
 | `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散・スケール行列が正定値でない、または `fast_ica` のデータ行列がランク落ちの場合。 |
@@ -303,9 +303,9 @@ pub struct RobustScaler {
 }
 ```
 
-### `OnlineStats` & `EmaTracker`（v0.3.0）
+### `OnlineStats`, `OnlineLinRegress` & `EmaTracker`（v0.3.0 / v0.4.0）
 
-ストリーミング 1 パス統計アキュムレータです。
+ストリーミング 1 パス統計・オンライン回帰アキュムレータです。
 
 ```moonbit
 #derive(@debug.Debug)
@@ -315,6 +315,19 @@ pub struct OnlineStats {
   mut m2 : Double
   mut min_val : Double
   mut max_val : Double
+}
+
+#derive(@debug.Debug)
+pub struct OnlineLinRegress {
+  mut n : Int
+  mut x0 : Double
+  mut y0 : Double
+  mut shifted_mean_x : Double
+  mut shifted_mean_y : Double
+  mut m2_x : Double
+  mut m2_y : Double
+  mut c_xy : Double
+  mut has_non_finite : Bool
 }
 
 #derive(@debug.Debug)
@@ -571,6 +584,8 @@ let preds = lr.predict(x_test)
 
 ```moonbit
 pub fn pca(data : @matrix.Matrix, n_components? : Int) -> PcaResult raise @numeric.NumericError
+pub fn PcaResult::transform(self : PcaResult, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn PcaResult::transform_row(self : PcaResult, row : Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 pub fn nmf(
   v : @matrix.Matrix,
@@ -651,6 +666,7 @@ let kl = @stats.kl_divergence([0.5, 0.5], [0.25, 0.75])
 ```moonbit
 pub fn StandardScaler::fit(x : @matrix.Matrix) -> StandardScaler raise @numeric.NumericError
 pub fn StandardScaler::transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::transform_row(self : StandardScaler, row : Array[Double]) -> Array[Double] raise @numeric.NumericError
 pub fn StandardScaler::inverse_transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn MinMaxScaler::fit(x : @matrix.Matrix, feature_min? : Double = 0.0, feature_max? : Double = 1.0) -> MinMaxScaler raise @numeric.NumericError
@@ -702,7 +718,7 @@ let auc = @stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8])
 
 ---
 
-### ストリーミング／オンライン統計（v0.3.0）
+### ストリーミング／オンライン統計（v0.3.0 / v0.4.0）
 
 #### `OnlineStats` メソッド
 
@@ -717,6 +733,22 @@ pub fn OnlineStats::min(self : OnlineStats) -> Double raise @numeric.NumericErro
 pub fn OnlineStats::max(self : OnlineStats) -> Double raise @numeric.NumericError
 pub fn OnlineStats::merge(self : OnlineStats, other : OnlineStats) -> OnlineStats
 ```
+
+#### `OnlineLinRegress` メソッド（v0.4.0）
+
+```moonbit
+pub fn OnlineLinRegress::new() -> OnlineLinRegress
+pub fn OnlineLinRegress::reset(self : OnlineLinRegress) -> Unit
+pub fn OnlineLinRegress::update(self : OnlineLinRegress, x : Double, y : Double) -> Unit
+pub fn OnlineLinRegress::count(self : OnlineLinRegress) -> Int
+pub fn OnlineLinRegress::slope(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::intercept(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::r_squared(self : OnlineLinRegress) -> Double raise @numeric.NumericError
+pub fn OnlineLinRegress::try_fit(self : OnlineLinRegress) -> (Double, Double, Double)?
+pub fn OnlineLinRegress::finish(self : OnlineLinRegress) -> LinRegressResult raise @numeric.NumericError
+```
+
+ゼロアロケーションの 1 パス・シフト Welford オンライン 1 次元 OLS アキュムレータです。最初の有限観測値 `(x0, y0)` を基準にシフト座標でモーメントを蓄積するため、大オフセット入力（例: `x = 1e9 + 0.01 * i`）でも倍精度の有効桁を保ちます。非有限値（`NaN`/`Inf`）が入力されると内部フラグが立ち、`reset()` まで `try_fit()` は `None`、例外送出メソッドは `@numeric.InvalidInput` を返します。`try_fit()` は有限入力かつ `count() >= 2` かつ `m2_x > 1e-30` のとき例外を送出せず $O(1)$ で `Some((slope, intercept, r_squared))` を返し（定数 `y` では `r_squared == 1.0`、条件不成立時は `None`）、`finish()` は `linregress(xs, ys)` と一致する `LinRegressResult` を返します（`count() < 3` で `@numeric.InvalidDimension`、定数 `y` で `r_value == 0.0`）。1 パス推定の構造上、完全共線データにおける `std_err` の浮動小数点下限は約 $\sqrt{\varepsilon \cdot m_{2,y} / (\text{dof} \cdot m_{2,x})}$ です。
 
 #### `EmaTracker` メソッド
 

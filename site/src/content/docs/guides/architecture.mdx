@@ -1,16 +1,16 @@
 ---
 title: Design Principles & Architecture
-description: Architectural rationale, 30-package layered acyclic dependency graph, error conventions, and v0.3.0 completion summary for moonScienceCore.
+description: Architectural rationale, 30-package 4-layer acyclic dependency graph, error conventions, and v0.4.0 package structure for moonScienceCore.
 ---
 
 ## Architecture Philosophy
 
-In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up across **30 packages**:
+In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up across **30 packages in 4 clean layers**:
 
 1. **Layer 1 (6 packages)** — Compact, strongly-typed mathematical primitives (`numeric`, `complex`, `vector`, `matrix`, `geometry`, `units`).
 2. **Layer 2 (14 packages)** — High-precision numerical algorithms (`linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph`).
 3. **Layer 3 (8 packages)** — Advanced scientific modeling, control, autograd & physics (`fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde`).
-4. **Phase 6 (2 packages)** — General N-dimensional tensor computing, NN ops & scientific I/O (`tensor`, `io`).
+4. **Layer 4 (2 packages)** — General N-dimensional tensors, NN ops & scientific I/O (`tensor`, `io`).
 
 ## Core Design Principles
 
@@ -19,17 +19,17 @@ In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile t
 | **Pure MoonBit** | Zero C, Python, or JavaScript FFI dependencies — depends strictly on `moonbitlang/core`. |
 | **Float64 First** | All scientific kernels operate in IEEE-754 `Double` with compensated sums and overflow-safe norms/divisions. |
 | **Static Typing First** | Concrete, monomorphic value types (`Complex`, `Vec3`, `Mat3`, `Matrix`, `Tensor`); no dynamic dtype erasure. |
-| **Explicit Allocation** | Immutable functional public APIs paired with explicit in-place kernels (`mat_mul_into`, `axpy_in_place`, `fft_in_place`). |
+| **Explicit Allocation** | Immutable functional public APIs paired with explicit in-place kernels (`mat_mul_into`, `solve_flat_into`, `invert_flat_into`, `axpy_in_place`, `fft_in_place`). |
 | **Numerical Diagnostics** | Every solver returns structured convergence status, residual/gradient norms, rank/condition numbers, covariance, AIC/BIC, and confidence/credible intervals. |
 | **Cross-Platform** | Verified on `wasm-gc`, `wasm`, `js`, and `native` with `--deny-warn`. |
 
-## Implementation Status (Phases 1–6 Complete)
+## Layer Architecture Overview (All 30 Packages)
 
-| Phase | Scope | Packages | Status |
+| Layer | Scope | Packages | Status |
 | --- | --- | --- | --- |
-| **Phase 1** | Mathematical Foundation | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ Complete |
-| **Phase 2** | Experimental Analysis Core | `linalg`, `optimize`, `fft`, `signal`, `special`, `fit` | ✅ Complete |
-| **Phase 3** | Materials Design Core | `interpolate`, `roots`, `integrate`, `spatial`, `random` | ✅ Complete |
-| **Phase 4** | Statistics & Inverse Problems | `stats`, `autodiff`, `uncertainty`, `bayes` | ✅ Complete |
-| **Phase 5** | Physical Simulation | `sparse`, `ode`, `mesh`, `pde` | ✅ Complete |
-| **Phase 6** | General Tensor Computation | `tensor` (`NDArray`, Broadcasting, `matmul`, `tensordot`) | ✅ Complete |
+| **Layer 1** | Mathematical Data Types & Units | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ Complete |
+| **Layer 2** | Numerical Algorithms & Solvers | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | ✅ Complete |
+| **Layer 3** | Advanced Modeling, Control & Simulation | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | ✅ Complete |
+| **Layer 4** | Tensors, NN Ops & Scientific I/O | `tensor`, `io` | ✅ Complete |
+
+> **Cross-layer note:** Layer 3's `autodiff` imports Layer 4's `tensor` specifically for N-D reverse-mode `TensorTape` automatic differentiation. The package dependency graph remains strictly acyclic (`tensor` does not import `autodiff`).
