@@ -1,0 +1,55 @@
+---
+title: インタラクティブ WebGPU デモ
+description: ブラウザの navigator.gpu 上で moonScienceCore の WGSL シェーダをリアルタイム実行するライブシミュレーションデモ。
+---
+
+import WebGpuHeatDemo from '../../../../components/WebGpuHeatDemo.astro';
+
+`moonScienceCore v1.0.0` には **42 種の組み込み WGSL コンピュートシェーダ**（`@gpu.wgsl_shader(name)`）と、外部依存ゼロのブラウザ / Deno 用 ES モジュールブリッジ（[`web/moonsci_webgpu_bridge.js`](https://github.com/ks250206/moonScienceCore/blob/main/web/moonsci_webgpu_bridge.js)）が同梱されています。
+
+以下の 128×128 リアルタイムシミュレーションで、キャンバスをクリックまたはドラッグして熱源・フェーズフィールド核を注入してみてください。
+
+<WebGpuHeatDemo lang="ja" />
+
+## ブラウザ / Deno での `web/moonsci_webgpu_bridge.js` の使い方
+
+`gpu::wgsl_shader_names()` が公開する全 42 シェーダ（タイル化 GEMM・Conv2D・LayerNorm・Softmax・2D/3D Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD・Stockham/Bluestein FFT・実数 FFT・擬似倍精度 `vec2<f32>`・Lennard-Jones/Coulomb MD・並列 MCMC・一括 LM フィッティング・CSR SpMV・GPU 逆伝播/AdamW）を、ブラウザからそのままディスパッチできます。
+
+```js
+import { MoonSciWebGpuBridge } from './web/moonsci_webgpu_bridge.js';
+
+const gpu = await MoonSciWebGpuBridge.create();
+console.log('Running on:', gpu.deviceInfo());
+
+// MoonBit の `@gpu.wgsl_shader("heat2d_step")` が返す WGSL ソースをそのまま渡す
+const nx = 128, ny = 128;
+const initial = new Float32Array(nx * ny);
+initial[64 * nx + 64] = 100.0;
+
+const bufA = gpu.createStorageBuffer(initial);
+const bufB = gpu.createOutputBuffer(nx * ny);
+const params = gpu.createUniformBuffer([
+  nx, ny,
+  MoonSciWebGpuBridge.f32Bits(0.2), // alpha * dt / dx^2
+  0,                                // 0 = Neumann, 1 = Periodic, 2 = Dirichlet
+  0, 0, 0, 0,
+]);
+
+// 50 ステップのピンポン更新を 1 回の WebGPU Submit に統合して実行
+const outBuf = gpu.dispatchPingPong(
+  'heat2d_step',
+  wgslHeat2dSource,
+  bufA,
+  bufB,
+  params,
+  50,
+  [Math.ceil(nx / 16), Math.ceil(ny / 16), 1],
+);
+
+const result = await gpu.readFloat32(outBuf, nx * ny);
+console.log('50 ステップ後の中心温度:', result[64 * nx + 64]);
+```
+
+## Native ビルドとブラウザの完全パリティ
+
+MoonBit `native` ターゲットでは、`@gpu.heat2d_steps`・`@gpu.allen_cahn2d_steps`・`@gpu.heat3d_steps` が **完全に同一の WGSL ソース** を `wgpu-native` / Dawn（`MOONSCI_WEBGPU_LIB`）経由で実行し、GPU が無い環境では自動的に永続マルチスレッド AVX-512 / AVX2 SIMD にフォールバックします。

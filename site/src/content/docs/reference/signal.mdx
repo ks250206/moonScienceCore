@@ -1,6 +1,6 @@
 ---
 title: signal — Spectroscopy, Filtering, Wavelets, 2D Imaging & Real-Time DSP
-description: Complete API reference for ks250206/moonScienceCore/signal covering spectroscopic lineshapes, Savitzky-Golay, 7 baseline estimators (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), find_peaks, FFT convolution & Wiener/Richardson-Lucy deconvolution, Butterworth FIR/IIR & v0.3.0 SOS streaming filters, digital Lock-In Amplifier, Hampel spike rejection, 2D Poisson phase unwrapping, Welch/STFT/DWT/CWT, and 2D microscopy filters.
+description: Complete API reference for ks250206/moonScienceCore/signal covering spectroscopic lineshapes, Savitzky-Golay, 7 baseline estimators (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), find_peaks, FFT convolution & Wiener/Richardson-Lucy deconvolution, Butterworth FIR/IIR & SOS streaming filters, digital Lock-In Amplifier, Hampel spike rejection, 2D Poisson phase unwrapping, Welch/STFT/DWT/CWT, v1.0.0 Lomb-Scargle & 1D NUFFT, and 2D microscopy filters, morphology & segmentation.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -13,7 +13,8 @@ The `signal` package is an all-in-one pure MoonBit library for **scientific sign
 - **7 Baseline Correction Algorithms**: zero-allocation pentadiagonal Whittaker `baseline_als`, `baseline_arpls`, `baseline_airpls`; XRD/EDS `baseline_snip`; XPS `baseline_shirley` (with Smart Shirley) and $O(N \log N)$ `baseline_tougaard`; and MGS-orthogonalized `baseline_modpoly`.
 - **Convolution, Deconvolution & Classic Filters**: auto-FFT `convolve`, `fft_convolve`, `correlate`, `autocorrelate`, `deconvolve_wiener`, `deconvolve_richardson_lucy`, `lfilter`, `filtfilt`, `butter_lowpass`/`highpass`/`bandpass`, and `firwin_lowpass`.
 - **Real-Time & Experimental DSP (v0.3.0)**: numerically stable cascaded Second-Order Sections (`SosSection`, `SosFilter`, `butterworth_sos`, `sosfilt`, `sosfiltfilt`), quadrature **Digital Lock-In Amplifier** (`LockInAmplifier`, `lock_in_demodulate`), batch & streaming **Hampel** median/MAD spike rejection (`hampel_filter`, `HampelFilter`), and exact DCT-II Poisson **2D phase unwrapping** (`unwrap_phase_2d`).
-- **Time-Frequency, Wavelets & 2D Microscopy**: `welch`, `periodogram`, `stft`, Haar & Daubechies-4 DWT/IDWT (`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`), FFT-accelerated CWT (`cwt_morlet`, `cwt_ricker`), and 2D filters (`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`).
+- **Time-Frequency, Wavelets & Non-Uniform Spectral Analysis (v1.0.0)**: `welch`, `periodogram`, `stft`, Haar & Daubechies-4 DWT/IDWT (`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`), FFT-accelerated CWT (`cwt_morlet`, `cwt_ricker`), unevenly sampled **Lomb–Scargle periodogram** (`lomb_scargle`), and Greengard–Lee **1D Non-Uniform FFT** (`nufft1d_type1`, `nufft1d_type2`).
+- **2D Microscopy Filters, Morphology & Segmentation (v1.0.0)**: 2D filters (`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`), separable $O(HW)$ grayscale/binary morphology (`erode2d`, `dilate2d`, `opening2d`, `closing2d`), Otsu global thresholding (`otsu_threshold`), and two-pass union-find 2D connected components labeling (`connected_components2d`, `ConnectedComponents2D`).
 
 ## Target & OS Support
 
@@ -32,6 +33,8 @@ The `signal` package is an all-in-one pure MoonBit library for **scientific sign
   $$
 - **Quadrature Lock-In Demodulation**: Mixes $x[n]$ with $2\cos(2\pi f_{\text{ref}} n / f_s)$ and $-2\sin(2\pi f_{\text{ref}} n / f_s)$ followed by matched Butterworth SOS low-pass filters. For $x[n] = A\cos(2\pi f_{\text{ref}} n / f_s + \phi)$, steady-state output satisfies $I = A\cos\phi$, $Q = A\sin\phi$, $\text{amplitude} = A$, $\text{phase} = \phi$.
 - **Exact 2D Phase Unwrapping (`unwrap_phase_2d`)**: Solves the discrete Neumann Poisson equation $\Delta_{\text{2D}} \phi = \nabla \cdot \operatorname{wrap}(\nabla \psi)$ (Ghiglia & Romero, 1994) in $O(MN \log(MN))$ time using orthonormal 2D DCT-II eigenvalues $\lambda_{p,q} = -4\bigl(\sin^2(\pi p / 2M) + \sin^2(\pi q / 2N)\bigr)$.
+- **Lomb–Scargle & 1D NUFFT (v1.0.0)**: `lomb_scargle` implements the Townsend (2010) / Scargle (1982) time-shifted least-squares periodogram matching `scipy.signal.lombscargle`, with automatic fallback to direct phase-shifted trigonometric sums when cancellation is detected. `nufft1d_type1` and `nufft1d_type2` use Greengard–Lee oversampled Gaussian gridding ($R \ge 2$), split-buffer FFTs, fast recurrence spreading/interpolation, and exact Fourier Gaussian deconvolution to achieve target relative accuracy `eps` (default `1e-12`) in $O(M \log(1/\varepsilon) + N \log N)$ time.
+- **2D Morphology & Segmentation (v1.0.0)**: `erode2d`, `dilate2d`, `opening2d`, and `closing2d` decompose the $(2r+1)\times(2r+1)$ square structuring element into separable horizontal and vertical $O(HW)$ monotonic-deque sliding min/max passes independent of `radius`. `otsu_threshold` maximizes between-class variance $w_0 w_1 (\mu_0 - \mu_1)^2$ and averages tied plateaus; `connected_components2d` runs two-pass Union-Find with path compression.
 
 ## Quick Start
 
@@ -63,8 +66,8 @@ The `signal` package defines no package-local constants or error types. All fall
 
 | Variant | When Raised in `signal` |
 | :--- | :--- |
-| `@numeric.InvalidInput(String)` | Invalid window lengths (even or `< 1`), `polyorder >= window_length`, invalid `deriv`, non-positive `sigma`/`fs`/wavelet width, empty inputs, `a[0] == 0`, non-finite SOS coefficients, or insufficient baseline length (`< 3`). |
-| `@numeric.InvalidDimension(String)` | Length mismatch between `x` and `y` in `savgol_filter_xy`, odd/too-short DWT lengths, or mismatched `approx`/`detail` lengths in IDWT. |
+| `@numeric.InvalidInput(String)` | Invalid window lengths (even or `< 1`), `polyorder >= window_length`, invalid `deriv`, non-positive `sigma`/`fs`/wavelet width, empty inputs, `a[0] == 0`, non-finite SOS coefficients, insufficient baseline length (`< 3`), `< 2` points or empty `angular_freqs` in `lomb_scargle`, invalid `n_modes <= 0` / `sign` not in `{-1, +1}` / `eps` outside `(0, 1)` in `nufft1d_*`, negative `radius` in 2D morphology, or empty/non-finite image or `n_bins < 2` in `otsu_threshold`. |
+| `@numeric.InvalidDimension(String)` | Length mismatch between `x` and `y` in `savgol_filter_xy` or `lomb_scargle`, length mismatch among `x`/`c_re`/`c_im` or `f_re`/`f_im` in `nufft1d_*`, non-positive `rows`/`cols` or `len != rows * cols` in 2D morphology & `connected_components2d`, odd/too-short DWT lengths, or mismatched `approx`/`detail` lengths in IDWT. |
 | `@numeric.OutOfRange(String)` | Normalized cutoff outside `(0, 1)`, `lowcut >= highcut`, physical cutoff outside `(0, fs/2)`, or `ref_freq` outside `(0, fs/2)`. |
 | `@numeric.NotPositiveDefinite(String)` | Non-positive pivot in Whittaker pentadiagonal $LDL^T$ baseline solver. |
 
@@ -278,6 +281,25 @@ pub struct HampelFilter {
 | `n_sigma` | `Double` | Outlier threshold multiplier against $1.4826 \times \mathrm{MAD}$. |
 | `ring`, `work` | `FixedArray[Double]` | Preallocated ring buffer and scratch sort buffer (zero per-sample allocation). |
 | `head`, `count` | `Int` | Write cursor and active sample count (`0 .. window_size`). |
+
+### `ConnectedComponents2D` (v1.0.0)
+
+Connected-components labeling result returned by `connected_components2d`. Implements `Show` and `#derive(Debug)`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ConnectedComponents2D {
+  labels : Array[Int]
+  num_components : Int
+  areas : Array[Int]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `labels` | `Array[Int]` | Row-major label map of length `rows * cols`: `0` for background pixels (`false`), and contiguous `1 .. num_components` for foreground components in scanline discovery order. |
+| `num_components` | `Int` | Total number of distinct foreground components detected. |
+| `areas` | `Array[Int]` | Pixel count per component (`areas[k - 1]` is the pixel count of label `k`). |
 
 ---
 
@@ -908,6 +930,118 @@ let scalogram = @signal.cwt_ricker(x, [1.0, 2.0, 4.0, 8.0])
 
 ---
 
+### Non-Uniform Spectral Analysis: Lomb–Scargle & 1D NUFFT (v1.0.0)
+
+#### `lomb_scargle`
+
+```moonbit
+pub fn lomb_scargle(
+  t : Array[Double],
+  y : Array[Double],
+  angular_freqs : Array[Double],
+  precenter? : Bool = true,
+  normalize? : Bool = false,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes the Lomb–Scargle periodogram for unevenly sampled observations `(t, y)` at the requested angular frequencies `angular_freqs` ($\omega = 2\pi f$), following the Townsend (2010) / Scargle (1982) formulation matching `scipy.signal.lombscargle`.
+
+- **Parameters:**
+  - `t`: Sample timestamps (need not be uniformly spaced or sorted; length $\ge 2$).
+  - `y`: Observed signal values (same length as `t`).
+  - `angular_freqs`: Non-empty array of angular frequencies $\omega$ (rad / unit time) at which to evaluate spectral power.
+  - `precenter` *(default `true`)*: When `true`, subtracts the sample mean of `y` prior to computing the periodogram.
+  - `normalize` *(default `false`)*: When `true`, normalizes power by $\frac{1}{2}\sum_i y_{\text{adj},i}^2$ so a pure noiseless sinusoid reaches peak power `1.0`.
+- **Returns:** `Array[Double]` of periodogram power values aligned with `angular_freqs`.
+- **Raises:** `@numeric.InvalidDimension` if `t.length() != y.length()`; `@numeric.InvalidInput` if `t.length() < 2` or `angular_freqs` is empty.
+
+```moonbit
+fn lomb_scargle_example() -> Unit raise @numeric.NumericError {
+  // Unevenly sampled timestamps containing a 3.0 rad/s sinusoid
+  let t = Array::makei(64, fn(i) {
+    let x = i.to_double()
+    0.15 * x + 0.04 * @math.sin(0.7 * x)
+  })
+  let y = t.map(fn(ti) { 2.5 * @math.cos(3.0 * ti + 0.4) + 1.0 })
+  let freqs = @numeric.linspace(0.5, 6.0, 56)
+  let pgram = @signal.lomb_scargle(t, y, freqs, precenter=true, normalize=true)
+  println("Lomb-Scargle bins: \{pgram.length()}")
+}
+```
+
+#### `nufft1d_type1`
+
+```moonbit
+pub fn nufft1d_type1(
+  x : Array[Double],
+  c_re : Array[Double],
+  c_im : Array[Double],
+  n_modes : Int,
+  sign? : Int = -1,
+  eps? : Double = 1.0e-12,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+1D Type 1 Non-Uniform Fast Fourier Transform (non-uniform sources to uniform Fourier modes) using Greengard–Lee oversampled Gaussian gridding ($R \ge 2$), split-buffer FFT, and exact Fourier Gaussian deconvolution. Computes:
+
+$$
+f[\text{idx}] = \sum_{j=0}^{M-1} c[j] \, \exp\bigl(i \cdot \text{sign} \cdot k \cdot x[j]\bigr), \qquad k = \text{idx} - \lfloor N / 2 \rfloor \in \bigl[-\lfloor N / 2 \rfloor, \lfloor (N - 1) / 2 \rfloor\bigr]
+$$
+
+in standard FINUFFT mode ordering (`idx = 0 .. n_modes - 1`), with source coordinates `x[j]` treated periodically modulo $2\pi$.
+
+- **Parameters:**
+  - `x`: Non-uniform source coordinates (radians, periodic modulo $2\pi$).
+  - `c_re`, `c_im`: Real and imaginary parts of complex source strengths (same length as `x`).
+  - `n_modes`: Number of uniform output Fourier modes $N > 0$.
+  - `sign` *(default `-1`)*: Exponential sign (`-1` or `+1`).
+  - `eps` *(default `1.0e-12`)*: Target relative accuracy strictly in `(0, 1)`.
+- **Returns:** Tuple `(f_re, f_im)` of length `n_modes`.
+- **Raises:** `@numeric.InvalidDimension` if `x`, `c_re`, and `c_im` lengths differ; `@numeric.InvalidInput` if `n_modes <= 0`, `sign` is neither `+1` nor `-1`, or `eps` is not in `(0, 1)`.
+
+#### `nufft1d_type2`
+
+```moonbit
+pub fn nufft1d_type2(
+  x : Array[Double],
+  f_re : Array[Double],
+  f_im : Array[Double],
+  sign? : Int = 1,
+  eps? : Double = 1.0e-12,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+1D Type 2 Non-Uniform Fast Fourier Transform (uniform Fourier modes to arbitrary non-uniform target coordinates), adjoint to Type 1. Computes:
+
+$$
+c[j] = \sum_{k=-\lfloor N/2 \rfloor}^{\lfloor (N-1)/2 \rfloor} f\bigl[k + \lfloor N/2 \rfloor\bigr] \, \exp\bigl(i \cdot \text{sign} \cdot k \cdot x[j]\bigr)
+$$
+
+at non-uniform target points `x[j]` (periodic modulo $2\pi$).
+
+- **Parameters:**
+  - `x`: Non-uniform target evaluation coordinates (radians, periodic modulo $2\pi$).
+  - `f_re`, `f_im`: Real and imaginary parts of uniform Fourier modes in standard FINUFFT ordering (equal length $N > 0$).
+  - `sign` *(default `1`)*: Exponential sign (`+1` or `-1`).
+  - `eps` *(default `1.0e-12`)*: Target relative accuracy strictly in `(0, 1)`.
+- **Returns:** Tuple `(c_re, c_im)` of length `x.length()`.
+- **Raises:** `@numeric.InvalidDimension` if `f_re.length() != f_im.length()`; `@numeric.InvalidInput` if `f_re` is empty, `sign` is neither `+1` nor `-1`, or `eps` is not in `(0, 1)`.
+
+```moonbit
+fn nufft1d_example() -> Unit raise @numeric.NumericError {
+  let x = [0.1, 1.37, 2.91, 4.42, 5.83]
+  let c_re = [1.0, -0.5, 0.25, 0.8, -0.3]
+  let c_im = [0.0, 0.2, -0.4, 0.1, 0.5]
+  // Type 1: non-uniform sources -> 16 uniform Fourier modes
+  let (f_re, f_im) = @signal.nufft1d_type1(x, c_re, c_im, 16, sign=-1, eps=1.0e-12)
+  // Type 2: evaluate those modes at arbitrary non-uniform targets
+  let (eval_re, eval_im) = @signal.nufft1d_type2([0.5, 3.14], f_re, f_im, sign=1, eps=1.0e-12)
+  println("NUFFT eval[0] = (\{eval_re[0]}, \{eval_im[0]})")
+}
+```
+
+---
+
 ### 2D Image & Microscopy Filters
 
 #### `convolve2d` & `fft_convolve2d`
@@ -957,4 +1091,110 @@ pub fn median_filter2d(
 let smooth_img = @signal.gaussian_filter2d(afm_map, 1.5)
 let despiked = @signal.median_filter2d(afm_map, 3)
 let conv_img = @signal.convolve2d(afm_map, kernel, mode=@signal.ConvolveMode::Same)
+```
+
+---
+
+### 2D Morphology & Segmentation (v1.0.0)
+
+#### `erode2d`, `dilate2d`, `opening2d`, `closing2d`
+
+```moonbit
+pub fn erode2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn dilate2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn opening2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn closing2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Separable $O(\text{rows} \cdot \text{cols})$ 2D grayscale/binary morphological operators using a square `(2 * radius + 1) x (2 * radius + 1)` structuring element with clamped border handling:
+- `erode2d`: Local sliding-window minimum (shrinks bright regions / expands dark regions).
+- `dilate2d`: Local sliding-window maximum (expands bright regions / shrinks dark regions).
+- `opening2d`: `dilate2d(erode2d(img))` — removes small bright speckles while preserving larger foreground objects.
+- `closing2d`: `erode2d(dilate2d(img))` — fills small dark holes and narrow gaps while preserving outer object boundaries.
+
+- **Parameters:**
+  - `img`: Flattened row-major 2D grayscale/binary image of length `rows * cols`.
+  - `rows`, `cols`: Image height and width (must be positive and satisfy `rows * cols == img.length()`).
+  - `radius` *(default `1`)*: Structuring element half-width (`>= 0`; `radius == 0` returns a copy of `img`).
+- **Returns:** Transformed row-major `Array[Double]` of length `rows * cols`.
+- **Raises:** `@numeric.InvalidDimension` if `rows <= 0`, `cols <= 0`, or `img.length() != rows * cols`; `@numeric.InvalidInput` if `radius < 0`.
+
+#### `otsu_threshold`
+
+```moonbit
+pub fn otsu_threshold(
+  img : Array[Double],
+  n_bins? : Int = 256,
+) -> Double raise @numeric.NumericError
+```
+
+Computes Otsu's optimal global intensity threshold maximizing between-class variance $w_0 w_1 (\mu_0 - \mu_1)^2$ over an `n_bins`-bin histogram. Returns the constant intensity for constant images, and averages the plateau midpoint when multiple adjacent bin boundaries tie at the maximum between-class variance (e.g., an empty valley between two bimodal peaks).
+
+- **Parameters:**
+  - `img`: Non-empty array of finite pixel intensities.
+  - `n_bins` *(default `256`)*: Histogram bin count (must be `>= 2`).
+- **Returns:** Optimal threshold `Double`.
+- **Raises:** `@numeric.InvalidInput` if `img` is empty, contains non-finite values, or `n_bins < 2`.
+
+#### `connected_components2d`
+
+```moonbit
+pub fn connected_components2d(
+  mask : Array[Bool],
+  rows : Int,
+  cols : Int,
+  connectivity8? : Bool = false,
+) -> ConnectedComponents2D raise @numeric.NumericError
+```
+
+Two-pass Union-Find connected-components labeling on a 2D binary `mask` of shape `rows x cols`.
+
+- **Parameters:**
+  - `mask`: Flattened row-major binary mask (`true` = foreground, `false` = background) of length `rows * cols`.
+  - `rows`, `cols`: Positive image dimensions satisfying `rows * cols == mask.length()`.
+  - `connectivity8` *(default `false`)*: `false` uses 4-connectivity (up/down/left/right); `true` uses 8-connectivity (including diagonals).
+- **Returns:** `ConnectedComponents2D` with `labels` (`0` for background, `1 .. num_components` for foreground in scanline discovery order), `num_components`, and `areas`.
+- **Raises:** `@numeric.InvalidDimension` if `rows <= 0`, `cols <= 0`, or `mask.length() != rows * cols`.
+
+```moonbit
+fn segmentation_example() -> Unit raise @numeric.NumericError {
+  // 5x5 microscopy patch with two bright particles and a 1-pixel speckle
+  let rows = 5
+  let cols = 5
+  let img = [
+    1.0, 9.0, 9.0, 1.0, 1.0,
+    1.0, 9.0, 9.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 8.0, 8.0,
+    1.0, 1.0, 1.0, 8.0, 8.0,
+  ]
+  let cleaned = @signal.closing2d(img, rows, cols, radius=1)
+  let thresh = @signal.otsu_threshold(cleaned, n_bins=64)
+  let mask = cleaned.map(fn(v) { v > thresh })
+  let cc = @signal.connected_components2d(mask, rows, cols, connectivity8=true)
+  println("threshold=\{thresh}, components=\{cc.num_components}, areas=\{cc.areas}")
+}
 ```

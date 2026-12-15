@@ -1,13 +1,13 @@
 ---
-title: bayes — ガウス過程・ベイズ最適化・多目的 BO（EHVI/ParEGO）・TPE
-description: ks250206/moonScienceCore/bayes パッケージの完全 API リファレンス。厳密ガウス過程回帰と解析勾配 LML 自動調整（fit_auto）、インクリメンタル Cholesky ベイズ最適化（EI/LCB）、多目的 BO（厳密 2D EHVI・ParEGO・パレート前線・2D 超体積）、Optuna 方式単変量・多変量・混合空間 TPE（MedianPruner・SuccessiveHalvingPruner）、および Metropolis-Hastings MCMC。
+title: bayes — ガウス過程・スパース GP・ベイズ最適化・制約/バッチ BO・多目的 BO・TPE
+description: ks250206/moonScienceCore/bayes パッケージの完全 API リファレンス。厳密ガウス過程回帰（fit_auto）、v1.0.0 誘導点スパース GP（VFE/DTC）、インクリメンタル Cholesky ベイズ最適化（EI/LCB）、v1.0.0 制約付き BO（EFI）・Kriging Believer 並列バッチ BO、多目的 BO（厳密 2D EHVI・ParEGO）、Optuna 方式単変量・多変量・混合・プルーニング TPE、および Metropolis-Hastings MCMC。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/bayes`
 
-`ks250206/moonScienceCore/bayes` は、純粋 MoonBit で実装された **ベイズ代理モデリング・ブラックボックス最適化・多目的最適化・MCMC 推論** パッケージです。RBF / Matérn-3/2 / Matérn-5/2 カーネルと **マルチスタート解析勾配対数周辺尤度（LML）自動チューニング（`fit_auto`）** を備えた厳密 **ガウス過程回帰（`GaussianProcess`）**、$O(n^2)$ インクリメンタル Cholesky 更新による **ベイズ最適化（`bayesian_optimize`）**、厳密解析 2D **期待超体積改善量（EHVI）** および $M \ge 2$ 目的対応 ParEGO スカラ化を備えた **多目的ベイズ最適化（`multi_objective_bo`）**、線形／対数実数・整数・カテゴリ変数と完全共分散多変量 KDE・早期打ち切りプルーナ（`MedianPruner`, `SuccessiveHalvingPruner`）に対応する Optuna 方式 **TPE（`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`）**、および汎用 **Metropolis–Hastings MCMC** を提供します。
+`ks250206/moonScienceCore/bayes` は、純粋 MoonBit で実装された **ベイズ代理モデリング・ブラックボックス最適化・制約付き／並列バッチ最適化・多目的最適化・MCMC 推論** パッケージです。RBF / Matérn-3/2 / Matérn-5/2 カーネルと **マルチスタート解析勾配対数周辺尤度（LML）自動チューニング（`fit_auto`）** を備えた厳密 **ガウス過程回帰（`GaussianProcess`）**、決定論的 k-means++ 誘導点選択（`fit_kmeans`）を備えた $O(N M^2 + M^3)$ **誘導点スパースガウス過程回帰（`SparseGaussianProcess`, v1.0.0）**、$O(n^2)$ インクリメンタル Cholesky 更新による **ベイズ最適化（`bayesian_optimize`）**、期待実行可能改善量（EFI）による **制約付きベイズ最適化（`constrained_bo`, v1.0.0）** および Kriging Believer による **並列バッチ BO（`suggest_batch_kriging_believer`, v1.0.0）**、厳密解析 2D **期待超体積改善量（EHVI）** および $M \ge 2$ 目的対応 ParEGO スカラ化を備えた **多目的ベイズ最適化（`multi_objective_bo`）**、線形／対数実数・整数・カテゴリ変数と完全共分散多変量 KDE・早期打ち切りプルーナ（`MedianPruner`, `SuccessiveHalvingPruner`）に対応する Optuna 方式 **TPE（`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`）**、および汎用 **Metropolis–Hastings MCMC** を提供します。
 
 ## 対応ターゲット・対応 OS
 
@@ -24,6 +24,8 @@ import { Aside } from '@astrojs/starlight/components';
   $$\mu_* = \mathbf{k}_*^\top \boldsymbol{\alpha}, \qquad \sigma_*^2 = k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{v}\|_2^2, \qquad L\mathbf{v} = \mathbf{k}_*, \quad \boldsymbol{\alpha} = K^{-1}\mathbf{y}$$
   厳密対数周辺尤度は $\ln p(\mathbf{y} \mid X) = -\frac{1}{2}\mathbf{y}^\top\boldsymbol{\alpha} - \sum_i \ln L_{ii} - \frac{n}{2}\ln(2\pi)$ であり、`GaussianProcess::fit_auto` は対数ハイパーパラメータ空間で解析勾配 $\frac{\partial \ln p}{\partial \theta} = \frac{1}{2}\operatorname{tr}\!\bigl((\boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1})\frac{\partial K}{\partial \theta}\bigr)$ を用いてマルチスタート `@optimize.l_bfgs_b` で最大化します。
 - **インクリメンタル Cholesky BO**: `bayesian_optimize` と `multi_objective_bo` は新規観測点を $O(n^3)$ 再分解ではなく $O(n^2)$ 行追加でストライド Cholesky 因子 $L$ へ追加し、候補評価時のヒープ確保を排除しています。
+- **誘導点スパース GP（`SparseGaussianProcess`, v1.0.0）**: $M \ll N$ 個の誘導点 $Z$ を用いる安定化 VFE / DTC Nyström 近似を採用し、$K_{mm} + \epsilon I = L_m L_m^\top$（適応的ジッタ昇格付き）および $B = I + \sigma_n^{-2} V V^\top = L_b L_b^\top$（$V = L_m^{-1} K_{mn}$）を分解します。学習は $O(N M^2 + M^3)$、ゼロアロケーション予測 `predict_one` は $O(M^2)$ で $\mu_* = \mathbf{c}^\top \boldsymbol{\beta}$, $\sigma_*^2 = \max(0, k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{c}\|_2^2 + \|L_b^{-1}\mathbf{c}\|_2^2)$ を計算し、$Z = X$ のとき厳密 GP に一致します。
+- **制約付き BO（EFI）＆並列バッチ BO（Kriging Believer）（v1.0.0）**: `constrained_bo` は目的関数と各不等式制約 $c_j(\mathbf{x}) \le 0$ に独立した GP 代理モデルを適合し、実行可能点発見後は $\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ を最大化します（未発見時は Mills 比漸近展開によるアンダーフロー耐性付き対数実行可能確率 $\sum_j \ln \Phi$ を最大化）。`suggest_batch_kriging_believer` は $\mathbf{x}_k = \arg\max \mathrm{EI}(\mathbf{x})$ の選定と仮想観測 $\hat{y}_k = \mu(\mathbf{x}_k)$ の逐次追加により、並列評価向けの多様なバッチ候補を提案します。
 - **厳密解析 2D EHVI**: 2 目的かつ `use_ehvi=true` では、参照点 $(r_0, r_1)$ に対する非劣領域を $P + 1$ 個の互いに素な短冊へ分割し、閉形式の切断正規期待値 $\Psi(u, \mu, \sigma) = \mathbb{E}[\max(0, u - Y)]$ を用いて厳密な 2D 期待超体積改善量を計算します。
 - **多変量・混合空間 TPE**: 試行履歴を上位 $\gamma$ の良試行 $l(\mathbf{x})$ と残り $g(\mathbf{x})$ に分割し、密度比 $l(\mathbf{x}) / g(\mathbf{x})$ を最大化します。多変量 TPE は数値次元を事前白色化済み完全共分散 Cholesky ガウス混合 KDE（Scott 則バンド幅＋次元別下限）で結合モデル化し、カテゴリ次元は Dirichlet 平滑化（$\alpha = 1$）確率表でモデル化します。
 
@@ -89,9 +91,10 @@ fn bayes_quickstart() -> Unit raise @numeric.NumericError {
 
 | バリアント | `bayes` における発生条件 |
 | :--- | :--- |
-| `@numeric.InvalidDimension(String)` | 空の学習データや `x_train` / `y_train` 長さ不一致（`GaussianProcess::fit`, `fit_auto`）、空または長さ不一致の `lower`/`upper`（`bayesian_optimize`, `tpe_optimize`, `tpe_optimize_multivariate`, `multi_objective_bo`）、または `hypervolume_2d` での `ref_point.length() != 2`。 |
+| `@numeric.InvalidDimension(String)` | 空の学習データや `x`/`y` 長さ不一致（`GaussianProcess::fit`, `fit_auto`, `SparseGaussianProcess::fit`/`fit_kmeans`, `suggest_batch_kriging_believer`）、空の `inducing_x`・点次元不一致、空または不一致の境界（`bayesian_optimize`, `constrained_bo`, `suggest_batch_kriging_believer`, `tpe_optimize*`, `multi_objective_bo`）、または `hypervolume_2d` での `ref_point.length() != 2`。 |
 | `@numeric.InvalidInput(String)` | `multi_objective_bo` の `n_objectives < 2`、`tpe_optimize_multivariate` の `upper[j] <= lower[j]`、不正な `SearchDim` 定義（`Float` の `high <= low`、対数スケールで `low <= 0`、`Int` の `high < low`、`Categorical` の `n_choices <= 0`、空 `space`）、`tpe_optimize_pruned` の `max_steps < 1`、`metropolis_hastings` の空 `x0`・長さ不一致・`n_steps <= burn_in`。 |
-| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散行列の Cholesky 分解またはインクリメンタル Cholesky 行追加で正定値性が失われた場合。 |
+| `@numeric.OutOfRange(String)` | `SparseGaussianProcess` での非有限または非正のカーネルハイパーパラメータ・`noise <= 0`、`fit_kmeans` での `n_inducing < 1`、`constrained_bo`/`suggest_batch_kriging_believer` での不正な `(lo, hi)` 境界（非有限または `hi <= lo`）・`n_init < 1`・`n_iter < 0`・`batch_size < 1`。 |
+| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散行列の Cholesky 分解（ジッタ昇格後の `SparseGaussianProcess` 含む）またはインクリメンタル Cholesky 行追加で正定値性が失われた場合。 |
 
 ---
 
@@ -154,6 +157,55 @@ pub struct GaussianProcess {
 | `alpha` | `Array[Double]` | 事前計算済み双対重み $(K + \sigma_n^2 I)^{-1}\mathbf{y}$。 |
 | `chol` | `@linalg.CholeskyResult` | Cholesky 分解結果 $L L^\top = K + \sigma_n^2 I$。 |
 | `log_marginal_likelihood` | `Double` | 厳密対数周辺尤度 $\ln p(\mathbf{y} \mid X)$。 |
+
+### `SparseGaussianProcess`（v1.0.0）
+
+$M$ 個の誘導点を用いるスパースガウス過程回帰モデル（VFE/DTC 安定化 Nyström 近似）。学習 $O(N M^2 + M^3)$、ゼロアロケーション予測 $O(M^2)$ で動作します（`Show`・`#derive(Debug)` 実装済み）。
+
+```moonbit
+#derive(Debug)
+pub struct SparseGaussianProcess {
+  kernel : Kernel
+  noise_var : Double
+  inducing_x : Array[Array[Double]]
+  n_train : Int
+  n_inducing : Int
+  // private fields
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `kernel` | `Kernel` | 定常共分散カーネル（`Rbf`, `Matern32`, `Matern52`）。 |
+| `noise_var` | `Double` | 正の観測ノイズ分散 $\sigma_n^2$。 |
+| `inducing_x` | `Array[Array[Double]]` | $M$ 個の誘導点座標 $Z$ のコピー。 |
+| `n_train` | `Int` | 学習点数 $N$。 |
+| `n_inducing` | `Int` | 誘導点数 $M$。 |
+
+### `ConstrainedBoResult`（v1.0.0）
+
+制約付きベイズ最適化 `constrained_bo`（すべての $j$ で $c_j(\mathbf{x}) \le 0$）の返り値です（`Show`・`#derive(Debug)` 実装済み）。
+
+```moonbit
+#derive(Debug)
+pub struct ConstrainedBoResult {
+  best_x : Array[Double]
+  best_y : Double
+  best_feasible : Bool
+  xs : Array[Array[Double]]
+  ys : Array[Double]
+  constraints : Array[Array[Double]]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `best_x` | `Array[Double]` | 最良入力ベクトル（実行可能点が 1 点以上あれば最良の実行可能点、なければ総制約違反量が最小の点）。 |
+| `best_y` | `Double` | `best_x` における目的関数値。 |
+| `best_feasible` | `Bool` | `best_x` がすべての制約 $c_j(\mathbf{x}) \le 0.0$（有限値）を満たす場合 `true`。 |
+| `xs` | `Array[Array[Double]]` | 全評価点履歴（長さ `n_init + n_iter`）。 |
+| `ys` | `Array[Double]` | 全目的関数値履歴。 |
+| `constraints` | `Array[Array[Double]]` | 全制約評価値履歴（`constraints[i][j] = c_j(xs[i])`）。 |
 
 ### `Acquisition`
 
@@ -345,6 +397,91 @@ pub fn GaussianProcess::predict(self : GaussianProcess, xs : Array[Array[Double]
 
 ---
 
+### 誘導点スパースガウス過程回帰（v1.0.0）
+
+#### `SparseGaussianProcess::fit`
+
+```moonbit
+pub fn SparseGaussianProcess::fit(
+  x : Array[Array[Double]],
+  y : Array[Double],
+  inducing_x : Array[Array[Double]],
+  kernel? : Kernel = Kernel::Matern52(1.0, 1.0),
+  noise? : Double = 1.0e-4,
+) -> SparseGaussianProcess raise @numeric.NumericError
+```
+
+明示的な誘導点集合 `inducing_x` を用いて、安定化 VFE/DTC Nyström 近似によるスパースガウス過程を $O(N M^2 + M^3)$ で適合します。$K_{mm}$ の Cholesky 分解には適応的ジッタ昇格（`1e-10`〜`1e-4`、`max(1.0, signal_var)` スケール）を適用し、`inducing_x == x` のとき厳密 `GaussianProcess` 事後分布を再現します。
+
+- **引数:**
+  - `x`: 一貫した次元 $d \ge 1$ を持つ非空の学習入力点配列。
+  - `y`: 学習目標値配列（`x` と同長）。
+  - `inducing_x`: 次元 $d$ の非空の誘導点配列。
+  - `kernel` *（既定値 `Kernel::Matern52(1.0, 1.0)`）*: 有限正ハイパーパラメータを持つ定常共分散カーネル。
+  - `noise` *（既定値 `1.0e-4`）*: 有限正の観測ノイズ分散 $\sigma_n^2$。
+- **戻り値:** 適合済み `SparseGaussianProcess`。
+- **送出エラー:** カーネルパラメータまたは `noise` が非有限・`<= 0` で `@numeric.OutOfRange`、空配列・長さ/次元不一致で `@numeric.InvalidDimension`、ジッタ昇格後も $K_{mm}$ が正定値でない場合 `@numeric.NotPositiveDefinite`。
+
+#### `SparseGaussianProcess::fit_kmeans`
+
+```moonbit
+pub fn SparseGaussianProcess::fit_kmeans(
+  x : Array[Array[Double]],
+  y : Array[Double],
+  n_inducing : Int,
+  kernel? : Kernel = Kernel::Matern52(1.0, 1.0),
+  noise? : Double = 1.0e-4,
+  seed? : UInt64 = 42UL,
+) -> SparseGaussianProcess raise @numeric.NumericError
+```
+
+決定論的 k-means++（$D^2$ 初期化）と最大 20 回の Lloyd 反復（空クラスタに対する最遠点再初期化付き）により `min(n_inducing, x.length())` 個の誘導点を自動選出し、`SparseGaussianProcess::fit` で適合します。`n_inducing >= x.length()` の場合は全学習点をそのまま誘導点として使用します。
+
+- **引数:**
+  - `x`, `y`: 非空の学習入力・目標値。
+  - `n_inducing`: 誘導点数（`>= 1`）。
+  - `kernel` *（既定値 `Kernel::Matern52(1.0, 1.0)`）*: 共分散カーネル。
+  - `noise` *（既定値 `1.0e-4`）*: 観測ノイズ分散。
+  - `seed` *（既定値 `42UL`）*: k-means++ 初期化用の決定論的シード。
+- **戻り値:** 適合済み `SparseGaussianProcess`。
+- **送出エラー:** 空/不一致入力で `@numeric.InvalidDimension`、`n_inducing < 1` や不正ハイパーパラメータで `@numeric.OutOfRange`、Cholesky 失敗で `@numeric.NotPositiveDefinite`。
+
+#### `SparseGaussianProcess::predict_one` & `SparseGaussianProcess::predict`
+
+```moonbit
+pub fn SparseGaussianProcess::predict_one(
+  self : SparseGaussianProcess,
+  x_star : Array[Double],
+) -> (Double, Double) raise @numeric.NumericError
+
+pub fn SparseGaussianProcess::predict(
+  self : SparseGaussianProcess,
+  x_test : Array[Array[Double]],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+単一クエリ点 `x_star` における事後 `(mean, std)` を $O(M^2)$（リエントラント、分散 `>= 0.0` クランプ、`x_star.length() != dim` で `InvalidDimension` を送出）で計算、または複数クエリ点 `x_test` を一括予測します。
+
+```moonbit
+fn sparse_gp_example() -> Unit raise @numeric.NumericError {
+  let x = Array::makei(200, fn(i) { [i.to_double() * 0.05] })
+  let y = x.map(fn(p) { @math.sin(p[0]) })
+  let sgp = @bayes.SparseGaussianProcess::fit_kmeans(
+    x,
+    y,
+    25,
+    kernel=@bayes.Kernel::Matern52(1.2, 1.0),
+    noise=1.0e-4,
+    seed=42UL,
+  )
+  let (mu, sd) = sgp.predict_one([1.57])
+  let (mus, sds) = sgp.predict([[0.5], [1.5], [2.5]])
+  println("SGP(1.57)=\{mu} +/- \{sd}, batch len=\{mus.length()}, sd0=\{sds[0]}")
+}
+```
+
+---
+
 ### 単目的・多目的ベイズ最適化
 
 #### `bayesian_optimize`
@@ -409,6 +546,97 @@ pub fn multi_objective_bo(
 目的間で単一のインクリメンタル Cholesky 因子を共有する多目的 GP ベイズ最小化です（`n_objectives >= 2`）。
 - `n_objectives == 2 && use_ehvi`: 独立標準化 GP 代理モデル上で厳密解析 2D **EHVI** を最大化します。
 - `n_objectives >= 3 || !use_ehvi`: **ParEGO** ランダム単体拡張 Chebyshev スカラ化（$\max_m w_m \tilde{y}_m + 0.05 \sum_m w_m \tilde{y}_m$）＋期待改善量を使用します。
+
+#### `constrained_bo`（v1.0.0）
+
+```moonbit
+pub fn constrained_bo(
+  objective : (Array[Double]) -> Double,
+  constraints : Array[(Array[Double]) -> Double],
+  bounds : Array[(Double, Double)],
+  n_init? : Int = 8,
+  n_iter? : Int = 25,
+  minimize? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> ConstrainedBoResult raise @numeric.NumericError
+```
+
+ボックス境界 `bounds` 上で **期待実行可能改善量（Expected Feasible Improvement, EFI）** による制約付きベイズ最適化を実行します。すべての制約関数 $c_j \in \text{constraints}$ について $c_j(\mathbf{x}) \le 0.0$（有限値）を満たすとき実行可能と判定します。目的関数と各制約それぞれに独立した標準化 `GaussianProcess` を適合します。
+- 実行可能点が 1 点以上得られているとき、$\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ を最大化します（全候補で EFI が 0 の場合は結合実行可能確率最大点へフォールバック）。
+- 実行可能点が未発見のとき、数値安定化された対数結合実行可能確率 $\sum_j \ln \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ を最大化します。
+
+- **引数:**
+  - `objective`: ブラックボックス目的関数。
+  - `constraints`: $c_j(\mathbf{x}) \le 0.0$ が実行可能を意味する不等式制約クロージャ配列。
+  - `bounds`: 各次元の `(lo, hi)` 境界配列（非空、`lo < hi` かつ有限）。
+  - `n_init` *（既定値 `8`）*: ラテン超方格初期評価点数（`>= 1`）。
+  - `n_iter` *（既定値 `25`）*: EFI 逐次反復回数（`>= 0`）。
+  - `minimize` *（既定値 `true`）*: `true` で最小化、`false` で最大化。
+  - `seed` *（既定値 `42UL`）*: 決定論的乱数シード。
+- **戻り値:** `best_x`, `best_y`, `best_feasible` および全履歴 `xs`, `ys`, `constraints` を含む `ConstrainedBoResult`。
+- **送出エラー:** `bounds` 空で `@numeric.InvalidDimension`、不正境界・`n_init < 1`・`n_iter < 0` で `@numeric.OutOfRange`。
+
+```moonbit
+fn constrained_bo_example() -> Unit raise @numeric.NumericError {
+  // 制約 x0 + x1 >= 1.0 (1.0 - x0 - x1 <= 0) の下で x0^2 + x1^2 を最小化
+  let res = @bayes.constrained_bo(
+    fn(x) { x[0] * x[0] + x[1] * x[1] },
+    [fn(x) { 1.0 - x[0] - x[1] }],
+    [(0.0, 2.0), (0.0, 2.0)],
+    n_init=6,
+    n_iter=20,
+    minimize=true,
+    seed=42UL,
+  )
+  println("feasible=\{res.best_feasible}, best_x=\{res.best_x}, best_y=\{res.best_y}")
+}
+```
+
+#### `suggest_batch_kriging_believer`（v1.0.0）
+
+```moonbit
+pub fn suggest_batch_kriging_believer(
+  xs : Array[Array[Double]],
+  ys : Array[Double],
+  bounds : Array[(Double, Double)],
+  batch_size : Int,
+  minimize? : Bool = true,
+  xi? : Double = 0.01,
+  seed? : UInt64 = 42UL,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+既存観測データ `(xs, ys)` から **Kriging Believer** ヒューリスティックにより `bounds` 内の多様な並列評価バッチ（`batch_size` 点）を提案します。各スロット $k = 1 \dots \text{batch\_size}$ で次を繰り返します。
+1. 実観測点と仮想観測点に対して標準化 `GaussianProcess` を適合。
+2. 期待改善量（EI）を最大化（上位候補周囲の局所ガウス探索付き、全候補で EI `<= 0` の場合は予測標準偏差最大点へフォールバック）。
+3. 予測平均 $\hat{y}_k = \mu(\mathbf{x}_k)$ を仮想観測として作業集合に追加し、バッチ内の重複を抑制しながら次候補を選定。
+
+- **引数:**
+  - `xs`, `ys`: 非空かつ同長の観測入力配列（各点の次元は `bounds.length()` に一致）および目的値配列。
+  - `bounds`: 非空の有限 `(lo, hi)` 境界配列（`lo < hi`）。
+  - `batch_size`: 提案する並列バッチサイズ（`>= 1`）。
+  - `minimize` *（既定値 `true`）*: `true` で最小化、`false` で最大化。
+  - `xi` *（既定値 `0.01`）*: 標準化出力空間での EI 探索ジッタ。
+  - `seed` *（既定値 `42UL`）*: 決定論的乱数シード。
+- **戻り値:** 物理座標空間の `batch_size` 個の候補ベクトル配列 `Array[Array[Double]]`。
+- **送出エラー:** 空の `bounds`・空または長さ/次元不一致の `xs`/`ys` で `@numeric.InvalidDimension`、不正な境界または `batch_size < 1` で `@numeric.OutOfRange`。
+
+```moonbit
+fn batch_bo_example() -> Unit raise @numeric.NumericError {
+  let obs_x = [[0.2, 0.3], [1.5, 1.2], [0.8, 1.7], [1.8, 0.4]]
+  let obs_y = obs_x.map(fn(x) { (x[0] - 1.0) * (x[0] - 1.0) + (x[1] - 1.0) * (x[1] - 1.0) })
+  let batch = @bayes.suggest_batch_kriging_believer(
+    obs_x,
+    obs_y,
+    [(0.0, 2.0), (0.0, 2.0)],
+    4,
+    minimize=true,
+    xi=0.01,
+    seed=7UL,
+  )
+  println("並列バッチ提案数: \{batch.length()}")
+}
+```
 
 ---
 

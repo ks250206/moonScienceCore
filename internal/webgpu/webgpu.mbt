@@ -162,6 +162,20 @@ pub fn dispatch_pingpong(
 }
 
 ///|
+/// Begins a multi-pass WebGPU command recording batch so consecutive dispatches
+/// share a single `WGPUCommandEncoder` and `wgpuQueueSubmit`. Nesting is supported.
+pub fn batch_begin() -> Int {
+  ffi_wgpu_batch_begin()
+}
+
+///|
+/// Ends the current command batch; when the outermost batch completes, submits
+/// all recorded compute passes to the GPU queue and runs any deferred destroys.
+pub fn batch_end() -> Int {
+  ffi_wgpu_batch_end()
+}
+
+///|
 /// Native SIMD `f32` GEMM (`C = alpha * A * B + beta * C`).
 /// Returns 0 on success, -1 on non-native targets.
 pub fn sgemm_fast(

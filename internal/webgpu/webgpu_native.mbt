@@ -104,6 +104,12 @@ extern "C" fn ffi_wgpu_dispatch_pingpong(
 ) -> Int = "moonsci_wgpu_dispatch_pingpong"
 
 ///|
+extern "C" fn ffi_wgpu_batch_begin() -> Int = "moonsci_wgpu_batch_begin"
+
+///|
+extern "C" fn ffi_wgpu_batch_end() -> Int = "moonsci_wgpu_batch_end"
+
+///|
 #borrow(a, b, c)
 extern "C" fn ffi_cpu_sgemm_fast(
   m : Int,

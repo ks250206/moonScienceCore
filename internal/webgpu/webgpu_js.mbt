@@ -125,6 +125,16 @@ fn ffi_wgpu_dispatch_pingpong(
 }
 
 ///|
+fn ffi_wgpu_batch_begin() -> Int {
+  0
+}
+
+///|
+fn ffi_wgpu_batch_end() -> Int {
+  0
+}
+
+///|
 fn ffi_cpu_sgemm_fast(
   _m : Int,
   _n : Int,

@@ -1,6 +1,6 @@
 ---
 title: stats — Statistics, Distributions, Regression, Unmixing, Clustering & Classical ML
-description: Complete API reference for ks250206/moonScienceCore/stats covering descriptive stats, univariate & multivariate distributions, hypothesis tests, KDE, OLS/Ridge/Lasso/ElasticNet/PLS, PCA/NMF/FastICA, K-Means++/DBSCAN/GMM, v0.3.0 Kernel Ridge & Logistic Regression, scalers, CV splits, evaluation metrics, ML math primitives, and Welford/EMA online statistics.
+description: Complete API reference for ks250206/moonScienceCore/stats covering descriptive stats, univariate & multivariate distributions, hypothesis tests, v1.0.0 Benjamini-Hochberg/Holm multiple-testing corrections & BCa bootstrap CIs, KDE, OLS/Ridge/Lasso/ElasticNet/PLS, PCA/NMF/FastICA, K-Means++/DBSCAN/GMM, Kernel Ridge & Logistic Regression, scalers, CV splits, evaluation metrics, ML math primitives, and Welford/EMA online statistics.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -10,7 +10,7 @@ import { Aside } from '@astrojs/starlight/components';
 The `stats` package provides an end-to-end pure MoonBit scientific statistics, chemometrics, and classical machine learning toolkit:
 - **Descriptive Statistics & Correlation**: compensated `mean`, `variance`, `std_dev`, $O(N)$ Quickselect `quantile` / `median`, `covariance`, `pearson_r`, `spearman_r`, and `cov_matrix`.
 - **Univariate & Multivariate Probability Distributions**: Normal, Student-$t$, $\chi^2$, $F$, Gamma, Beta, Weibull, Log-Normal, Poisson, Binomial (PDF/PMF, CDF, PPF/SF), plus v0.3.0 Cholesky-backed multivariate log-densities (`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`).
-- **Hypothesis Testing & KDE**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, and binary-search-accelerated 1D Gaussian `kde_1d`.
+- **Hypothesis Testing, Multiple-Testing Correction, BCa Bootstrap & KDE (v1.0.0)**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, Benjamini–Hochberg FDR (`adjust_pvalues_bh`), Holm–Bonferroni FWER (`adjust_pvalues_holm`), Bias-Corrected & Accelerated bootstrap confidence intervals (`bootstrap_bca_ci`, `BcaCiResult`), and binary-search-accelerated 1D Gaussian `kde_1d`.
 - **Linear, Regularized & Supervised ML Models**: `linregress`, single-SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`, plus v0.3.0 `krr_fit` (`KrrModel`) and L-BFGS-B binary/multinomial `logistic_regression_fit` (`LogisticModel`).
 - **Factor Analysis, Spectral Unmixing & Clustering**: `pca`, HALS `nmf`, SVD-whitened `fast_ica`, Hamerly-accelerated `kmeans` (K-Means++), KD-Tree `dbscan`, and full-covariance EM `gmm_fit`.
 - **ML Math Primitives, Preprocessing, CV, Metrics & Streaming (v0.3.0 / v0.4.0)**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`; `StandardScaler` (including `transform_row`), `MinMaxScaler`, `RobustScaler`; `kfold_split`, `stratified_kfold_split`; `r2_score`, `mae_score`, `rmse_score`, `accuracy_score`, `f1_score`, `confusion_matrix`, `roc_auc_score`; and Welford/Chan `OnlineStats`, shifted-data Welford `OnlineLinRegress` & `EmaTracker`.
@@ -60,9 +60,10 @@ The `stats` package defines no package-local constants or error types. All falli
 | Variant | When Raised in `stats` |
 | :--- | :--- |
 | `@numeric.InvalidDimension(String)` | Empty matrices/arrays, mismatched sample/feature counts across `X`/`y`/`x_test`, `n < 3` in `linregress`/`OnlineLinRegress::finish`, `n <= p` in `ols`, or non-square covariance/scale matrices in multivariate log-PDFs. |
-| `@numeric.InvalidInput(String)` | Empty samples, `length <= ddof`, zero variance in `pearson_r`/`linregress`/`OnlineLinRegress`, NaN/Inf entries in `pca`/`OnlineLinRegress`, negative entries in `nmf`, non-binary labels in `roc_auc_score`, `< 2` classes in `logistic_regression_fit`, simplex sum violation in `dirichlet_logpdf`, or reading empty `OnlineStats`/`EmaTracker`. |
-| `@numeric.OutOfRange(String)` | Probability outside `[0, 1]` or `(0, 1)`, non-positive `sigma`/`shape`/`scale`/`dof`/`bandwidth`, invalid `alpha`/`l1_ratio`/`n_components`/`k`, `feature_min >= feature_max`, negative class labels, or `df <= p - 1` in `wishart_logpdf`. |
+| `@numeric.InvalidInput(String)` | Empty samples, `length <= ddof`, `data.length() < 3` in `bootstrap_bca_ci`, zero variance in `pearson_r`/`linregress`/`OnlineLinRegress`, NaN/Inf entries in `pca`/`OnlineLinRegress`, negative entries in `nmf`, non-binary labels in `roc_auc_score`, `< 2` classes in `logistic_regression_fit`, simplex sum violation in `dirichlet_logpdf`, or reading empty `OnlineStats`/`EmaTracker`. |
+| `@numeric.OutOfRange(String)` | Probability or p-value outside `[0, 1]` / `(0, 1)` (`adjust_pvalues_bh`, `adjust_pvalues_holm`, `bootstrap_bca_ci` `alpha`), `n_resamples < 100` in `bootstrap_bca_ci`, non-positive `sigma`/`shape`/`scale`/`dof`/`bandwidth`, invalid `alpha`/`l1_ratio`/`n_components`/`k`, `feature_min >= feature_max`, negative class labels, or `df <= p - 1` in `wishart_logpdf`. |
 | `@numeric.BoundsError(String)` | Label outside `[0, n_classes)` in `confusion_matrix`. |
+| `@numeric.NumericalInstability(String)` | Non-finite `statistic(data)` returned inside `bootstrap_bca_ci`. |
 | `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | Non-SPD covariance/scale matrix in `mvnormal_logpdf`/`wishart_logpdf`/`mvstudent_t_logpdf`/`gmm_fit`, or rank-deficient matrix in `fast_ica`. |
 
 ---
@@ -236,6 +237,29 @@ pub struct TestResult {
 | `statistic` | `Double` | Test statistic ($t$, $\chi^2$, $U_1$, or KS $D$). |
 | `p_value` | `Double` | Two-sided (or upper-tail for $\chi^2$) $p$-value in $[0, 1]$. |
 | `dof` | `Double` | Degrees of freedom (Welch–Satterthwaite fractional DOF for `ttest_ind`). |
+
+### `BcaCiResult` (v1.0.0)
+
+Bias-Corrected and Accelerated (BCa) bootstrap confidence interval result returned by `bootstrap_bca_ci`. Implements `Show` and `#derive(Debug)`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BcaCiResult {
+  estimate : Double
+  lower : Double
+  upper : Double
+  bias_z0 : Double
+  acceleration : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `estimate` | `Double` | Point estimate $\hat{\theta} = \text{statistic}(\text{data})$. |
+| `lower` | `Double` | Lower bound of the two-sided $(1 - \alpha)$ BCa confidence interval. |
+| `upper` | `Double` | Upper bound of the two-sided $(1 - \alpha)$ BCa confidence interval. |
+| `bias_z0` | `Double` | Bias-correction parameter $z_0 = \Phi^{-1}\!\bigl(\#\{\hat{\theta}^*_b < \hat{\theta}\} / B\bigr)$. |
+| `acceleration` | `Double` | Jackknife acceleration parameter $a$ capturing skewness / rate of change of standard error with $\theta$. |
 
 ### `KMeansResult` & `GmmResult`
 
@@ -544,6 +568,97 @@ pub fn kde_1d(
 ```moonbit
 let res_t = @stats.ttest_ind(group_a, group_b)
 let density = @stats.kde_1d(samples, [0.0, 0.5, 1.0, 1.5, 2.0])
+```
+
+---
+
+### Multiple-Testing Corrections & BCa Bootstrap CIs (v1.0.0)
+
+#### `adjust_pvalues_bh`
+
+```moonbit
+pub fn adjust_pvalues_bh(
+  p_values : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes **Benjamini–Hochberg** step-up False Discovery Rate (FDR) adjusted $p$-values ($q$-values), matching `scipy.stats.false_discovery_control(ps, method='bh')`. Sorts `p_values` ascending, enforces reverse monotonicity via
+
+$$
+q_{(i)} = \min\!\left(1.0,\; \min_{j \ge i} \frac{m}{j} p_{(j)}\right) \qquad (1\text{-based } j)
+$$
+
+and restores the original input ordering. Returns `[]` for empty input.
+
+- **Parameters:** `p_values` — array of raw $p$-values (every entry must be finite and in `[0.0, 1.0]`).
+- **Returns:** `Array[Double]` of FDR-adjusted $q$-values in original index order.
+- **Raises:** `@numeric.OutOfRange` if any $p$-value is non-finite or outside `[0, 1]`.
+
+#### `adjust_pvalues_holm`
+
+```moonbit
+pub fn adjust_pvalues_holm(
+  p_values : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes **Holm–Bonferroni** step-down Family-Wise Error Rate (FWER) adjusted $p$-values. Sorts `p_values` ascending, enforces forward monotonicity via
+
+$$
+q_{(i)} = \min\!\left(1.0,\; \max_{j \le i} (m - j + 1) p_{(j)}\right) \qquad (1\text{-based } j)
+$$
+
+and restores the original input ordering. Returns `[]` for empty input.
+
+- **Parameters:** `p_values` — array of raw $p$-values (every entry must be finite and in `[0.0, 1.0]`).
+- **Returns:** `Array[Double]` of FWER-adjusted $p$-values in original index order.
+- **Raises:** `@numeric.OutOfRange` if any $p$-value is non-finite or outside `[0, 1]`.
+
+#### `bootstrap_bca_ci`
+
+```moonbit
+pub fn bootstrap_bca_ci(
+  data : Array[Double],
+  statistic : (Array[Double]) -> Double,
+  alpha? : Double = 0.05,
+  n_resamples? : Int = 2000,
+  seed? : UInt64 = 42UL,
+) -> BcaCiResult raise @numeric.NumericError
+```
+
+Computes a two-sided $(1 - \alpha)$ **Bias-Corrected and Accelerated (BCa)** bootstrap confidence interval for an arbitrary scalar estimator `statistic(sample)` (Efron, 1987). Uses the deterministic `@random.Rng` (Xoshiro256\*\* / SplitMix64) for bootstrap resampling, computes bias-correction $z_0$ from the proportion of replicates below $\hat{\theta}$, estimates acceleration $a$ from leave-one-out jackknife replicates, and evaluates the adjusted quantiles $\alpha_1, \alpha_2 = \Phi\!\bigl(z_0 + (z_0 + z_{\alpha/2}) / (1 - a(z_0 + z_{\alpha/2}))\bigr)$. Degenerate constant bootstrap distributions cleanly return `lower = upper = estimate` with `bias_z0 = 0.0` and `acceleration = 0.0`.
+
+- **Parameters:**
+  - `data`: Sample observations (`data.length() >= 3`).
+  - `statistic`: Estimator closure mapping a resample `Array[Double]` to a finite `Double`.
+  - `alpha` *(default `0.05`)*: Significance level strictly in `(0, 1)` (default yields a 95% CI).
+  - `n_resamples` *(default `2000`)*: Number of bootstrap replicates (`>= 100`).
+  - `seed` *(default `42UL`)*: Deterministic PRNG seed.
+- **Returns:** `BcaCiResult` containing `estimate`, `lower`, `upper`, `bias_z0`, and `acceleration`.
+- **Raises:** `@numeric.InvalidInput` if `data.length() < 3`; `@numeric.OutOfRange` if `alpha` is non-finite or outside `(0, 1)`, or `n_resamples < 100`; `@numeric.NumericalInstability` if `statistic(data)` is non-finite.
+
+```moonbit
+fn inference_extra_example() -> Unit raise @numeric.NumericError {
+  // 1. Multiple-testing p-value adjustment (BH FDR & Holm FWER)
+  let raw_p = [0.001, 0.04, 0.03, 0.25, 0.012]
+  let q_bh = @stats.adjust_pvalues_bh(raw_p)
+  let q_holm = @stats.adjust_pvalues_holm(raw_p)
+
+  // 2. 95% BCa bootstrap confidence interval for a skewed sample's mean
+  let sample = [1.2, 1.5, 1.8, 2.1, 2.4, 3.0, 4.5, 6.2, 9.1]
+  let ci = @stats.bootstrap_bca_ci(
+    sample,
+    fn(xs) {
+      let mut s = 0.0
+      for v in xs { s += v }
+      s / xs.length().to_double()
+    },
+    alpha=0.05,
+    n_resamples=2000,
+    seed=42UL,
+  )
+  println("BH=\{q_bh[0]}, Holm=\{q_holm[0]}, BCa 95% CI=[\{ci.lower}, \{ci.upper}]")
+}
 ```
 
 ---

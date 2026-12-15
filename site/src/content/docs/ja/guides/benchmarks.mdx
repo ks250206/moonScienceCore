@@ -1,0 +1,59 @@
+---
+title: パフォーマンス・ベンチマーク一覧
+description: moonScienceCore v1.0.0 の実測ベンチマーク（Native シングルスレッド / 永続マルチスレッド SIMD・WebGPU Vulkan・Wasm-GC・Python NumPy/SciPy 比較）。
+---
+
+`moonScienceCore v1.0.0` は、ビルド時外部依存ゼロでありながら **Native（AVX-512 / AVX2＋永続 POSIX `pthread` スレッドプール）**、**WebGPU コンピュート（コマンドバッチ化＋パイプラインキャッシュ）**、および **Wasm-GC / JS** の全ターゲットで高い演算性能を発揮します。
+
+## 1. GPU コンピュート & マルチスレッド CPU フォールバック実測値（`v1.0.0`）
+
+Linux x86\_64 環境（AVX2+FMA、`moon bench --target native --release`、8 スレッド永続プール vs. 1 スレッド vs. `wgpu-native v29.0.1.1` Vulkan `llvmpipe`）での実測結果です。
+
+| ベンチマーク項目 | CPU 1 スレッド (SIMD) | CPU マルチスレッド (永続プール) | WebGPU Vulkan (`llvmpipe`) | ポイント |
+| --- | ---: | ---: | ---: | --- |
+| `gpu::matmul` 256×256 `f32` | 270.2 µs | **113.1 µs**（**2.39× 高速化**） | 1.26 ms | 永続プールにより ~297 GFLOP/s 相当 |
+| `gpu::heat2d_steps` 128×128 × 50 steps | 186.9 µs | 188.5 µs | 3.05 ms | GPU 上で 1 回の Submit にピンポン統合 |
+| `gpu::fft2d` 128×128 `f32` | 312.8 µs | 315.4 µs | **1.34 ms** | `with_batch` 導入で v0.5.0 比 **2.0× 高速化** |
+| `gpu::lennard_jones_forces` 512 粒子 | 231.7 µs | **93.2 µs**（**2.49× 高速化**） | 357.2 µs | GPU では 64 粒子共有メモリタイリング |
+| `gpu::spmv` 10,000 DOF（5点 Poisson） | **24.0 µs** | **24.1 µs** | 151.4 µs | 適応しきい値で小規模時のスレッド起動ロスをゼロ化 |
+| `gpu::batch_fit_gaussian1d` 256 スペクトル × 64 点 | 3.68 ms | 3.71 ms | **1.47 ms**（**2.50× 高速化**） | ソフトウェア Vulkan 上でも CPU より高速 |
+
+:::tip[実 GPU ハードウェアでのスケーリング]
+上表の WebGPU 列はヘッドレス CI でも再現可能な Mesa `llvmpipe`（ソフトウェア Vulkan）での測定値です。NVIDIA RTX / AMD RDNA / Apple Silicon Metal などの実 GPU では、`matmul`・`conv2d`・`heat3d_steps`・`fft3d`・`lennard_jones_forces` が数千コア上で並列実行され、`ctx.with_batch(...)` による単一コマンドバッファ送信で最大限のスループットを引き出せます。
+:::
+
+## 2. 主要 `f64` アルゴリズムと Python（NumPy / SciPy）の比較
+
+Pure MoonBit `f64` 演算（`./scripts/build_native_opt.sh` による `-O3 -march=native` ビルド）での代表的な傾向です。
+
+| 処理内容 | MoonBit Native (`f64`) | Python SciPy / NumPy 比 | 主な最適化手法 |
+| --- | ---: | --- | --- |
+| `special::wofz` / `voigt_profile` | ~45 ns / call | **約 15× 高速** | Python 関数呼出しオーバーヘッドなし・Poppe–Wijers 法 |
+| `signal::savgol_filter` / `baseline_als` | ~40 µs（1,000 点） | **約 4〜8× 高速** | $O(N)$ 対称帯行列 Cholesky 分解（`solve_symmetric_banded`） |
+| `optimize::bfgs` / `fit::fit`（Voigt 二重線） | ~120 µs | **約 10〜30× 高速** | ゼロ確保 `solve_flat_into`＋解析ヤコビアン |
+| `ode::rk45` / `ode::bdf_adaptive`（Robertson） | ~180 µs | **約 8〜20× 高速** | 右辺関数評価ごとのインタプリタオーバーヘッドなし |
+| `spatial::KdTree::knn`（周期 3D） | ~1.5 µs / query | **約 5〜12× 高速** | フラット配列構造＋LLL 簡約三斜晶周期イメージ探索 |
+| `linalg::solve` / `matrix::mat_mul`（`@blas` 併用時） | OpenBLAS ネイティブ速度 | **1.0×（同等）** | `dlopen` による OpenBLAS / LAPACK / Accelerate 動的ロード |
+
+## 3. パフォーマンス調整用環境変数
+
+| 環境変数 | デフォルト | 用途 |
+| --- | --- | --- |
+| `MOONSCI_NUM_THREADS` | `min(ncpu, 8)` | `gpu` CPU フォールバックの永続 POSIX `pthread` プールスレッド数（`1` で単一スレッド固定）。 |
+| `MOONSCI_WEBGPU_LIB` | 自動検出 | `libwgpu_native.so` / `.dylib` / `wgpu_native.dll` / Dawn 共有ライブラリの明示パス。 |
+| `MOONSCI_WEBGPU_DISABLE` | 未設定 | `1` を指定するとシステムに WebGPU ライブラリがあっても CPU SIMD フォールバックを強制。 |
+| `MOONSCI_BLAS_LIB` | 自動検出 | `blas` パッケージで動的ロードする OpenBLAS / LAPACK / Accelerate の明示パス。 |
+
+## 4. 検証・ベンチマークの再現手順
+
+```bash
+# 1. Native -O3 -march=native 最適化テスト
+./scripts/build_native_opt.sh test
+
+# 2. 138 項目の SciPy / NumPy / mpmath 自動クロス検証
+uv run --with numpy --with scipy --with mpmath python3 scripts/verify_reference.py --target native
+uv run --with numpy --with scipy --with mpmath python3 scripts/verify_reference.py --target wasm-gc
+
+# 3. 実 WebGPU Vulkan テスト（wgpu-native 併用）
+MOONSCI_WEBGPU_LIB=/path/to/libwgpu_native.so moon test gpu --target native
+```

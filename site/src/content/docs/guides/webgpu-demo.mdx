@@ -1,0 +1,55 @@
+---
+title: Interactive Browser WebGPU Demo
+description: Live interactive browser WebGPU simulation running moonScienceCore WGSL shaders on navigator.gpu with automatic CPU fallback.
+---
+
+import WebGpuHeatDemo from '../../../components/WebGpuHeatDemo.astro';
+
+`moonScienceCore v1.0.0` ships **42 built-in WGSL compute shaders** (`@gpu.wgsl_shader(name)`) and a zero-dependency browser/Deno ES module bridge ([`web/moonsci_webgpu_bridge.js`](https://github.com/ks250206/moonScienceCore/blob/main/web/moonsci_webgpu_bridge.js)).
+
+Try the live 128×128 simulation below — click or drag on the canvas to inject heat sources or phase-field nuclei directly into the GPU buffer!
+
+<WebGpuHeatDemo lang="en" />
+
+## Using `web/moonsci_webgpu_bridge.js` in Your Web App or Deno Script
+
+Any shader from `gpu::wgsl_shader_names()` (42 shaders spanning tiled GEMM, Conv2D, LayerNorm, Softmax, 2D/3D Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD, Stockham & Bluestein FFT, Real FFT, Double-Float `vec2<f32>` arithmetic, Lennard-Jones/Coulomb MD, parallel MCMC, batch LM fitting, CSR SpMV, and GPU backward/AdamW) can be dispatched in the browser with zero build-time dependencies:
+
+```js
+import { MoonSciWebGpuBridge } from './web/moonsci_webgpu_bridge.js';
+
+const gpu = await MoonSciWebGpuBridge.create();
+console.log('Running on:', gpu.deviceInfo());
+
+// Pass the WGSL string exported from MoonBit `@gpu.wgsl_shader("heat2d_step")`
+const nx = 128, ny = 128;
+const initial = new Float32Array(nx * ny);
+initial[64 * nx + 64] = 100.0;
+
+const bufA = gpu.createStorageBuffer(initial);
+const bufB = gpu.createOutputBuffer(nx * ny);
+const params = gpu.createUniformBuffer([
+  nx, ny,
+  MoonSciWebGpuBridge.f32Bits(0.2), // alpha * dt / dx^2
+  0,                                // 0 = Neumann, 1 = Periodic, 2 = Dirichlet
+  0, 0, 0, 0,
+]);
+
+// Encode 50 ping-pong steps in ONE single WebGPU command submission!
+const outBuf = gpu.dispatchPingPong(
+  'heat2d_step',
+  wgslHeat2dSource,
+  bufA,
+  bufB,
+  params,
+  50,
+  [Math.ceil(nx / 16), Math.ceil(ny / 16), 1],
+);
+
+const result = await gpu.readFloat32(outBuf, nx * ny);
+console.log('Center temperature after 50 steps:', result[64 * nx + 64]);
+```
+
+## Full Native vs. Browser Parity
+
+In MoonBit `native` builds, `@gpu.heat2d_steps` / `@gpu.allen_cahn2d_steps` / `@gpu.heat3d_steps` execute the **exact same WGSL source** via dynamically loaded `wgpu-native` or Dawn (`MOONSCI_WEBGPU_LIB`), and seamlessly fall back to multi-threaded AVX-512/AVX2 SIMD on CPUs without a GPU.

@@ -373,13 +373,15 @@ pub fn cahn_hilliard2d_steps(
     let mut nxt = b1
     let gx = ceil_div(nx, 16)
     let gy = ceil_div(ny, 16)
-    for _s = 0; _s < steps; _s = _s + 1 {
-      ctx.dispatch(k_mu, [cur, mu, u], gx, workgroups_y=gy)
-      ctx.dispatch(k_up, [cur, mu, nxt, u], gx, workgroups_y=gy)
-      let tmp = cur
-      cur = nxt
-      nxt = tmp
-    }
+    ctx.with_batch(() => {
+      for _s = 0; _s < steps; _s = _s + 1 {
+        ctx.dispatch(k_mu, [cur, mu, u], gx, workgroups_y=gy)
+        ctx.dispatch(k_up, [cur, mu, nxt, u], gx, workgroups_y=gy)
+        let tmp = cur
+        cur = nxt
+        nxt = tmp
+      }
+    })
     nxt.destroy()
     return cur
   }
@@ -479,13 +481,15 @@ pub fn wave2d_steps(
     let mut b_next = b2
     let gx = ceil_div(nx, 16)
     let gy = ceil_div(ny, 16)
-    for _s = 0; _s < steps; _s = _s + 1 {
-      ctx.dispatch(kern, [b_prev, b_curr, b_next, u], gx, workgroups_y=gy)
-      let tmp = b_prev
-      b_prev = b_curr
-      b_curr = b_next
-      b_next = tmp
-    }
+    ctx.with_batch(() => {
+      for _s = 0; _s < steps; _s = _s + 1 {
+        ctx.dispatch(kern, [b_prev, b_curr, b_next, u], gx, workgroups_y=gy)
+        let tmp = b_prev
+        b_prev = b_curr
+        b_curr = b_next
+        b_next = tmp
+      }
+    })
     b_next.destroy()
     return (b_prev, b_curr)
   }
@@ -584,26 +588,28 @@ pub fn fdtd2d_steps(
     errdefer hy_b.destroy()
     let gx = ceil_div(nx, 16)
     let gy = ceil_div(ny, 16)
-    for s = 0; s < steps; s = s + 1 {
-      let sval = if src_amp != 0.0 {
-        src_amp * @math.sin(2.0 * @math.PI * src_freq * s.to_double() * dt)
-      } else {
-        0.0
+    ctx.with_batch(() => {
+      for s = 0; s < steps; s = s + 1 {
+        let sval = if src_amp != 0.0 {
+          src_amp * @math.sin(2.0 * @math.PI * src_freq * s.to_double() * dt)
+        } else {
+          0.0
+        }
+        let u = make_uniform(ctx, [
+          nx.reinterpret_as_uint(),
+          ny.reinterpret_as_uint(),
+          f64_bits(cfl),
+          f64_bits(cfl),
+          sx_u,
+          sy_u,
+          f64_bits(sval),
+          0U,
+        ])
+        defer u.destroy()
+        ctx.dispatch(kh, [ez_b, hx_b, hy_b, u], gx, workgroups_y=gy)
+        ctx.dispatch(ke, [hx_b, hy_b, ez_b, u], gx, workgroups_y=gy)
       }
-      let u = make_uniform(ctx, [
-        nx.reinterpret_as_uint(),
-        ny.reinterpret_as_uint(),
-        f64_bits(cfl),
-        f64_bits(cfl),
-        sx_u,
-        sy_u,
-        f64_bits(sval),
-        0U,
-      ])
-      defer u.destroy()
-      ctx.dispatch(kh, [ez_b, hx_b, hy_b, u], gx, workgroups_y=gy)
-      ctx.dispatch(ke, [hx_b, hy_b, ez_b, u], gx, workgroups_y=gy)
-    }
+    })
     return (ez_b, hx_b, hy_b)
   }
   ez.sync_to_host()
@@ -783,4 +789,559 @@ pub fn gaussian_blur2d(
   let kbuf = GpuBuffer::from_floats(ctx, kvals)
   defer kbuf.destroy()
   image_conv2d(ctx, image, width, height, kbuf, ksize, ksize)
+}
+
+///|
+/// Advances the 3D explicit Heat equation `u_new = u + r * lap3d(u)` for `steps` steps
+/// on an `nx x ny x nz` grid (`idx = z * nx * ny + y * nx + x`).
+/// On WebGPU, all `steps` ping-pong passes are encoded into a single command submission.
+pub fn heat3d_steps(
+  ctx : GpuContext,
+  initial : GpuBuffer,
+  nx : Int,
+  ny : Int,
+  nz : Int,
+  alpha_dt_dx2 : Double,
+  steps : Int,
+  bc? : BoundaryCondition = Neumann,
+) -> GpuBuffer raise @numeric.NumericError {
+  initial.check_alive("gpu::heat3d_steps")
+  if nx <= 0 || ny <= 0 || nz <= 0 {
+    raise @numeric.InvalidDimension("gpu::heat3d_steps: grid size mismatch")
+  }
+  let nxy = checked_mul(nx, ny, "gpu::heat3d_steps")
+  let n = checked_mul(nxy, nz, "gpu::heat3d_steps")
+  if initial.length() != n {
+    raise @numeric.InvalidDimension("gpu::heat3d_steps: grid size mismatch")
+  }
+  if steps < 0 {
+    raise @numeric.InvalidInput("gpu::heat3d_steps: negative steps")
+  }
+  let (bc_code, dir_val) = bc_to_code_val(bc)
+  if ctx.is_gpu_available() && initial.is_on_gpu() {
+    if steps == 0 {
+      return initial.clone(ctx)
+    }
+    let kern = ctx.compile_wgsl(WGSL_HEAT3D_STEP)
+    let buf_a = initial.clone(ctx)
+    errdefer buf_a.destroy()
+    let buf_b = GpuBuffer::alloc_output(ctx, n)
+    errdefer buf_b.destroy()
+    let u = make_uniform(ctx, [
+      nx.reinterpret_as_uint(),
+      ny.reinterpret_as_uint(),
+      nz.reinterpret_as_uint(),
+      f64_bits(alpha_dt_dx2),
+      bc_code,
+      f64_bits(dir_val),
+      0U,
+      0U,
+    ])
+    defer u.destroy()
+    let rc = @webgpu.dispatch_pingpong(
+      kern.handle,
+      buf_a.handle,
+      buf_b.handle,
+      u.handle,
+      0,
+      steps,
+      ceil_div(nx, 8),
+      ceil_div(ny, 8),
+      ceil_div(nz, 4),
+    )
+    if rc != 0 {
+      raise @numeric.InvalidInput(
+        "gpu::heat3d_steps: WebGPU ping-pong dispatch failed (\{@webgpu.last_error()})",
+      )
+    }
+    if steps % 2 == 1 {
+      buf_a.destroy()
+      buf_b.gpu_dirty = true
+      return buf_b
+    } else {
+      buf_b.destroy()
+      buf_a.gpu_dirty = true
+      return buf_a
+    }
+  }
+  initial.sync_to_host()
+  let mut src = FixedArray::makei(n, fn(i) { initial.host_f32.unsafe_get(i) })
+  let mut dst = FixedArray::make(n, Float::from_int(0))
+  let r = Float::from_double(alpha_dt_dx2)
+  let dv = Float::from_double(dir_val)
+  let six = Float::from_int(6)
+  for _s = 0; _s < steps; _s = _s + 1 {
+    for z = 0; z < nz; z = z + 1 {
+      let zm = if bc_code == 1U {
+        (z + nz - 1) % nz
+      } else if z == 0 {
+        0
+      } else {
+        z - 1
+      }
+      let zp = if bc_code == 1U {
+        (z + 1) % nz
+      } else if z + 1 >= nz {
+        nz - 1
+      } else {
+        z + 1
+      }
+      let pz = z * nxy
+      let pzm = zm * nxy
+      let pzp = zp * nxy
+      for y = 0; y < ny; y = y + 1 {
+        let ym = if bc_code == 1U {
+          (y + ny - 1) % ny
+        } else if y == 0 {
+          0
+        } else {
+          y - 1
+        }
+        let yp = if bc_code == 1U {
+          (y + 1) % ny
+        } else if y + 1 >= ny {
+          ny - 1
+        } else {
+          y + 1
+        }
+        let ry = y * nx
+        let rym = ym * nx
+        let ryp = yp * nx
+        for x = 0; x < nx; x = x + 1 {
+          let idx = pz + ry + x
+          if bc_code == 2U &&
+            (x == 0 ||
+            y == 0 ||
+            z == 0 ||
+            x + 1 == nx ||
+            y + 1 == ny ||
+            z + 1 == nz) {
+            dst.unsafe_set(idx, dv)
+          } else {
+            let xm = if bc_code == 1U {
+              (x + nx - 1) % nx
+            } else if x == 0 {
+              0
+            } else {
+              x - 1
+            }
+            let xp = if bc_code == 1U {
+              (x + 1) % nx
+            } else if x + 1 >= nx {
+              nx - 1
+            } else {
+              x + 1
+            }
+            let c = src.unsafe_get(idx)
+            let lap = src.unsafe_get(pz + ry + xm) +
+              src.unsafe_get(pz + ry + xp) +
+              src.unsafe_get(pz + rym + x) +
+              src.unsafe_get(pz + ryp + x) +
+              src.unsafe_get(pzm + ry + x) +
+              src.unsafe_get(pzp + ry + x) -
+              six * c
+            dst.unsafe_set(idx, c + r * lap)
+          }
+        }
+      }
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+  }
+  GpuBuffer::from_fixed_floats(ctx, src, n)
+}
+
+///|
+/// Advances the 3D Phase-Field Allen-Cahn equation
+/// `d(phi)/dt = M * (eps2 * lap3d(phi) - (phi^3 - phi))` for `steps` explicit steps.
+pub fn allen_cahn3d_steps(
+  ctx : GpuContext,
+  initial_phi : GpuBuffer,
+  nx : Int,
+  ny : Int,
+  nz : Int,
+  mobility : Double,
+  eps2 : Double,
+  dt : Double,
+  dx : Double,
+  steps : Int,
+  bc? : BoundaryCondition = Neumann,
+) -> GpuBuffer raise @numeric.NumericError {
+  initial_phi.check_alive("gpu::allen_cahn3d_steps")
+  if nx <= 0 || ny <= 0 || nz <= 0 {
+    raise @numeric.InvalidDimension("gpu::allen_cahn3d_steps: grid size mismatch")
+  }
+  let nxy = checked_mul(nx, ny, "gpu::allen_cahn3d_steps")
+  let n = checked_mul(nxy, nz, "gpu::allen_cahn3d_steps")
+  if initial_phi.length() != n {
+    raise @numeric.InvalidDimension("gpu::allen_cahn3d_steps: grid size mismatch")
+  }
+  if dx <= 0.0 || dt < 0.0 || steps < 0 {
+    raise @numeric.InvalidInput("gpu::allen_cahn3d_steps: invalid parameters")
+  }
+  let dt_m = dt * mobility
+  let eps2_inv_dx2 = eps2 / (dx * dx)
+  let (bc_code, dir_val) = bc_to_code_val(bc)
+  if ctx.is_gpu_available() && initial_phi.is_on_gpu() {
+    if steps == 0 {
+      return initial_phi.clone(ctx)
+    }
+    let kern = ctx.compile_wgsl(WGSL_ALLEN_CAHN3D_STEP)
+    let buf_a = initial_phi.clone(ctx)
+    errdefer buf_a.destroy()
+    let buf_b = GpuBuffer::alloc_output(ctx, n)
+    errdefer buf_b.destroy()
+    let u = make_uniform(ctx, [
+      nx.reinterpret_as_uint(),
+      ny.reinterpret_as_uint(),
+      nz.reinterpret_as_uint(),
+      f64_bits(dt_m),
+      f64_bits(eps2_inv_dx2),
+      bc_code,
+      f64_bits(dir_val),
+      0U,
+    ])
+    defer u.destroy()
+    let rc = @webgpu.dispatch_pingpong(
+      kern.handle,
+      buf_a.handle,
+      buf_b.handle,
+      u.handle,
+      0,
+      steps,
+      ceil_div(nx, 8),
+      ceil_div(ny, 8),
+      ceil_div(nz, 4),
+    )
+    if rc != 0 {
+      raise @numeric.InvalidInput(
+        "gpu::allen_cahn3d_steps: dispatch failed (\{@webgpu.last_error()})",
+      )
+    }
+    if steps % 2 == 1 {
+      buf_a.destroy()
+      buf_b.gpu_dirty = true
+      return buf_b
+    } else {
+      buf_b.destroy()
+      buf_a.gpu_dirty = true
+      return buf_a
+    }
+  }
+  initial_phi.sync_to_host()
+  let mut src = FixedArray::makei(n, fn(i) { initial_phi.host_f32.unsafe_get(i) })
+  let mut dst = FixedArray::make(n, Float::from_int(0))
+  let dtm = Float::from_double(dt_m)
+  let c_lap = Float::from_double(eps2_inv_dx2)
+  let dv = Float::from_double(dir_val)
+  let six = Float::from_int(6)
+  for _s = 0; _s < steps; _s = _s + 1 {
+    for z = 0; z < nz; z = z + 1 {
+      let zm = if bc_code == 1U {
+        (z + nz - 1) % nz
+      } else if z == 0 {
+        0
+      } else {
+        z - 1
+      }
+      let zp = if bc_code == 1U {
+        (z + 1) % nz
+      } else if z + 1 >= nz {
+        nz - 1
+      } else {
+        z + 1
+      }
+      let pz = z * nxy
+      let pzm = zm * nxy
+      let pzp = zp * nxy
+      for y = 0; y < ny; y = y + 1 {
+        let ym = if bc_code == 1U {
+          (y + ny - 1) % ny
+        } else if y == 0 {
+          0
+        } else {
+          y - 1
+        }
+        let yp = if bc_code == 1U {
+          (y + 1) % ny
+        } else if y + 1 >= ny {
+          ny - 1
+        } else {
+          y + 1
+        }
+        let ry = y * nx
+        let rym = ym * nx
+        let ryp = yp * nx
+        for x = 0; x < nx; x = x + 1 {
+          let idx = pz + ry + x
+          if bc_code == 2U &&
+            (x == 0 ||
+            y == 0 ||
+            z == 0 ||
+            x + 1 == nx ||
+            y + 1 == ny ||
+            z + 1 == nz) {
+            dst.unsafe_set(idx, dv)
+          } else {
+            let xm = if bc_code == 1U {
+              (x + nx - 1) % nx
+            } else if x == 0 {
+              0
+            } else {
+              x - 1
+            }
+            let xp = if bc_code == 1U {
+              (x + 1) % nx
+            } else if x + 1 >= nx {
+              nx - 1
+            } else {
+              x + 1
+            }
+            let phi = src.unsafe_get(idx)
+            let lap = src.unsafe_get(pz + ry + xm) +
+              src.unsafe_get(pz + ry + xp) +
+              src.unsafe_get(pz + rym + x) +
+              src.unsafe_get(pz + ryp + x) +
+              src.unsafe_get(pzm + ry + x) +
+              src.unsafe_get(pzp + ry + x) -
+              six * phi
+            let rhs = c_lap * lap - (phi * phi * phi - phi)
+            dst.unsafe_set(idx, phi + dtm * rhs)
+          }
+        }
+      }
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+  }
+  GpuBuffer::from_fixed_floats(ctx, src, n)
+}
+
+///|
+/// Advances a full 3D Yee Maxwell FDTD electromagnetic grid (`Ex, Ey, Ez, Hx, Hy, Hz`)
+/// for `steps` steps (`c = 1`, Courant number `dt / dx <= 1/sqrt(3)`) with PEC walls
+/// and an optional sinusoidal `Ez` point source.
+pub fn fdtd3d_steps(
+  ctx : GpuContext,
+  ex : GpuBuffer,
+  ey : GpuBuffer,
+  ez : GpuBuffer,
+  hx : GpuBuffer,
+  hy : GpuBuffer,
+  hz : GpuBuffer,
+  nx : Int,
+  ny : Int,
+  nz : Int,
+  dt : Double,
+  dx : Double,
+  steps : Int,
+  src_x? : Int = -1,
+  src_y? : Int = -1,
+  src_z? : Int = -1,
+  src_amp? : Double = 0.0,
+  src_freq? : Double = 0.1,
+) -> (GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError {
+  ex.check_alive("gpu::fdtd3d_steps(ex)")
+  ey.check_alive("gpu::fdtd3d_steps(ey)")
+  ez.check_alive("gpu::fdtd3d_steps(ez)")
+  hx.check_alive("gpu::fdtd3d_steps(hx)")
+  hy.check_alive("gpu::fdtd3d_steps(hy)")
+  hz.check_alive("gpu::fdtd3d_steps(hz)")
+  if nx <= 1 || ny <= 1 || nz <= 1 {
+    raise @numeric.InvalidDimension("gpu::fdtd3d_steps: grid size mismatch")
+  }
+  let nxy = checked_mul(nx, ny, "gpu::fdtd3d_steps")
+  let n = checked_mul(nxy, nz, "gpu::fdtd3d_steps")
+  if ex.length() != n ||
+    ey.length() != n ||
+    ez.length() != n ||
+    hx.length() != n ||
+    hy.length() != n ||
+    hz.length() != n {
+    raise @numeric.InvalidDimension("gpu::fdtd3d_steps: grid size mismatch")
+  }
+  if dx <= 0.0 || dt <= 0.0 || steps < 0 {
+    raise @numeric.InvalidInput("gpu::fdtd3d_steps: invalid parameters")
+  }
+  let cfl = dt / dx
+  let sx_u = if src_x >= 0 && src_x < nx {
+    src_x.reinterpret_as_uint()
+  } else {
+    0xFFFFFFFFU
+  }
+  let sy_u = if src_y >= 0 && src_y < ny {
+    src_y.reinterpret_as_uint()
+  } else {
+    0xFFFFFFFFU
+  }
+  let sz_u = if src_z >= 0 && src_z < nz {
+    src_z.reinterpret_as_uint()
+  } else {
+    0xFFFFFFFFU
+  }
+  if ctx.is_gpu_available() &&
+    ex.is_on_gpu() &&
+    ey.is_on_gpu() &&
+    ez.is_on_gpu() &&
+    hx.is_on_gpu() &&
+    hy.is_on_gpu() &&
+    hz.is_on_gpu() {
+    let kh = ctx.compile_wgsl(WGSL_FDTD3D_H)
+    let ke = ctx.compile_wgsl(WGSL_FDTD3D_E)
+    let ex_b = ex.clone(ctx)
+    errdefer ex_b.destroy()
+    let ey_b = ey.clone(ctx)
+    errdefer ey_b.destroy()
+    let ez_b = ez.clone(ctx)
+    errdefer ez_b.destroy()
+    let hx_b = hx.clone(ctx)
+    errdefer hx_b.destroy()
+    let hy_b = hy.clone(ctx)
+    errdefer hy_b.destroy()
+    let hz_b = hz.clone(ctx)
+    errdefer hz_b.destroy()
+    let gx = ceil_div(nx, 8)
+    let gy = ceil_div(ny, 8)
+    let gz = ceil_div(nz, 4)
+    ctx.with_batch(() => {
+      for s = 0; s < steps; s = s + 1 {
+        let sval = if src_amp != 0.0 {
+          src_amp * @math.sin(2.0 * @math.PI * src_freq * s.to_double() * dt)
+        } else {
+          0.0
+        }
+        let u = make_uniform(ctx, [
+          nx.reinterpret_as_uint(),
+          ny.reinterpret_as_uint(),
+          nz.reinterpret_as_uint(),
+          f64_bits(cfl),
+          sx_u,
+          sy_u,
+          sz_u,
+          f64_bits(sval),
+        ])
+        defer u.destroy()
+        ctx.dispatch(
+          kh,
+          [ex_b, ey_b, ez_b, hx_b, hy_b, hz_b, u],
+          gx,
+          workgroups_y=gy,
+          workgroups_z=gz,
+        )
+        ctx.dispatch(
+          ke,
+          [hx_b, hy_b, hz_b, ex_b, ey_b, ez_b, u],
+          gx,
+          workgroups_y=gy,
+          workgroups_z=gz,
+        )
+      }
+    })
+    return (ex_b, ey_b, ez_b, hx_b, hy_b, hz_b)
+  }
+  ex.sync_to_host()
+  ey.sync_to_host()
+  ez.sync_to_host()
+  hx.sync_to_host()
+  hy.sync_to_host()
+  hz.sync_to_host()
+  let ex_a = FixedArray::makei(n, fn(i) { ex.host_f32.unsafe_get(i) })
+  let ey_a = FixedArray::makei(n, fn(i) { ey.host_f32.unsafe_get(i) })
+  let ez_a = FixedArray::makei(n, fn(i) { ez.host_f32.unsafe_get(i) })
+  let hx_a = FixedArray::makei(n, fn(i) { hx.host_f32.unsafe_get(i) })
+  let hy_a = FixedArray::makei(n, fn(i) { hy.host_f32.unsafe_get(i) })
+  let hz_a = FixedArray::makei(n, fn(i) { hz.host_f32.unsafe_get(i) })
+  let cf = Float::from_double(cfl)
+  let zero = Float::from_int(0)
+  for s = 0; s < steps; s = s + 1 {
+    for z = 0; z < nz; z = z + 1 {
+      let pz = z * nxy
+      for y = 0; y < ny; y = y + 1 {
+        let ry = pz + y * nx
+        for x = 0; x < nx; x = x + 1 {
+          let idx = ry + x
+          if y + 1 < ny && z + 1 < nz {
+            let dez_dy = ez_a.unsafe_get(idx + nx) - ez_a.unsafe_get(idx)
+            let dey_dz = ey_a.unsafe_get(idx + nxy) - ey_a.unsafe_get(idx)
+            hx_a.unsafe_set(idx, hx_a.unsafe_get(idx) - cf * (dez_dy - dey_dz))
+          }
+          if x + 1 < nx && z + 1 < nz {
+            let dex_dz = ex_a.unsafe_get(idx + nxy) - ex_a.unsafe_get(idx)
+            let dez_dx = ez_a.unsafe_get(idx + 1) - ez_a.unsafe_get(idx)
+            hy_a.unsafe_set(idx, hy_a.unsafe_get(idx) - cf * (dex_dz - dez_dx))
+          }
+          if x + 1 < nx && y + 1 < ny {
+            let dey_dx = ey_a.unsafe_get(idx + 1) - ey_a.unsafe_get(idx)
+            let dex_dy = ex_a.unsafe_get(idx + nx) - ex_a.unsafe_get(idx)
+            hz_a.unsafe_set(idx, hz_a.unsafe_get(idx) - cf * (dey_dx - dex_dy))
+          }
+        }
+      }
+    }
+    let sval = if src_amp != 0.0 {
+      Float::from_double(
+        src_amp * @math.sin(2.0 * @math.PI * src_freq * s.to_double() * dt),
+      )
+    } else {
+      zero
+    }
+    for z = 0; z < nz; z = z + 1 {
+      let pz = z * nxy
+      for y = 0; y < ny; y = y + 1 {
+        let ry = pz + y * nx
+        for x = 0; x < nx; x = x + 1 {
+          let idx = ry + x
+          if x == 0 ||
+            y == 0 ||
+            z == 0 ||
+            x + 1 == nx ||
+            y + 1 == ny ||
+            z + 1 == nz {
+            ex_a.unsafe_set(idx, zero)
+            ey_a.unsafe_set(idx, zero)
+            ez_a.unsafe_set(idx, zero)
+          } else {
+            ex_a.unsafe_set(
+              idx,
+              ex_a.unsafe_get(idx) +
+              cf *
+              (
+                (hz_a.unsafe_get(idx) - hz_a.unsafe_get(idx - nx)) -
+                (hy_a.unsafe_get(idx) - hy_a.unsafe_get(idx - nxy))
+              ),
+            )
+            ey_a.unsafe_set(
+              idx,
+              ey_a.unsafe_get(idx) +
+              cf *
+              (
+                (hx_a.unsafe_get(idx) - hx_a.unsafe_get(idx - nxy)) -
+                (hz_a.unsafe_get(idx) - hz_a.unsafe_get(idx - 1))
+              ),
+            )
+            let mut ez_v = ez_a.unsafe_get(idx) +
+              cf *
+              (
+                (hy_a.unsafe_get(idx) - hy_a.unsafe_get(idx - 1)) -
+                (hx_a.unsafe_get(idx) - hx_a.unsafe_get(idx - nx))
+              )
+            if x == src_x && y == src_y && z == src_z {
+              ez_v = ez_v + sval
+            }
+            ez_a.unsafe_set(idx, ez_v)
+          }
+        }
+      }
+    }
+  }
+  (
+    GpuBuffer::from_fixed_floats(ctx, ex_a, n),
+    GpuBuffer::from_fixed_floats(ctx, ey_a, n),
+    GpuBuffer::from_fixed_floats(ctx, ez_a, n),
+    GpuBuffer::from_fixed_floats(ctx, hx_a, n),
+    GpuBuffer::from_fixed_floats(ctx, hy_a, n),
+    GpuBuffer::from_fixed_floats(ctx, hz_a, n),
+  )
 }

@@ -24,22 +24,35 @@ pub impl Show for GpuBackend with output(self, logger) {
 }
 
 ///|
-/// Compute context managing WebGPU device state and fallback policy.
+let wgpu_load_generation : Ref[Int] = Ref(0)
+
+///|
+/// Compute context managing WebGPU device state, pipeline cache, and fallback policy.
 pub struct GpuContext {
   priv mut force_cpu : Bool
+  priv mut cache_gen : Int
+  priv pipe_cache : Map[String, ComputeKernel]
 }
 
 ///|
 /// Creates a compute context. Uses WebGPU automatically when available unless `prefer_gpu=false`.
 pub fn GpuContext::new(prefer_gpu? : Bool = true) -> GpuContext {
-  { force_cpu: !prefer_gpu }
+  {
+    force_cpu: !prefer_gpu,
+    cache_gen: wgpu_load_generation.val,
+    pipe_cache: {},
+  }
 }
 
 ///|
 /// Dynamically loads a native WebGPU shared library (`libwgpu_native.so` / `.dylib` / `.dll` / Dawn).
 /// Returns `true` if the library loaded and initialized a WebGPU device successfully.
 pub fn GpuContext::load_native_library(path : String) -> Bool {
-  @webgpu.load(path)
+  let ok = @webgpu.load(path)
+  if ok {
+    wgpu_load_generation.val = wgpu_load_generation.val + 1
+  }
+  ok
 }
 
 ///|
@@ -119,6 +132,15 @@ pub fn GpuContext::compile_wgsl(
   if !self.is_gpu_available() {
     return { handle: -1, wgsl, entry_point }
   }
+  if self.cache_gen != wgpu_load_generation.val {
+    self.pipe_cache.clear()
+    self.cache_gen = wgpu_load_generation.val
+  }
+  let cache_key = "\{entry_point}\u0000\{wgsl}"
+  match self.pipe_cache.get(cache_key) {
+    Some(k) => return k
+    None => ()
+  }
   let h = @webgpu.pipeline_create(wgsl, entry_point)
   if h <= 0 {
     let err = @webgpu.last_error()
@@ -126,7 +148,60 @@ pub fn GpuContext::compile_wgsl(
       "compile_wgsl: failed to compile shader (\{err})",
     )
   }
-  { handle: h, wgsl, entry_point }
+  let k : ComputeKernel = { handle: h, wgsl, entry_point }
+  self.pipe_cache.set(cache_key, k)
+  k
+}
+
+///|
+/// Begins a multi-pass WebGPU command batch so consecutive `dispatch` / `copy` calls
+/// share a single `WGPUCommandEncoder` and `QueueSubmit`. Nesting is supported.
+pub fn GpuContext::begin_batch(
+  self : GpuContext,
+) -> Unit raise @numeric.NumericError {
+  if !self.is_gpu_available() {
+    return
+  }
+  if @webgpu.batch_begin() != 0 {
+    let err = @webgpu.last_error()
+    raise @numeric.InvalidInput("GpuContext::begin_batch failed (\{err})")
+  }
+}
+
+///|
+/// Ends the current command batch, submitting all recorded passes on the outermost end.
+pub fn GpuContext::end_batch(
+  self : GpuContext,
+) -> Unit raise @numeric.NumericError {
+  if !self.is_gpu_available() {
+    return
+  }
+  if @webgpu.batch_end() != 0 {
+    let err = @webgpu.last_error()
+    raise @numeric.InvalidInput("GpuContext::end_batch failed (\{err})")
+  }
+}
+
+///|
+/// Executes `f` inside a WebGPU command batch, automatically ending the batch even on error.
+pub fn[T] GpuContext::with_batch(
+  self : GpuContext,
+  f : () -> T raise @numeric.NumericError,
+) -> T raise @numeric.NumericError {
+  if !self.is_gpu_available() {
+    return f()
+  }
+  self.begin_batch()
+  let mut ended = false
+  defer {
+    if !ended {
+      let _ = @webgpu.batch_end()
+    }
+  }
+  let res = f()
+  ended = true
+  self.end_batch()
+  res
 }
 
 ///|

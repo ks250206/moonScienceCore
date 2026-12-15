@@ -2,6 +2,10 @@
 package "ks250206/moonScienceCore/internal/webgpu"
 
 // Values
+pub fn batch_begin() -> Int32
+
+pub fn batch_end() -> Int32
+
 pub fn buffer_copy(Int32, Int32, Int32) -> Int32
 
 pub fn buffer_create(Int32, Bool) -> Int32

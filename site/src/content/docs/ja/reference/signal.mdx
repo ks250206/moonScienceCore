@@ -1,6 +1,6 @@
 ---
 title: signal — 分光解析・フィルタ・ウェーブレット・2次元画像・リアルタイム DSP
-description: ks250206/moonScienceCore/signal パッケージの完全 API リファレンス。分光ピークプロファイル、Savitzky-Golay、7種のベースライン補正（ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly）、find_peaks、FFT 畳み込み・Wiener/Richardson-Lucy 逆畳み込み、Butterworth FIR/IIR・v0.3.0 SOS ストリーミングフィルタ、デジタルロックインアンプ、Hampel スパイク除去、2次元 Poisson 位相アンラップ、Welch/STFT/DWT/CWT、2次元顕微鏡フィルタ。
+description: ks250206/moonScienceCore/signal パッケージの完全 API リファレンス。分光ピークプロファイル、Savitzky-Golay、7種のベースライン補正（ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly）、find_peaks、FFT 畳み込み・Wiener/Richardson-Lucy 逆畳み込み、Butterworth FIR/IIR・SOS ストリーミングフィルタ、デジタルロックインアンプ、Hampel スパイク除去、2次元 Poisson 位相アンラップ、Welch/STFT/DWT/CWT、v1.0.0 Lomb-Scargle・1D NUFFT、および2次元顕微鏡フィルタ・モルフォロジー・セグメンテーション。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -13,7 +13,8 @@ import { Aside } from '@astrojs/starlight/components';
 - **7 種のベースライン補正**: ゼロアロケーション五重対角 Whittaker `baseline_als` / `baseline_arpls` / `baseline_airpls`、XRD/EDS 用 `baseline_snip`、XPS 用 `baseline_shirley`（Smart Shirley 対応）および $O(N \log N)$ `baseline_tougaard`、MGS 直交基底 `baseline_modpoly`。
 - **畳み込み・逆畳み込み・古典フィルタ**: 自動 FFT 切替 `convolve`, `fft_convolve`, `correlate`, `autocorrelate`, `deconvolve_wiener`, `deconvolve_richardson_lucy`, `lfilter`, `filtfilt`, `butter_lowpass`/`highpass`/`bandpass`, `firwin_lowpass`。
 - **リアルタイム・実験計測 DSP（v0.3.0）**: 高次でも数値安定な縦続 2 次セクション（`SosSection`, `SosFilter`, `butterworth_sos`, `sosfilt`, `sosfiltfilt`）、直交 I/Q **デジタルロックインアンプ**（`LockInAmplifier`, `lock_in_demodulate`）、バッチ＆ストリーミング **Hampel** 外れ値・スパイク除去（`hampel_filter`, `HampelFilter`）、および 2 次元 DCT-II Poisson 厳密 **位相アンラッピング**（`unwrap_phase_2d`）。
-- **スペクトル推定・ウェーブレット・2 次元顕微鏡フィルタ**: `welch`, `periodogram`, `stft`, Haar / Daubechies-4 DWT・IDWT（`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`）、FFT 高速化 CWT（`cwt_morlet`, `cwt_ricker`）、および 2 次元フィルタ（`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`）。
+- **スペクトル推定・ウェーブレット・非一様スペクトル解析（v1.0.0）**: `welch`, `periodogram`, `stft`, Haar / Daubechies-4 DWT・IDWT（`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`）、FFT 高速化 CWT（`cwt_morlet`, `cwt_ricker`）、不等間隔標本化 **Lomb–Scargle ピリオドグラム**（`lomb_scargle`）、および Greengard–Lee **1 次元非一様高速フーリエ変換（1D NUFFT）**（`nufft1d_type1`, `nufft1d_type2`）。
+- **2 次元顕微鏡フィルタ・モルフォロジー・セグメンテーション（v1.0.0）**: 2 次元フィルタ（`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`）、分離型 $O(HW)$ 2 次元モルフォロジー演算（`erode2d`, `dilate2d`, `opening2d`, `closing2d`）、大津の自動二値化（`otsu_threshold`）、および 2 パス Union-Find 連結成分ラベリング（`connected_components2d`, `ConnectedComponents2D`）。
 
 ## 対応ターゲット・対応 OS
 
@@ -32,6 +33,8 @@ import { Aside } from '@astrojs/starlight/components';
   $$
 - **直交ロックイン復調**: 入力 $x[n]$ に $2\cos(2\pi f_{\text{ref}} n / f_s)$ と $-2\sin(2\pi f_{\text{ref}} n / f_s)$ を乗算し、同一特性の Butterworth SOS ローパスフィルタを通します。$x[n] = A\cos(2\pi f_{\text{ref}} n / f_s + \phi)$ の定常出力は $I = A\cos\phi$, $Q = A\sin\phi$, $\text{amplitude} = A$, $\text{phase} = \phi$ となります。
 - **厳密 2 次元位相アンラッピング（`unwrap_phase_2d`）**: 離散ノイマン境界 Poisson 方程式 $\Delta_{\text{2D}} \phi = \nabla \cdot \operatorname{wrap}(\nabla \psi)$（Ghiglia & Romero, 1994）を正規直交 2 次元 DCT-II 固有値 $\lambda_{p,q} = -4\bigl(\sin^2(\pi p / 2M) + \sin^2(\pi q / 2N)\bigr)$ を用いて $O(MN \log(MN))$ で厳密求解します。
+- **Lomb–Scargle・1 次元 NUFFT（v1.0.0）**: `lomb_scargle` は `scipy.signal.lombscargle` と一致する Townsend (2010) / Scargle (1982) の時間シフト最小二乗ピリオドグラムを実装し、桁落ちが疑われる近特異条件では直接位相シフト三角和へ自動フォールバックします。`nufft1d_type1`・`nufft1d_type2` は Greengard–Lee のオーバーサンプリングガウスカーネル（$R \ge 2$）・分割バッファ FFT・漸化式拡散/補間・厳密フーリエ逆畳み込みにより、目標相対精度 `eps`（既定 `1e-12`）を $O(M \log(1/\varepsilon) + N \log N)$ で達成します。
+- **2 次元モルフォロジー・セグメンテーション（v1.0.0）**: `erode2d`・`dilate2d`・`opening2d`・`closing2d` は $(2r+1)\times(2r+1)$ 正方構造要素を行・列分離の単調デック最小/最大フィルタへ分解し、`radius` に依らない $O(HW)$ 計算量を実現します。`otsu_threshold` はクラス間分散 $w_0 w_1 (\mu_0 - \mu_1)^2$ を最大化しプラトー同点時は中点を返却、`connected_components2d` は経路圧縮付き 2 パス Union-Find を用います。
 
 ## クイックスタート
 
@@ -63,8 +66,8 @@ fn signal_example() -> Unit raise @numeric.NumericError {
 
 | バリアント | `signal` における発生条件 |
 | :--- | :--- |
-| `@numeric.InvalidInput(String)` | 偶数または `< 1` の窓長、`polyorder >= window_length`、不正な `deriv`、非正の `sigma`/`fs`/ウェーブレット幅、空入力、`a[0] == 0`、非有限 SOS 係数、ベースライン点数不足（`< 3`）。 |
-| `@numeric.InvalidDimension(String)` | `savgol_filter_xy` の `x`/`y` 長さ不一致、DWT の奇数または不足長、IDWT の `approx`/`detail` 長さ不一致。 |
+| `@numeric.InvalidInput(String)` | 偶数または `< 1` の窓長、`polyorder >= window_length`、不正な `deriv`、非正の `sigma`/`fs`/ウェーブレット幅、空入力、`a[0] == 0`、非有限 SOS 係数、ベースライン点数不足（`< 3`）、`lomb_scargle` の点数 `< 2` または空の `angular_freqs`、`nufft1d_*` の `n_modes <= 0`・`sign` が `{-1, +1}` 以外・`eps` が `(0, 1)` 外、2 次元モルフォロジーの負の `radius`、`otsu_threshold` の空/非有限画像または `n_bins < 2`。 |
+| `@numeric.InvalidDimension(String)` | `savgol_filter_xy`・`lomb_scargle` の長さ不一致、`nufft1d_*` の配列長不一致、2 次元モルフォロジー・`connected_components2d` の非正 `rows`/`cols` または `len != rows * cols`、DWT の奇数または不足長、IDWT の `approx`/`detail` 長さ不一致。 |
 | `@numeric.OutOfRange(String)` | 正規化カットオフが `(0, 1)` 外、`lowcut >= highcut`、物理カットオフや `ref_freq` が `(0, fs/2)` 外。 |
 | `@numeric.NotPositiveDefinite(String)` | Whittaker 五重対角 $LDL^T$ ソルバで非正ピボットが発生した場合。 |
 
@@ -276,6 +279,25 @@ pub struct HampelFilter {
 | `n_sigma` | `Double` | $1.4826 \times \mathrm{MAD}$ に対する外れ値判定倍率。 |
 | `ring`, `work` | `FixedArray[Double]` | 事前確保された循環バッファおよびソート作業バッファ（サンプル毎アロケーションなし）。 |
 | `head`, `count` | `Int` | 書き込み位置および有効サンプル数（`0 .. window_size`）。 |
+
+### `ConnectedComponents2D`（v1.0.0）
+
+`connected_components2d` が返す 2 次元連結成分ラベリング結果構造体です（`Show`・`#derive(Debug)` 実装済み）。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ConnectedComponents2D {
+  labels : Array[Int]
+  num_components : Int
+  areas : Array[Int]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `labels` | `Array[Int]` | 行優先のラベル配列（長さ `rows * cols`）。背景（`false`）は `0`、前景連結成分には走査線発見順に連続ラベル `1 .. num_components` を割り当てます。 |
+| `num_components` | `Int` | 検出された前景連結成分の総数。 |
+| `areas` | `Array[Int]` | 各連結成分の画素数（`areas[k - 1]` がラベル `k` の面積）。 |
 
 ---
 
@@ -906,6 +928,114 @@ let scalogram = @signal.cwt_ricker(x, [1.0, 2.0, 4.0, 8.0])
 
 ---
 
+### 非一様スペクトル解析: Lomb–Scargle & 1次元 NUFFT（v1.0.0）
+
+#### `lomb_scargle`
+
+```moonbit
+pub fn lomb_scargle(
+  t : Array[Double],
+  y : Array[Double],
+  angular_freqs : Array[Double],
+  precenter? : Bool = true,
+  normalize? : Bool = false,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+不等間隔標本化データ `(t, y)` に対する Lomb–Scargle ピリオドグラムを、指定された角周波数配列 `angular_freqs`（$\omega = 2\pi f$）上で計算します。Townsend (2010) / Scargle (1982) の厳密定式化に従い `scipy.signal.lombscargle` と一致します。
+
+- **引数:**
+  - `t`: 観測時刻配列（不等間隔・未整列可、長さ $\ge 2$）。
+  - `y`: 観測値配列（`t` と同長）。
+  - `angular_freqs`: パワーを評価する角周波数 $\omega$ の非空配列。
+  - `precenter` *（既定値 `true`）*: `true` のとき計算前に `y` の標本平均を減算します。
+  - `normalize` *（既定値 `false`）*: `true` のとき $\frac{1}{2}\sum_i y_{\text{adj},i}^2$ で正規化し、純粋な正弦波で最大値 `1.0` に達します。
+- **戻り値:** `angular_freqs` に対応するピリオドグラムパワー配列 `Array[Double]`。
+- **送出エラー:** `t.length() != y.length()` で `@numeric.InvalidDimension`、`t.length() < 2` または空の `angular_freqs` で `@numeric.InvalidInput`。
+
+```moonbit
+fn lomb_scargle_example() -> Unit raise @numeric.NumericError {
+  // 角周波数 3.0 rad/s の正弦波を含む不等間隔データ
+  let t = Array::makei(64, fn(i) {
+    let x = i.to_double()
+    0.15 * x + 0.04 * @math.sin(0.7 * x)
+  })
+  let y = t.map(fn(ti) { 2.5 * @math.cos(3.0 * ti + 0.4) + 1.0 })
+  let freqs = @numeric.linspace(0.5, 6.0, 56)
+  let pgram = @signal.lomb_scargle(t, y, freqs, precenter=true, normalize=true)
+  println("Lomb-Scargle ビン数: \{pgram.length()}")
+}
+```
+
+#### `nufft1d_type1`
+
+```moonbit
+pub fn nufft1d_type1(
+  x : Array[Double],
+  c_re : Array[Double],
+  c_im : Array[Double],
+  n_modes : Int,
+  sign? : Int = -1,
+  eps? : Double = 1.0e-12,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+1 次元 Type 1 非一様高速フーリエ変換（非一様標本点から一様フーリエモードへの変換）。Greengard–Lee オーバーサンプリングガウスカーネル（$R \ge 2$）・分割バッファ FFT・厳密フーリエ逆畳み込みにより、FINUFFT 標準モード順序（`idx = 0 .. n_modes - 1`）で次式を計算します。
+
+$$
+f[\text{idx}] = \sum_{j=0}^{M-1} c[j] \, \exp\bigl(i \cdot \text{sign} \cdot k \cdot x[j]\bigr), \qquad k = \text{idx} - \lfloor N / 2 \rfloor \in \bigl[-\lfloor N / 2 \rfloor, \lfloor (N - 1) / 2 \rfloor\bigr]
+$$
+
+- **引数:**
+  - `x`: 非一様ソース座標（ラジアン、$2\pi$ 周期）。
+  - `c_re`, `c_im`: 複素強度の実部・虚部配列（`x` と同長）。
+  - `n_modes`: 出力する一様フーリエモード数 $N > 0$。
+  - `sign` *（既定値 `-1`）*: 指数部符号（`-1` または `+1`）。
+  - `eps` *（既定値 `1.0e-12`）*: 目標相対精度（`(0, 1)` の開区間）。
+- **戻り値:** 長さ `n_modes` の `(f_re, f_im)` タプル。
+- **送出エラー:** `x`/`c_re`/`c_im` 長さ不一致で `@numeric.InvalidDimension`、`n_modes <= 0`・`sign` が `{-1, +1}` 以外・`eps` が `(0, 1)` 外で `@numeric.InvalidInput`。
+
+#### `nufft1d_type2`
+
+```moonbit
+pub fn nufft1d_type2(
+  x : Array[Double],
+  f_re : Array[Double],
+  f_im : Array[Double],
+  sign? : Int = 1,
+  eps? : Double = 1.0e-12,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+1 次元 Type 2 非一様高速フーリエ変換（一様フーリエモードから任意の非一様評価点への変換、Type 1 の随伴演算）。次式を計算します。
+
+$$
+c[j] = \sum_{k=-\lfloor N/2 \rfloor}^{\lfloor (N-1)/2 \rfloor} f\bigl[k + \lfloor N/2 \rfloor\bigr] \, \exp\bigl(i \cdot \text{sign} \cdot k \cdot x[j]\bigr)
+$$
+
+- **引数:**
+  - `x`: 非一様評価点座標（ラジアン、$2\pi$ 周期）。
+  - `f_re`, `f_im`: FINUFFT 標準順序の一様フーリエモードの実部・虚部（同長 $N > 0$）。
+  - `sign` *（既定値 `1`）*: 指数部符号（`+1` または `-1`）。
+  - `eps` *（既定値 `1.0e-12`）*: 目標相対精度（`(0, 1)` の開区間）。
+- **戻り値:** 長さ `x.length()` の `(c_re, c_im)` タプル。
+- **送出エラー:** `f_re.length() != f_im.length()` で `@numeric.InvalidDimension`、空の `f_re`・不正な `sign`・範囲外の `eps` で `@numeric.InvalidInput`。
+
+```moonbit
+fn nufft1d_example() -> Unit raise @numeric.NumericError {
+  let x = [0.1, 1.37, 2.91, 4.42, 5.83]
+  let c_re = [1.0, -0.5, 0.25, 0.8, -0.3]
+  let c_im = [0.0, 0.2, -0.4, 0.1, 0.5]
+  // Type 1: 非一様点 -> 16 個の一様フーリエモード
+  let (f_re, f_im) = @signal.nufft1d_type1(x, c_re, c_im, 16, sign=-1, eps=1.0e-12)
+  // Type 2: 任意の非一様ターゲット点で再評価
+  let (eval_re, eval_im) = @signal.nufft1d_type2([0.5, 3.14], f_re, f_im, sign=1, eps=1.0e-12)
+  println("NUFFT eval[0] = (\{eval_re[0]}, \{eval_im[0]})")
+}
+```
+
+---
+
 ### 2次元画像・顕微鏡フィルタ
 
 #### `convolve2d` & `fft_convolve2d`
@@ -955,4 +1085,110 @@ AFM/SEM のスパイク・塩胡椒ノイズ除去向け反射境界 2 次元メ
 let smooth_img = @signal.gaussian_filter2d(afm_map, 1.5)
 let despiked = @signal.median_filter2d(afm_map, 3)
 let conv_img = @signal.convolve2d(afm_map, kernel, mode=@signal.ConvolveMode::Same)
+```
+
+---
+
+### 2次元モルフォロジー・セグメンテーション（v1.0.0）
+
+#### `erode2d`, `dilate2d`, `opening2d`, `closing2d`
+
+```moonbit
+pub fn erode2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn dilate2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn opening2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn closing2d(
+  img : Array[Double],
+  rows : Int,
+  cols : Int,
+  radius? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+クランプ境界処理・正方構造要素 `(2 * radius + 1) x (2 * radius + 1)` に対する分離型 $O(\text{rows} \cdot \text{cols})$ 2 次元グレースケール／二値モルフォロジー演算です。
+- `erode2d`: 局所最小値フィルタ（収縮：明領域の縮小・孤立明点ノイズ除去）。
+- `dilate2d`: 局所最大値フィルタ（膨張：明領域の拡大・微小隙間連結）。
+- `opening2d`: `dilate2d(erode2d(img))`（オープニング：大きな前景構造を保ったまま微細な明点ノイズを除去）。
+- `closing2d`: `erode2d(dilate2d(img))`（クロージング：外形を保ったまま内部の小さな暗穴・隙間を補填）。
+
+- **引数:**
+  - `img`: 行優先の 1 次元配列（長さ `rows * cols`）。
+  - `rows`, `cols`: 画像の高さ・幅（正の整数かつ `rows * cols == img.length()`）。
+  - `radius` *（既定値 `1`）*: 構造要素の半径（`>= 0`、`0` のときはコピーを返却）。
+- **戻り値:** 変換後の行優先 `Array[Double]`（長さ `rows * cols`）。
+- **送出エラー:** `rows <= 0`・`cols <= 0`・長さ不一致で `@numeric.InvalidDimension`、`radius < 0` で `@numeric.InvalidInput`。
+
+#### `otsu_threshold`
+
+```moonbit
+pub fn otsu_threshold(
+  img : Array[Double],
+  n_bins? : Int = 256,
+) -> Double raise @numeric.NumericError
+```
+
+`n_bins` ビンのヒストグラム上でクラス間分散 $w_0 w_1 (\mu_0 - \mu_1)^2$ を最大化する大津の最適大域しきい値を計算します。定数画像ではその定数値を返し、二峰性分布の空谷など複数の隣接境界で最大分散が同値となる場合はプラトーの中点を返します。
+
+- **引数:**
+  - `img`: 有限画素値の非空配列。
+  - `n_bins` *（既定値 `256`）*: ヒストグラムのビン数（`>= 2`）。
+- **戻り値:** 最適しきい値 `Double`。
+- **送出エラー:** 空配列・非有限値含有・`n_bins < 2` で `@numeric.InvalidInput`。
+
+#### `connected_components2d`
+
+```moonbit
+pub fn connected_components2d(
+  mask : Array[Bool],
+  rows : Int,
+  cols : Int,
+  connectivity8? : Bool = false,
+) -> ConnectedComponents2D raise @numeric.NumericError
+```
+
+形状 `rows x cols` の 2 次元二値マスク `mask` に対する 2 パス Union-Find 連結成分ラベリングです。
+
+- **引数:**
+  - `mask`: 行優先の二値マスク（`true` = 前景、`false` = 背景、長さ `rows * cols`）。
+  - `rows`, `cols`: 正の画像寸法（`rows * cols == mask.length()`）。
+  - `connectivity8` *（既定値 `false`）*: `false` で 4 近傍（上下左右）、`true` で 8 近傍（斜め含む）。
+- **戻り値:** `labels`（背景 `0`、前景は走査線順に `1 .. num_components`）・`num_components`・`areas` を格納した `ConnectedComponents2D`。
+- **送出エラー:** `rows <= 0`・`cols <= 0`・長さ不一致で `@numeric.InvalidDimension`。
+
+```moonbit
+fn segmentation_example() -> Unit raise @numeric.NumericError {
+  // 2 つの明るい粒子を含む 5x5 顕微鏡パッチ
+  let rows = 5
+  let cols = 5
+  let img = [
+    1.0, 9.0, 9.0, 1.0, 1.0,
+    1.0, 9.0, 9.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 8.0, 8.0,
+    1.0, 1.0, 1.0, 8.0, 8.0,
+  ]
+  let cleaned = @signal.closing2d(img, rows, cols, radius=1)
+  let thresh = @signal.otsu_threshold(cleaned, n_bins=64)
+  let mask = cleaned.map(fn(v) { v > thresh })
+  let cc = @signal.connected_components2d(mask, rows, cols, connectivity8=true)
+  println("threshold=\{thresh}, components=\{cc.num_components}, areas=\{cc.areas}")
+}
 ```

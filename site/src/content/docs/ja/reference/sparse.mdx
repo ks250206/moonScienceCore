@@ -21,7 +21,7 @@ description: ks250206/moonScienceCore/sparse パッケージの完全 API リフ
 - **疎行列形式と演算:** `CooMatrix` は任意の `(row, col, val)` 三つ組を蓄積し、2 パス計数スキャッタにより $O(m + n + \text{nnz})$ で重複加算・インデックス整列済みの `CsrMatrix` / `CscMatrix` へ変換します。`CsrMatrix::mat_mul` は Gustavson のスパースアキュムレータ（SPA）法で SpGEMM を実行します。
 - **直接法:** `sparse_cholesky` は最小次数順序付け（`reorder=true` かつ $n > 8$）、経路圧縮消去木、厳密列非零数カウント、上向き数値分解 $P A P^T = L L^T$ を実行します。`sparse_lu` は列フィル低減置換 $Q$（$n > 16$）と反復 DFS 到達性に基づく Gilbert–Peierls 左向き部分ピボット LU（$P A Q = L U$）を計算します。
 - **前処理付き Krylov 反復法:** `cg` は Jacobi 対角前処理、`cg_ic0`/`cg_with_ic0` はゼロフィル不完全コレスキー `IC(0)`（非 M 行列に対する安全な対角減衰付き）、`bicgstab_ilu` / `gmres_ilu` は右前処理付き `ILU(0)` を使用します。
-- **Thick-Restart 疎固有値・SVD:** `eigsh` は二重 MGS 再直交化と厳密矢尻リスタートを備えた Wu–Simon Thick-Restart Lanczos 法を実行し、`sigma` 指定時は `sparse_lu(A - sigma * I)` によるシフト反転モードで内部固有値を高精度に求めます。`svds` は Baglama–Reichel IRLBA により上位 $k$ 特異三つ組を計算します。
+- **Thick-Restart 疎固有値・SVD:** `eigsh` は二重 MGS 再直交化と厳密矢尻リスタートを備えた Wu–Simon Thick-Restart Lanczos 法を実行します。`sigma` を指定すると、$A - \sigma I$ を単一の $O(n + \text{nnz})$ CSR パスで構築して `sparse_lu` により再利用可能な `SparseLuFactor` を 1 回だけ分解し、$(A - \sigma I)^{-1}$ 上でシフト反転 Lanczos（`LargestMagnitude`）を実行、Rayleigh 商 $v^T A v$ による固有値精密化と真の残差検証 $\|A v - \lambda v\|_2$ を経て、$\lvert\lambda - \sigma\rvert$ 昇順で内部固有値を返します。`svds` は Baglama–Reichel IRLBA により上位 $k$ 特異三つ組を計算します。
 - **行列フリー量子計算・DFT 固有値ソルバ:**
   - `lobpcg` / `lobpcg_complex`: 二重 MGS により厳密直交 $[X, W, P]$ 部分空間を維持する Ortho-LOBPCG（任意前処理、収束固有対のソフトロッキング、25 反復ごとの $AX$ リフレッシュ）。
   - `davidson_complex`: 標準 $H\psi = \varepsilon\psi$ および一般化 $H\psi = \varepsilon S\psi$（`b_matvec?` 指定時）向けの対角前処理付き複素エルミート Block Davidson 法（`max_subspace` 超過時の自動部分空間リスタート）。
@@ -288,7 +288,7 @@ pub struct SparseEighResult {
 
 | フィールド | 型 | 説明 |
 | :--- | :--- | :--- |
-| `values` | `Array[Double]` | 昇順ソートされた `k` 個の固有値。 |
+| `values` | `Array[Double]` | 計算された `k` 個の固有値。標準モード（`lobpcg` および `sigma` 省略時の `eigsh`）では代数昇順、`eigsh` のシフト反転モード（`sigma` 指定時）では $\lvert\lambda - \sigma\rvert$ 昇順。 |
 | `vectors` | `@matrix.Matrix` | 列が正規直交固有ベクトルとなる $n \times k$ 行列。 |
 | `n_iter` | `Int` | リスタート数（`eigsh`）または反復回数（`lobpcg`）。 |
 | `converged` | `Bool` | 全 `k` 固有対が収束した場合 `true`。 |
@@ -766,10 +766,20 @@ pub fn eigsh(
 ) -> SparseEighResult raise @numeric.NumericError
 ```
 
-実対称疎行列 `a` の端または内部の `k` 固有対を Wu–Simon Thick-Restart Lanczos 法（$n \le 32$ または $k \ge n - 1$ では密 `@linalg.eigh`）で計算します。`sigma` を指定すると `sparse_lu(A - sigma * I)` によるシフト反転 Lanczos を実行し、`sigma` に最も近い `k` 固有値を高精度に求めます。戻り固有値は昇順に整列されます。
+実対称疎行列 `a` の端または内部の `k` 固有対を Wu–Simon Thick-Restart Lanczos 法（$n \le 32$ または $k \ge n - 1$ では密 `@linalg.eigh`、クリロフ部分空間サイズ `ncv` の既定値は `min(n, max(2*k + 10, 24))`）で計算します。
+
+- **標準モード（`sigma` 省略時）:** `a` に直接 Lanczos 法を適用し、`which` で選んだ `k` 固有値を **代数昇順** で返します。
+- **シフト反転モード（`sigma? : Double` 指定時、v1.0.0 強化）:** $A - \sigma I$ を単一の $O(n + \text{nnz})$ CSR マージで生成し、再利用可能な `SparseLuFactor` を `sparse_lu(A - sigma * I)` で 1 回だけ分解します。各 Lanczos 反復ではゼロアロケーションの LU 解法で $(A - \sigma I)^{-1}$ を作用させ（`LargestMagnitude`）、得られた固有ベクトルに対して Rayleigh 商 $\lambda_j = v_j^T A v_j$ と真の残差 $\|A v_j - \lambda_j v_j\|_2$ を検証したうえで、**$\lvert\lambda - \sigma\rvert$ の昇順**（同距離時は $\lambda$ 昇順）に整列して返します（シフト反転時は `which` は無視されます）。
+
+`vectors`（$n \times k$）の列は正規直交です。空・非正方行列で `@numeric.InvalidDimension`、`k <= 0` または `k > n` で `@numeric.InvalidInput`、$A - \sigma I$ が特異（`sigma` が厳密固有値と一致）な場合に `@numeric.SingularMatrix` を送出します。
 
 ```moonbit
-let res = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
+// 標準モード: 代数的に最大の 3 固有値（昇順で返却）
+let res_top = @sparse.eigsh(a, 3, which=@sparse.EigenWhich::LargestAlgebraic, tol=1.0e-10)
+
+// シフト反転モード: sigma = 1.5 に最も近い 4 つの内部固有値
+// (A - 1.5 * I) を再利用可能な SparseLuFactor として 1 回だけ分解し |lambda - 1.5| 昇順で返却
+let res_int = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
 ```
 
 #### `svds`

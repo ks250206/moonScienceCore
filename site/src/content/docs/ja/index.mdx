@@ -1,17 +1,21 @@
 ---
 title: moonScienceCore
-description: moonMatlib の基盤となる Pure MoonBit 科学技術計算ライブラリ（v0.5.0・全 31 パッケージ完実装）。
+description: moonMatlib の基盤となる Pure MoonBit 科学技術計算ライブラリ（v1.0.0・全 31 パッケージ完実装）。
 template: splash
 hero:
   title: moonScienceCore
-  tagline: Pure MoonBit 科学技術計算基盤（全 31 パッケージ）— 数学的データ型、実/複素密行列・疎行列・Matrix-free DFT 固有値、最適化 & AdamW、1D/2D/3D FFT & リアルタイム信号処理、特殊求積・量子特殊関数、古典 ML、Tensor 自動微分、HMC/NUTS & ベイズ最適化、PID/Kalman/LQR 制御、ODE/PDE/FEM、WebGPU コンピュート（25 WGSL シェーダ＋SIMD フォールバック）、NumPy .npy I/O を外部依存ゼロで統合。
+  tagline: Pure MoonBit 科学技術計算基盤（v1.0.0・全 31 パッケージ）— 数学的データ型、実/複素密行列・疎行列（QZ/rSVD/Shift-Invert eigsh）、最適化 & AdamW、1D/2D/3D FFT/NUFFT・信号処理/2Dモルフォロジー、特殊求積・量子特殊関数、古典 ML・FDR/BCa 統計、Tensor 自動微分、HMC/NUTS・疎/制約付き/バッチベイズ最適化、PID/Kalman/LQR 制御、ODE/PDE/FEM、WebGPU コンピュート（42 WGSL シェーダ・3D PDE・擬似倍精度・GPU 学習・永続マルチスレッド SIMD）、.npy/.npz/.safetensors I/O を外部依存ゼロで統合。
   actions:
     - text: クイックスタート
       link: /moonScienceCore/ja/guides/getting-started/
       icon: right-arrow
       variant: primary
-    - text: API リファレンス
-      link: /moonScienceCore/ja/reference/linalg/
+    - text: WebGPU デモ
+      link: /moonScienceCore/ja/guides/webgpu-demo/
+      icon: rocket
+      variant: secondary
+    - text: ベンチマーク
+      link: /moonScienceCore/ja/guides/benchmarks/
       icon: open-book
       variant: secondary
     - text: GitHub
@@ -36,7 +40,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   <figcaption><strong>図 2.</strong> ベイズ代理モデル・計算幾何ショーケース — (a) 周辺対数尤度自動最適化 <code>GaussianProcess::fit_auto</code> の事後平均と ±2σ 信頼帯、(b) Bowyer–Watson Delaunay 三角分割・双対 Voronoi 図・凸包。</figcaption>
 </figure>
 
-## 全 31 パッケージ構成（v0.5.0）
+## 全 31 パッケージ構成（v1.0.0）
 
 ### Layer 1 — 数学的データ型（6 パッケージ）
 

@@ -10,6 +10,8 @@ import {
 // Values
 pub fn bayesian_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_init? : Int32, n_iter? : Int32, kernel? : Kernel, acquisition? : Acquisition, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
 
+pub fn constrained_bo((Array[Double]) -> Double, Array[(Array[Double]) -> Double], Array[(Double, Double)], n_init? : Int32, n_iter? : Int32, minimize? : Bool, seed? : UInt64) -> ConstrainedBoResult raise @numeric.NumericError
+
 pub fn hypervolume_2d(Array[Array[Double]], Array[Double]) -> Double raise @numeric.NumericError
 
 pub fn metropolis_hastings((Array[Double]) -> Double, Array[Double], Array[Double], n_steps? : Int32, burn_in? : Int32, seed? : UInt64) -> McmcChain raise @numeric.NumericError
@@ -17,6 +19,8 @@ pub fn metropolis_hastings((Array[Double]) -> Double, Array[Double], Array[Doubl
 pub fn multi_objective_bo((Array[Double]) -> Array[Double], Array[Double], Array[Double], Int32, n_init? : Int32, n_iter? : Int32, ref_point? : Array[Double], use_ehvi? : Bool, n_candidates? : Int32, seed? : UInt64) -> MultiObjectiveResult raise @numeric.NumericError
 
 pub fn pareto_front(Array[Array[Double]], Array[Array[Double]]) -> (Array[Array[Double]], Array[Array[Double]])
+
+pub fn suggest_batch_kriging_believer(Array[Array[Double]], Array[Double], Array[(Double, Double)], Int32, minimize? : Bool, xi? : Double, seed? : UInt64) -> Array[Array[Double]] raise @numeric.NumericError
 
 pub fn tpe_optimize((Array[Double]) -> Double, Array[Double], Array[Double], n_trials? : Int32, n_startup? : Int32, gamma? : Double, n_candidates? : Int32, seed? : UInt64) -> BayesOptResult raise @numeric.NumericError
 
@@ -42,6 +46,17 @@ pub struct BayesOptResult {
   x_history : Array[Array[Double]]
   y_history : Array[Double]
 }
+
+#derive(@debug.Debug)
+pub struct ConstrainedBoResult {
+  best_x : Array[Double]
+  best_y : Double
+  best_feasible : Bool
+  xs : Array[Array[Double]]
+  ys : Array[Double]
+  constraints : Array[Array[Double]]
+}
+pub impl Show for ConstrainedBoResult
 
 #derive(@debug.Debug)
 pub struct GaussianProcess {
@@ -124,6 +139,21 @@ pub(all) enum SearchDim {
   Int(Int32, Int32)
   Categorical(Int32)
 }
+
+#derive(@debug.Debug)
+pub struct SparseGaussianProcess {
+  kernel : Kernel
+  noise_var : Double
+  inducing_x : Array[Array[Double]]
+  n_train : Int32
+  n_inducing : Int32
+  // private fields
+}
+pub fn SparseGaussianProcess::fit(Array[Array[Double]], Array[Double], Array[Array[Double]], kernel? : Kernel, noise? : Double) -> Self raise @numeric.NumericError
+pub fn SparseGaussianProcess::fit_kmeans(Array[Array[Double]], Array[Double], Int32, kernel? : Kernel, noise? : Double, seed? : UInt64) -> Self raise @numeric.NumericError
+pub fn SparseGaussianProcess::predict(Self, Array[Array[Double]]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+pub fn SparseGaussianProcess::predict_one(Self, Array[Double]) -> (Double, Double) raise @numeric.NumericError
+pub impl Show for SparseGaussianProcess
 
 // Type aliases
 

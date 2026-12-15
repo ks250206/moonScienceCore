@@ -1,17 +1,21 @@
 ---
 title: moonScienceCore
-description: Pure MoonBit scientific computing foundation (31 packages across 4 layers, v0.5.0) for moonMatlib and computational science.
+description: Pure MoonBit scientific computing foundation (31 packages across 4 layers, v1.0.0) for moonMatlib and computational science.
 template: splash
 hero:
   title: moonScienceCore
-  tagline: Pure MoonBit scientific computing core — 31 packages spanning mathematical primitives, real/complex dense & sparse linear algebra, matrix-free DFT eigensolvers, optimization & AdamW, 1D/2D/3D FFT & real-time signal processing, quadrature & quantum special functions, classical ML, Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, PID/Kalman/LQR control, ODE/PDE/FEM, graph algorithms, WebGPU compute (25 WGSL shaders + SIMD fallback), and NumPy .npy I/O with zero external dependencies.
+  tagline: Pure MoonBit scientific computing core (v1.0.0) — 31 packages spanning mathematical primitives, real/complex dense & sparse linear algebra (QZ/rSVD/shift-invert eigsh), optimization & AdamW, 1D/2D/3D FFT/NUFFT & signal/morphology, quadrature & quantum special functions, classical ML & BCa/FDR stats, Tensor reverse-mode autodiff, HMC/NUTS & Sparse/Constrained/Batch BayesOpt, PID/Kalman/LQR control, ODE/PDE/FEM, WebGPU compute (42 WGSL shaders, 3D PDEs, double-float, GPU training & multi-threaded SIMD fallback), and .npy/.npz/.safetensors I/O with zero build-time dependencies.
   actions:
     - text: Quick Start
       link: /moonScienceCore/guides/getting-started/
       icon: right-arrow
       variant: primary
-    - text: API Reference
-      link: /moonScienceCore/reference/linalg/
+    - text: Live WebGPU Demo
+      link: /moonScienceCore/guides/webgpu-demo/
+      icon: rocket
+      variant: secondary
+    - text: Benchmarks
+      link: /moonScienceCore/guides/benchmarks/
       icon: open-book
       variant: secondary
     - text: GitHub
@@ -36,7 +40,7 @@ Both figures below were computed and rendered directly by [`examples/showcase`](
   <figcaption><strong>Figure 2.</strong> Surrogate modeling &amp; spatial geometry showcase: (a) Automatic log-marginal-likelihood <code>GaussianProcess::fit_auto</code> posterior mean with ±2σ credible band; (b) Bowyer–Watson Delaunay triangulation, dual Voronoi ridges, and Andrew monotone-chain Convex Hull.</figcaption>
 </figure>
 
-## Complete 31-Package Architecture (v0.5.0)
+## Complete 31-Package Architecture (v1.0.0)
 
 ### Layer 1 — Mathematical Data Types (6 packages)
 

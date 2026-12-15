@@ -1,25 +1,35 @@
 ---
-title: "gpu — WebGPU Compute & GPU-Resident f32 Scientific Computing"
-description: "Complete API reference for ks250206/moonScienceCore/gpu: WebGPU compute pipelines, 25 WGSL shaders, tiled f32 GEMM/NN ops, 2D lattice PDEs (Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD), batched 1D/2D/3D FFT, parallel PCG32/MD/MCMC/batch LM fitting, and CSR SpMV + mixed-precision f64 CG."
+title: "gpu — WebGPU Compute & GPU-Resident Scientific Computing"
+description: "Complete API reference for ks250206/moonScienceCore/gpu: WebGPU command batching & pipeline caching, 42 WGSL shaders, browser/Deno bridge, tiled f32 GEMM & NN forward/backward + AdamW, 2D/3D lattice PDEs (Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD), arbitrary-length Bluestein & real 1D/2D/3D FFT, parallel PCG32/MD/MCMC/batch LM fitting, Jacobi-preconditioned CSR SpMV & mixed-precision f64 CG/BiCGSTAB, and emulated double-float (~14-digit) GPU compute."
 ---
 
-**Package:** `ks250206/moonScienceCore/gpu` (Layer 4, v0.5.0)
+**Package:** `ks250206/moonScienceCore/gpu` (Layer 4, v1.0.0)
 
-`gpu` provides GPU-resident `f32` buffers, N-dimensional tensors, custom WGSL compute dispatch, and 25 built-in production WGSL compute shaders across five scientific computing domains:
+`gpu` provides GPU-resident `f32` and emulated double-float (`hi + lo`) buffers, N-dimensional tensors, WebGPU command batching, cached custom WGSL compute dispatch, a zero-dependency browser/Deno WebGPU bridge, and **42 built-in production WGSL compute shaders** across seven scientific computing domains:
 
-1. **Tensor & Neural Network Compute** — 4×4 register-tiled `64×64` GEMM, batched 3D GEMM, 2D NCHW convolution, LayerNorm, Softmax, activations (`relu`, `gelu`, `silu`, `sigmoid`, `tanh_act`), elementwise ops, and multi-pass workgroup tree reductions.
-2. **2D Lattice PDE & Image Processing** — single-submission ping-pong Heat diffusion, Phase-Field Allen-Cahn, conserved Cahn-Hilliard, 2D Wave, 2D TMz Maxwell FDTD, and clamped 2D spatial cross-correlation / Gaussian blur.
-3. **Batched 1D / 2D / 3D Complex FFT** — auto-sorting Stockham radix-2 GPU FFT stages (with precomputed `f64`-derived `f32` twiddle tables) + GPU transpose for spectra batches and 3D electron density grids.
+1. **Tensor & Neural Network Forward/Backward + Fused AdamW** — 4×4 register-tiled `64×64` GEMM, batched 3D GEMM, 2D NCHW convolution, LayerNorm, Softmax, activations (`relu`, `gelu`, `silu`, `sigmoid`, `tanh_act`), elementwise ops, multi-pass workgroup tree reductions, plus GPU backward kernels (`transpose2d`, `matmul_backward`, `conv2d_backward`, `layer_norm_backward`, `softmax_cross_entropy_backward`) and fused GPU-resident AdamW (`adamw_step`, `GpuAdamW`).
+2. **2D & 3D Lattice PDE & Image Processing** — single-submission ping-pong 2D/3D Heat diffusion (`heat2d_steps`, `heat3d_steps`), 2D/3D Phase-Field Allen-Cahn (`allen_cahn2d_steps`, `allen_cahn3d_steps`), conserved 2D Cahn-Hilliard, 2D Wave, 2D TMz and full 3D Yee Maxwell FDTD (`fdtd2d_steps`, `fdtd3d_steps`), and clamped 2D spatial cross-correlation / Gaussian blur.
+3. **Arbitrary-Length Complex & Real 1D / 2D / 3D FFT** — auto-sorting Stockham radix-2 GPU FFT stages (with precomputed `f64`-derived `f32` twiddle tables) paired with Bluestein chirp-z convolution for **any positive length `n >= 1`**, plus Hermitian Real FFTs (`rfft1d_batch`, `irfft1d_batch`, `rfft2d`, `irfft2d`, `rfft3d`, `irfft3d`) executed inside a single WebGPU command batch.
 4. **Parallel Sampling, MD/N-Body & Batch Curve Fitting** — counter-based PCG32-inspired keyed-hash uniform/Box-Muller normal generators, pairwise squared distance matrix, shared-memory tiled 3D Lennard-Jones 12-6 (with cutoff & cubic PBC), softened Coulomb forces, massively parallel chunked Metropolis-Hastings MCMC, and batch parallel 1D Gaussian Levenberg-Marquardt fitting.
-5. **Sparse CSR SpMV & Mixed-Precision Iterative Refinement** — GPU `f32` CSR SpMV, `cg_f32`, `bicgstab_f32`, and `mixed_precision_cg_f64` (exact `f64` residuals with fast GPU `f32` inner correction solves converging to `f64` tolerance, default `1e-12`, on well-conditioned SPD systems).
+5. **Sparse CSR SpMV, Jacobi-Preconditioned Krylov & Mixed-Precision `f64` Refinement** — GPU `f32` CSR SpMV, Jacobi-preconditioned `cg_f32` and `bicgstab_f32` with configurable residual check intervals, and exact-`f64`-residual iterative refinement solvers (`mixed_precision_cg_f64` and `mixed_precision_bicgstab_f64`) converging to `f64` tolerance (default `1e-12`).
+6. **Emulated Double-Precision (`GpuDoubleFloatBuffer`)** — Dekker/Knuth `(hi, lo)` `f32` pair buffers achieving ~14 decimal digits (~48-bit mantissa) via exact `fma`-based `TwoSum` / `TwoProd` WGSL kernels (`df_axpy`, `df_matmul`, `df_heat2d_steps`) on pure WebGPU 1.0 `f32` hardware without requiring `shader-f64`.
+7. **Browser & Deno WebGPU Host Bridge** — zero-dependency ES module `web/moonsci_webgpu_bridge.js` (`MoonSciWebGpuBridge`) executing any of the 42 exported WGSL shaders directly on `navigator.gpu` from MoonBit JS/WASM builds.
 
 ## Multi-Target Runtime Architecture
 
 | Target | WebGPU Backend | Fallback When GPU Unavailable |
 | --- | --- | --- |
-| **`native` / `llvm`** | Dynamically loads `wgpu-native` (v24+ Futures ABI) or Google Dawn (`webgpu.h` C ABI) via `dlopen` / `LoadLibraryA` (auto-probes `MOONSCI_WEBGPU_LIB`, `libwgpu_native.so/.dylib/.dll`, or explicit `GpuContext::load_native_library(path)`; set `MOONSCI_WEBGPU_DISABLE=1` to skip auto-probing). Zero build-time dependencies. | Built-in runtime-dispatched AVX-512F / AVX2+FMA / C99 `restrict` `f32` SIMD fallback (`_mm256_zeroupper()` safe). |
-| **`js`** | Detects `globalThis.navigator?.gpu` via `is_browser_gpu_present()` and exports all 25 WGSL shader sources via `wgsl_shader(name)`. | Pure MoonBit `f32` CPU fallback. |
-| **`wasm` / `wasm-gc`** | Exports all 25 WGSL shader sources for browser host bridges. | Pure MoonBit `f32` CPU fallback. |
+| **`native` / `llvm`** | Dynamically loads `wgpu-native` (v24+ Futures ABI) or Google Dawn (`webgpu.h` C ABI) via `dlopen` / `LoadLibraryA` (auto-probes `MOONSCI_WEBGPU_LIB`, `libwgpu_native.so/.dylib/.dll`, or explicit `GpuContext::load_native_library(path)`; set `MOONSCI_WEBGPU_DISABLE=1` to skip auto-probing). Zero build-time dependencies. | Built-in runtime-dispatched AVX-512F / AVX2+FMA / C99 `restrict` `f32` SIMD fallback (`_mm256_zeroupper()` safe) with a **persistent pthread worker thread pool** (`1..8` threads on Linux/macOS, controlled by `MOONSCI_NUM_THREADS`, accelerating large `matmul` SGEMM, CSR `spmv`, and 3D `lennard_jones_forces`). |
+| **`js`** | Detects `globalThis.navigator?.gpu` via `is_browser_gpu_present()`, exports all **42 WGSL shader sources** via `wgsl_shader(name)`, and pairs with `web/moonsci_webgpu_bridge.js` (`MoonSciWebGpuBridge`). | Pure MoonBit `f32` CPU fallback. |
+| **`wasm` / `wasm-gc`** | Exports all **42 WGSL shader sources** for browser/Deno host bridges (`web/moonsci_webgpu_bridge.js`). | Pure MoonBit `f32` CPU fallback. |
+
+### Environment Variables (`native` / `llvm`)
+
+| Variable | Effect |
+| --- | --- |
+| `MOONSCI_WEBGPU_LIB` | Explicit path to `libwgpu_native` / `libwebgpu_dawn` shared library to load on initialization. |
+| `MOONSCI_WEBGPU_DISABLE` | Set to `1` (any non-empty value other than `"0"`) to skip WebGPU library auto-probing and force CPU fallback. |
+| `MOONSCI_NUM_THREADS` | Sets the persistent pthread worker thread count (`1..8`, default: online CPU count clamped to `8`) for the native multi-threaded CPU fallback. |
 
 All 1D built-in shaders linearize workgroups across a 2D `(gx, gy)` dispatch grid when workgroup counts exceed the WebGPU per-dimension limit (`65,535`), and WebGPU validation/OOM scopes surface device errors as `@numeric.InvalidInput`.
 
@@ -29,7 +39,7 @@ All 1D built-in shaders linearize workgroups across a 2D `(gx, gy)` dispatch gri
 
 ### `GpuBackend`
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub(all) enum GpuBackend {
   WebGpu
   CpuFallback
@@ -39,7 +49,7 @@ pub(all) enum GpuBackend {
 
 ### `BoundaryCondition`
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub(all) enum BoundaryCondition {
   Neumann
   Periodic
@@ -58,7 +68,7 @@ pub struct ForceResult {
 
 ### `GpuSolveResult`
 ```moonbit
-#derive(Debug)
+#derive(@debug.Debug)
 pub struct GpuSolveResult {
   x : Array[Double]
   iterations : Int
@@ -75,44 +85,49 @@ Compiled (and cached) WGSL compute pipeline descriptor holding a private pipelin
 
 ---
 
-## Context, Buffers & Tensors
+## Context, Command Batching, Buffers & Tensors
 
 ### `GpuContext`
+
+`GpuContext` manages WebGPU device state, automatic per-`(entry_point, wgsl)` pipeline caching (automatically invalidated if `load_native_library` reloads the device), nested multi-pass command batching, and CPU fallback policy.
 
 | Signature | Description |
 | --- | --- |
 | `GpuContext::new(prefer_gpu? : Bool = true) -> GpuContext` | Creates a compute context. Uses WebGPU automatically if available unless `prefer_gpu=false`. |
-| `GpuContext::load_native_library(path : String) -> Bool` | Dynamically loads a native `libwgpu_native` (v24+) / `libwebgpu_dawn` library at `path` and initializes the WebGPU device (verifying symbols/ABI before replacing any active device). |
+| `GpuContext::load_native_library(path : String) -> Bool` | Dynamically loads a native `libwgpu_native` (v24+) / `libwebgpu_dawn` library at `path` and initializes the WebGPU device (verifying symbols/ABI before replacing any active device and bumping pipeline cache generation). |
 | `GpuContext::is_gpu_available(self) -> Bool` | Returns `true` when an active WebGPU device is enabled on this context. |
 | `GpuContext::is_browser_gpu_present(self) -> Bool` | On `js` target, returns `true` when `globalThis.navigator.gpu` exists. |
 | `GpuContext::backend(self) -> GpuBackend` | Returns `WebGpu` or `CpuFallback`. |
 | `GpuContext::device_info(self) -> String` | Returns adapter/backend info (e.g. `"WebGPU/Vulkan (...)"` or `"CPU Fallback (AVX-512F f32)"`). |
 | `GpuContext::set_force_cpu(self, force : Bool) -> Unit` | Toggles forced CPU fallback at runtime. |
 | `GpuContext::last_error(self) -> String` | Returns the most recent WebGPU error message (shader/pipeline validation, OOM, dispatch, or map diagnostics). |
-| `GpuContext::compile_wgsl(self, wgsl : String, entry_point? : String = "main") -> ComputeKernel raise @numeric.NumericError` | Compiles (with automatic pipeline caching) a WGSL compute shader. Raises `InvalidInput` on empty source or WGSL/pipeline validation error. |
-| `GpuContext::dispatch(self, kernel : ComputeKernel, bindings : Array[GpuBuffer], workgroups_x : Int, workgroups_y? : Int = 1, workgroups_z? : Int = 1) -> Unit raise @numeric.NumericError` | Dispatches a compiled WGSL compute kernel on the active WebGPU device, binding `bindings[0..n-1]` sequentially to `@group(0) @binding(0..n-1)` (`1..16` bindings). Raises `InvalidInput` if WebGPU is inactive, any binding is destroyed/unallocated, workgroups exceed device limits, or WebGPU validation fails. |
+| `GpuContext::compile_wgsl(self, wgsl : String, entry_point? : String = "main") -> ComputeKernel raise @numeric.NumericError` | Compiles (with automatic pipeline caching keyed by `(entry_point, wgsl)`) a WGSL compute shader. Raises `@numeric.InvalidInput` on empty source or WGSL/pipeline validation error. |
+| `GpuContext::dispatch(self, kernel : ComputeKernel, bindings : Array[GpuBuffer], workgroups_x : Int, workgroups_y? : Int = 1, workgroups_z? : Int = 1) -> Unit raise @numeric.NumericError` | Dispatches a compiled WGSL compute kernel on the active WebGPU device, binding `bindings[0..n-1]` sequentially to `@group(0) @binding(0..n-1)` (`1..16` bindings). Inside an active batch, encodes onto the shared command encoder without immediate queue submission. Raises `@numeric.InvalidInput` if WebGPU is inactive, any binding is destroyed/unallocated, workgroups exceed device limits, or WebGPU validation fails. |
+| `GpuContext::begin_batch(self) -> Unit raise @numeric.NumericError` | Begins a multi-pass WebGPU command batch so consecutive `dispatch` and GPU buffer copy calls share a single `WGPUCommandEncoder` and `QueueSubmit`. Nesting is supported; no-op on `CpuFallback`. Raises `@numeric.InvalidInput` on WebGPU batch initialization error. |
+| `GpuContext::end_batch(self) -> Unit raise @numeric.NumericError` | Ends the current command batch level, submitting all recorded passes on the outermost `end_batch` and freeing any deferred temporary buffers. No-op on `CpuFallback`. Raises `@numeric.InvalidInput` on WebGPU submission error. |
+| `GpuContext::with_batch[T](self, f : () -> T raise @numeric.NumericError) -> T raise @numeric.NumericError` | Executes `f` inside a `begin_batch` / `end_batch` scope, automatically ending the batch even if `f` raises an error. |
 
 ### `GpuBuffer`
 
 | Signature | Description |
 | --- | --- |
-| `GpuBuffer::zeros(ctx, len : Int) -> GpuBuffer raise @numeric.NumericError` | Allocates a zero-filled `f32` storage buffer of length `len`. Raises `InvalidDimension` if `len < 0` or overflows buffer limits, and `InvalidInput` if WebGPU allocation fails. |
+| `GpuBuffer::zeros(ctx, len : Int) -> GpuBuffer raise @numeric.NumericError` | Allocates a zero-filled `f32` storage buffer of length `len`. Raises `@numeric.InvalidDimension` if `len < 0` or overflows buffer limits, and `@numeric.InvalidInput` if WebGPU allocation fails. |
 | `GpuBuffer::from_floats(ctx, data : Array[Float]) -> GpuBuffer raise @numeric.NumericError` | Uploads `Array[Float]` to GPU storage memory. |
 | `GpuBuffer::from_doubles(ctx, data : Array[Double]) -> GpuBuffer raise @numeric.NumericError` | Converts `Array[Double]` to `f32` and uploads to GPU storage memory. |
 | `GpuBuffer::from_u32(ctx, data : Array[UInt], uniform? : Bool = false) -> GpuBuffer raise @numeric.NumericError` | Uploads 16-byte-aligned `u32` words to a storage or uniform buffer. |
 | `GpuBuffer::length(self) -> Int` | Returns logical element count. |
 | `GpuBuffer::is_on_gpu(self) -> Bool` | Returns `true` if alive and backed by an active WebGPU buffer. |
-| `GpuBuffer::upload_floats(self, data : Array[Float]) -> Unit raise @numeric.NumericError` | Overwrites buffer contents in-place. Raises `InvalidDimension` on length mismatch or `InvalidInput` if destroyed. |
-| `GpuBuffer::to_floats(self) -> Array[Float] raise @numeric.NumericError` | Synchronizes from GPU (if dirty) and returns `Array[Float]`. Raises `InvalidInput` if destroyed. |
-| `GpuBuffer::to_doubles(self) -> Array[Double] raise @numeric.NumericError` | Synchronizes from GPU (if dirty) and returns `Array[Double]`. Raises `InvalidInput` if destroyed. |
+| `GpuBuffer::upload_floats(self, data : Array[Float]) -> Unit raise @numeric.NumericError` | Overwrites buffer contents in-place. Raises `@numeric.InvalidDimension` on length mismatch or `@numeric.InvalidInput` if destroyed. |
+| `GpuBuffer::to_floats(self) -> Array[Float] raise @numeric.NumericError` | Synchronizes from GPU (if dirty) and returns `Array[Float]`. Raises `@numeric.InvalidInput` if destroyed. |
+| `GpuBuffer::to_doubles(self) -> Array[Double] raise @numeric.NumericError` | Synchronizes from GPU (if dirty) and returns `Array[Double]`. Raises `@numeric.InvalidInput` if destroyed. |
 | `GpuBuffer::clone(self, ctx) -> GpuBuffer raise @numeric.NumericError` | Clones the buffer via zero-round-trip GPU `copyBufferToBuffer` when on WebGPU. |
-| `GpuBuffer::destroy(self) -> Unit` | Releases underlying WebGPU device memory and marks the buffer destroyed (idempotent; subsequent reads/writes/dispatches raise `InvalidInput`). |
+| `GpuBuffer::destroy(self) -> Unit` | Releases underlying WebGPU device memory and marks the buffer destroyed (idempotent; deferred safely until batch completion if called inside a batch; subsequent reads/writes/dispatches raise `@numeric.InvalidInput`). |
 
 ### `GpuTensor`
 
 | Signature | Description |
 | --- | --- |
-| `GpuTensor::new(ctx, shape : Array[Int], data : Array[Float]) -> GpuTensor raise @numeric.NumericError` | Creates an N-D `f32` GPU tensor. Raises `InvalidDimension` on negative dim, overflow, or count mismatch. |
+| `GpuTensor::new(ctx, shape : Array[Int], data : Array[Float]) -> GpuTensor raise @numeric.NumericError` | Creates an N-D `f32` GPU tensor. Raises `@numeric.InvalidDimension` on negative dim, overflow, or count mismatch. |
 | `GpuTensor::from_doubles(ctx, shape : Array[Int], data : Array[Double]) -> GpuTensor raise @numeric.NumericError` | Creates an N-D `f32` GPU tensor from `Array[Double]`. |
 | `GpuTensor::zeros(ctx, shape : Array[Int]) -> GpuTensor raise @numeric.NumericError` | Creates a zero-filled `GpuTensor`. |
 | `GpuTensor::ones(ctx, shape : Array[Int]) -> GpuTensor raise @numeric.NumericError` | Creates a one-filled `GpuTensor`. |
@@ -123,44 +138,85 @@ Compiled (and cached) WGSL compute pipeline descriptor holding a private pipelin
 
 ---
 
-## Domain 1: Tensor & Neural Network Ops
+## Domain 1: Tensor Ops, Neural Network Backward Kernels & Fused AdamW
+
+### Forward Tensor & NN Operations
 
 | Signature | Description |
 | --- | --- |
-| `matmul(ctx, a : GpuTensor, b : GpuTensor, alpha? : Double = 1.0) -> GpuTensor raise @numeric.NumericError` | 2D GEMM `C = alpha * A * B` (`[M, K] × [K, N]`). Uses 4x4 register-tiled `64×64` WGSL kernel on GPU and AVX-512/AVX2 `sgemm_fast` on native CPU. |
-| `batched_matmul(ctx, a : GpuTensor, b : GpuTensor) -> GpuTensor raise @numeric.NumericError` | 3D batched GEMM `[B, M, K] × [B, K, N] -> [B, M, N]` using 4x4 register-tiled WGSL shader. |
+| `matmul(ctx, a : GpuTensor, b : GpuTensor, alpha? : Double = 1.0) -> GpuTensor raise @numeric.NumericError` | 2D GEMM `C = alpha * A * B` (`[M, K] × [K, N]`). Uses 4×4 register-tiled `64×64` WGSL kernel on GPU and multi-threaded AVX-512/AVX2 `sgemm_fast` on native CPU. |
+| `batched_matmul(ctx, a : GpuTensor, b : GpuTensor) -> GpuTensor raise @numeric.NumericError` | 3D batched GEMM `[B, M, K] × [B, K, N] -> [B, M, N]` using 4×4 register-tiled WGSL shader. |
 | `conv2d(ctx, input, weight, bias? : GpuTensor? = None, stride_h? = 1, stride_w? = 1, pad_h? = 0, pad_w? = 0) -> GpuTensor raise @numeric.NumericError` | 2D NCHW convolution `[N, C_in, H, W] * [C_out, C_in, kH, kW]`. |
 | `layer_norm(ctx, x, gamma, beta, eps? : Double = 1.0e-5) -> GpuTensor raise @numeric.NumericError` | Per-row LayerNorm over the last axis with workgroup parallel mean/variance reduction. |
 | `softmax(ctx, x : GpuTensor) -> GpuTensor raise @numeric.NumericError` | Max-shifted numerically stable per-row Softmax over the last axis. |
 | `relu(ctx, x)` / `gelu(ctx, x)` / `silu(ctx, x)` / `sigmoid(ctx, x)` / `tanh_act(ctx, x)` / `scale(ctx, x, alpha)` | Elementwise activations and scaling. |
 | `add(ctx, a, b)` / `sub(ctx, a, b)` / `mul(ctx, a, b)` / `axpy(ctx, alpha, a, b)` | Elementwise binary operations (`axpy` computes `alpha * a + b`). |
 | `reduce_sum(ctx, x : GpuTensor) -> Double` / `reduce_max(ctx, x : GpuTensor) -> Double` / `dot(ctx, a : GpuBuffer, b : GpuBuffer) -> Double` | Workgroup tree reductions in shared memory. |
+| `transpose2d(ctx, x : GpuTensor) -> GpuTensor raise @numeric.NumericError` | Transposes a 2D `GpuTensor` `[rows, cols]` to `[cols, rows]` using shared-memory tiled WGSL (`transpose_f32`). Raises `@numeric.InvalidDimension` if `x` is not 2D. |
+
+### Backward Kernels & Fused GPU AdamW Optimizer
+
+Enables end-to-end GPU-resident training loops with batched backward passes and in-place parameter updates.
+
+| Signature | Description |
+| --- | --- |
+| `matmul_backward(ctx, a : GpuTensor, b : GpuTensor, dc : GpuTensor) -> (GpuTensor, GpuTensor) raise @numeric.NumericError` | Backward pass for `C = A @ B`: returns `(dA, dB)` where `dA = dC @ B^T` (`[M, K]`) and `dB = A^T @ dC` (`[K, N]`), batched in a single `with_batch` submission. Raises `@numeric.InvalidDimension` on non-2D or incompatible shapes. |
+| `conv2d_backward(ctx, x : GpuTensor, w : GpuTensor, dy : GpuTensor, stride_h? : Int = 1, stride_w? : Int = 1, pad_h? : Int = 0, pad_w? : Int = 0) -> (GpuTensor, GpuTensor, GpuTensor) raise @numeric.NumericError` | Backward pass for NCHW 2D convolution `Y = conv2d(X, W, bias)`: returns `(dX, dW, dBias)` with shapes matching `X`, `W`, and `[C_out]`. Raises `@numeric.InvalidDimension` on shape mismatch or `@numeric.InvalidInput` on invalid stride/padding. |
+| `layer_norm_backward(ctx, x : GpuTensor, dy : GpuTensor, gamma : GpuTensor, eps? : Double = 1.0e-5) -> (GpuTensor, GpuTensor, GpuTensor) raise @numeric.NumericError` | Backward pass for row-wise `layer_norm`: returns `(dX, dGamma, dBeta)` with shapes matching `x`, `[cols]`, and `[cols]`. Raises `@numeric.InvalidDimension` on shape or `gamma` length mismatch. |
+| `softmax_cross_entropy_backward(ctx, logits : GpuTensor, targets : Array[Int]) -> (Double, GpuTensor) raise @numeric.NumericError` | Fused Softmax + Cross-Entropy loss and gradient for 2D `logits` (`[rows, cols]`) and integer class indices `targets` (`0 <= targets[r] < cols`). Returns `(mean_loss, dLogits)` where `dLogits = (softmax(logits) - one_hot(targets)) / rows`. Raises `@numeric.InvalidDimension` on shape/target-length mismatch or `@numeric.InvalidInput` if any target is out of `[0, cols)`. |
+| `adamw_step(ctx, param : GpuBuffer, grad : GpuBuffer, m : GpuBuffer, v : GpuBuffer, step_index : Int, lr? : Double = 1.0e-3, beta1? : Double = 0.9, beta2? : Double = 0.999, eps? : Double = 1.0e-8, weight_decay? : Double = 0.01) -> Unit raise @numeric.NumericError` | Stateless fused GPU AdamW update modifying `param`, first moment `m`, and second moment `v` in-place in one compute pass with decoupled weight decay (`param <- param * (1 - lr * weight_decay) - lr * m_hat / (sqrt(v_hat) + eps)`). `step_index` is 1-based (`1, 2, 3, ...`) for bias correction. Raises `@numeric.InvalidDimension` on buffer length mismatch or `@numeric.InvalidInput` on `step_index <= 0`, `lr < 0`, or `eps <= 0`. |
+
+### `GpuAdamW`
+
+Stateful GPU-resident AdamW optimizer owning the first- and second-moment buffers (`m`, `v`) and automatically tracking `step_count`.
+
+| Signature | Description |
+| --- | --- |
+| `GpuAdamW::new(ctx, n : Int, lr? : Double = 1.0e-3, beta1? : Double = 0.9, beta2? : Double = 0.999, eps? : Double = 1.0e-8, weight_decay? : Double = 0.01) -> GpuAdamW raise @numeric.NumericError` | Allocates zero-initialized GPU moment buffers of length `n`. Raises `@numeric.InvalidDimension` if `n < 0`. |
+| `GpuAdamW::step(self, ctx, param : GpuBuffer, grad : GpuBuffer) -> Unit raise @numeric.NumericError` | Increments `step_count` and executes one fused `adamw_step` update on `param` using `grad`. |
+| `GpuAdamW::step_count(self) -> Int` | Returns the number of completed optimizer steps. |
+| `GpuAdamW::destroy(self) -> Unit` | Releases the internal `m` and `v` GPU buffers. |
 
 ---
 
-## Domain 2: 2D Lattice PDE & Image Processing
+## Domain 2: 2D & 3D Lattice PDE & Image Processing
+
+3D scalar and electromagnetic grids use flattened row-major indexing `idx = z * nx * ny + y * nx + x` (`length = nx * ny * nz`).
 
 | Signature | Description |
 | --- | --- |
 | `heat2d_steps(ctx, initial, nx, ny, alpha_dt_dx2, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | Explicit 2D Heat diffusion for `steps` steps. Encodes all ping-pong passes in a **single WebGPU command submission**; uses AVX2+FMA interior vectorization on native CPU fallback. |
+| `heat3d_steps(ctx, initial, nx, ny, nz, alpha_dt_dx2, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | Explicit 3D Heat diffusion ($u_{\text{new}} = u + r \nabla^2 u$, 7-point stencil) on an `nx × ny × nz` grid via **single-submission WebGPU ping-pong** (`Neumann`, `Periodic`, or `Dirichlet(val)`). Raises `@numeric.InvalidDimension` on grid size mismatch or `@numeric.InvalidInput` if `steps < 0`. |
 | `allen_cahn2d_steps(ctx, initial_phi, nx, ny, mobility, eps2, dt, dx, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | 2D Phase-Field Allen-Cahn ($\partial_t \phi = M(\epsilon^2 \nabla^2 \phi - (\phi^3 - \phi))$) via single-submission ping-pong. |
+| `allen_cahn3d_steps(ctx, initial_phi, nx, ny, nz, mobility, eps2, dt, dx, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | 3D Phase-Field Allen-Cahn ($\partial_t \phi = M(\epsilon^2 \nabla^2 \phi - (\phi^3 - \phi))$) on an `nx × ny × nz` volume via **single-submission WebGPU ping-pong**. Raises `@numeric.InvalidDimension` on grid mismatch or `@numeric.InvalidInput` on `dx <= 0`, `dt < 0`, or `steps < 0`. |
 | `cahn_hilliard2d_steps(ctx, initial_c, nx, ny, mobility, kappa, dt, dx, steps) -> GpuBuffer raise @numeric.NumericError` | Conserved 2D Phase-Field Cahn-Hilliard ($\mu = c^3 - c - \kappa \nabla^2 c$, $\partial_t c = M \nabla^2 \mu$, periodic BCs). |
 | `wave2d_steps(ctx, u_prev, u_curr, nx, ny, c_dt_dx, steps, damping? = 1.0) -> (GpuBuffer, GpuBuffer) raise @numeric.NumericError` | 2D explicit Wave equation with Dirichlet zero BCs, returning `(u_prev_out, u_curr_out)`. |
 | `fdtd2d_steps(ctx, ez, hx, hy, nx, ny, dt, dx, steps, src_x? = -1, src_y? = -1, src_amp? = 0.0, src_freq? = 0.1) -> (GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError` | 2D TMz Maxwell FDTD electromagnetic solver with optional sinusoidal point source. |
+| `fdtd3d_steps(ctx, ex, ey, ez, hx, hy, hz, nx, ny, nz, dt, dx, steps, src_x? = -1, src_y? = -1, src_z? = -1, src_amp? = 0.0, src_freq? = 0.1) -> (GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError` | Full 3D Yee Maxwell FDTD electromagnetic solver advancing `(Ex, Ey, Ez, Hx, Hy, Hz)` for `steps` steps ($c = 1$, Courant stability $dt/dx \le 1/\sqrt{3}$) with PEC outer walls and optional sinusoidal `Ez` point source at `(src_x, src_y, src_z)`. Raises `@numeric.InvalidDimension` if any dim `<= 1` or buffer length `!= nx * ny * nz`, and `@numeric.InvalidInput` if `dx <= 0`, `dt <= 0`, or `steps < 0`. |
 | `image_conv2d(ctx, image, width, height, kernel, kw, kh) -> GpuBuffer raise @numeric.NumericError` | 2D single-channel spatial cross-correlation (sliding-window filter without kernel flipping) with clamped edge padding (AFM/SEM analysis). |
 | `gaussian_blur2d(ctx, image, width, height, sigma, radius? = 0) -> GpuBuffer raise @numeric.NumericError` | Isotropic 2D Gaussian blur (defaults to `radius = ceil(3 * sigma)`). |
 
 ---
 
-## Domain 3: Batched 1D / 2D / 3D Complex FFT
+## Domain 3: Arbitrary-Length Complex & Real 1D / 2D / 3D FFT
 
-Complex buffers store interleaved `[re_0, im_0, re_1, im_1, ...]` `f32` values (`length = 2 * total_complex_elements`). All grid dimensions must be powers of 2.
+Complex buffers store interleaved `[re_0, im_0, re_1, im_1, ...]` `f32` values (`length = 2 * total_complex_elements`). **All grid dimensions accept any positive integer `n >= 1`**: powers of 2 run the auto-sorting Stockham radix-2 GPU path, while arbitrary non-power-of-2 sizes automatically execute Bluestein chirp-z convolution on GPU (all stages batched into one command submission).
+
+Real FFTs (`rfft*` / `irfft*`) accept/produce real `f32` buffers and store Hermitian-symmetric half-spectra along the last axis (`n_last / 2 + 1` complex bins), using half-size complex FFTs + pack/unpack shaders for even lengths and Bluestein for odd lengths.
 
 | Signature | Description |
 | --- | --- |
-| `fft1d_batch(ctx, data, batch_size, n, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | Batched 1D Stockham radix-2 FFT of `batch_size` signals of length `n` using precomputed `f64`-derived `f32` twiddles. |
-| `fft2d(ctx, data, nx, ny, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | 2D Complex FFT (`nx × ny`) via row FFT → GPU transpose → column FFT → GPU transpose. |
-| `fft3d(ctx, data, nx, ny, nz, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | 3D Complex FFT (`nx × ny × nz`), suited for DFT electron-density grids. |
+| `fft1d_batch(ctx, data, batch_size, n, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | Batched 1D Complex FFT of `batch_size` signals of **any positive length `n >= 1`** (Stockham radix-2 for powers of 2, Bluestein chirp-z otherwise; precomputed `f64`-derived `f32` twiddles). Input/output length: `2 * batch_size * n`. |
+| `fft2d(ctx, data, nx, ny, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | 2D Complex FFT (`nx × ny`, any `nx, ny >= 1`) via row FFT → GPU transpose → column FFT → GPU transpose inside a single batch. |
+| `fft3d(ctx, data, nx, ny, nz, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | 3D Complex FFT (`nx × ny × nz`, any `nx, ny, nz >= 1`), suited for DFT electron-density grids of arbitrary prime-factor meshes. |
+| `rfft1d_batch(ctx, data, batch_size, n) -> GpuBuffer raise @numeric.NumericError` | Batched 1D Real-to-Complex FFT of `batch_size` real signals of length `n >= 1` (`data.length() == batch_size * n`). Returns interleaved Hermitian spectra of length `2 * batch_size * (n / 2 + 1)`. |
+| `irfft1d_batch(ctx, spec, batch_size, n) -> GpuBuffer raise @numeric.NumericError` | Batched 1D Complex-to-Real inverse FFT recovering `batch_size * n` real samples from interleaved Hermitian spectra of length `2 * batch_size * (n / 2 + 1)`. |
+| `rfft2d(ctx, data, nx, ny) -> GpuBuffer raise @numeric.NumericError` | 2D Real-to-Complex FFT on a real `nx × ny` grid (`length = nx * ny`). Returns interleaved Hermitian complex spectrum of shape `[nx, ny / 2 + 1]` (`length = 2 * nx * (ny / 2 + 1)`). |
+| `irfft2d(ctx, spec, nx, ny) -> GpuBuffer raise @numeric.NumericError` | 2D Complex-to-Real inverse FFT recovering a real `nx × ny` grid from an `[nx, ny / 2 + 1]` Hermitian spectrum. |
+| `rfft3d(ctx, data, nx, ny, nz) -> GpuBuffer raise @numeric.NumericError` | 3D Real-to-Complex FFT on a real `nx × ny × nz` volume (`length = nx * ny * nz`). Returns interleaved Hermitian spectrum of shape `[nx, ny, nz / 2 + 1]` (`length = 2 * nx * ny * (nz / 2 + 1)`). |
+| `irfft3d(ctx, spec, nx, ny, nz) -> GpuBuffer raise @numeric.NumericError` | 3D Complex-to-Real inverse FFT recovering a real `nx × ny × nz` volume from an `[nx, ny, nz / 2 + 1]` Hermitian spectrum. |
+
+All FFT functions raise `@numeric.InvalidInput` on non-positive dimensions or `@numeric.InvalidDimension` on buffer length mismatch.
 
 ---
 
@@ -171,54 +227,211 @@ Complex buffers store interleaved `[re_0, im_0, re_1, im_1, ...]` `f32` values (
 | `pcg32_uniform(ctx, count, seed : UInt, stream? : UInt = 0U) -> GpuBuffer raise @numeric.NumericError` | Parallel counter-based PCG32-inspired keyed-hash uniform `[0, 1)` generator with independent `(seed, stream)` mixing. |
 | `pcg32_normal(ctx, count, seed : UInt, mean? = 0.0, std? = 1.0, stream? : UInt = 0U) -> GpuBuffer raise @numeric.NumericError` | Parallel Box-Muller normal `N(mean, std^2)` generator built on the same keyed hash. |
 | `pairwise_dist_sq(ctx, points_a, n_a, points_b, n_b, dim) -> GpuBuffer raise @numeric.NumericError` | Computes `n_a × n_b` pairwise squared Euclidean distance matrix. |
-| `lennard_jones_forces(ctx, positions, n_particles, epsilon? = 1.0, sigma? = 1.0, cutoff? = 0.0, box_len? = 0.0) -> ForceResult raise @numeric.NumericError` | 3D Lennard-Jones 12-6 forces & potential energy using 64-particle shared-memory tiles on GPU and Newton's 3rd law pair symmetry on the native C CPU fallback (`cutoff <= 0` disables cutoff; `box_len <= 0` disables PBC). |
+| `lennard_jones_forces(ctx, positions, n_particles, epsilon? = 1.0, sigma? = 1.0, cutoff? = 0.0, box_len? = 0.0) -> ForceResult raise @numeric.NumericError` | 3D Lennard-Jones 12-6 forces & potential energy using 64-particle shared-memory tiles on GPU and multi-threaded / Newton's 3rd law pair kernels on the native C CPU fallback (`cutoff <= 0` disables cutoff; `box_len <= 0` disables PBC). |
 | `coulomb_forces(ctx, positions, charges, n_particles, softening? = 1.0e-3, k_e? = 1.0) -> ForceResult raise @numeric.NumericError` | 3D softened Coulomb electrostatic forces & potential energy. |
 | `parallel_mcmc_gaussian(ctx, init_states, n_chains, dim, target_mean, target_inv_var, step_size, n_steps, seed) -> GpuBuffer raise @numeric.NumericError` | Runs `n_chains` independent Metropolis-Hastings MCMC chains in parallel (per-chain odd LCG increments, chunked at ≤ 1,024 steps per GPU dispatch to prevent TDR timeouts). |
 | `batch_fit_gaussian1d(ctx, x_grid, y_spectra, n_spectra, n_points, init_params, max_iter? = 25) -> GpuBuffer raise @numeric.NumericError` | Fits `y(x) = A * exp(-0.5 * ((x - mu) / sigma)^2) + bg` across `n_spectra` spectra in parallel via damped Levenberg-Marquardt. |
 
 ---
 
-## Domain 5: Sparse CSR SpMV & Mixed-Precision Iterative Solvers
+## Domain 5: Sparse CSR SpMV, Jacobi-Preconditioned Krylov & Mixed-Precision `f64` Solvers
 
 ### `GpuCsrMatrix`
 - `GpuCsrMatrix::new(ctx, nrows, ncols, row_ptr, col_idx, values) -> GpuCsrMatrix raise @numeric.NumericError`
 - `GpuCsrMatrix::nrows(self)` / `ncols(self)` / `nnz(self)` / `destroy(self)`
 
-### Solvers & SpMV
+### SpMV & Iterative Solvers
 
 | Signature | Description |
 | --- | --- |
-| `spmv(ctx, mat : GpuCsrMatrix, x : GpuBuffer) -> GpuBuffer raise @numeric.NumericError` | Sparse matrix-vector multiply `y = A * x`. |
-| `cg_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500) -> GpuSolveResult raise @numeric.NumericError` | GPU-resident Conjugate Gradient for SPD systems in `f32`. |
-| `bicgstab_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500) -> GpuSolveResult raise @numeric.NumericError` | GPU-resident BiCGSTAB for non-symmetric systems in `f32`. |
-| `mixed_precision_cg_f64(ctx, nrows, row_ptr, col_idx, values_f64, b_f64, tol? = 1.0e-12, max_outer? = 8, inner_iter? = 200) -> GpuSolveResult raise @numeric.NumericError` | Mixed-precision iterative refinement: exact `f64` residuals with fast GPU `f32` inner CG corrections, converging to `f64` tolerance (default `1e-12`) on well-conditioned SPD systems. |
+| `spmv(ctx, mat : GpuCsrMatrix, x : GpuBuffer) -> GpuBuffer raise @numeric.NumericError` | Sparse matrix-vector multiply `y = A * x` (WGSL `csr_spmv` on GPU; multi-threaded native C fallback on CPU). |
+| `cg_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500, precond? = false, check_interval? = 1) -> GpuSolveResult raise @numeric.NumericError` | GPU-resident Conjugate Gradient for SPD systems in `f32`. Setting `precond=true` enables Jacobi diagonal preconditioning ($M^{-1} = \operatorname{diag}(A)^{-1}$); `check_interval >= 1` controls how often residual norms are read back from GPU. Batches `x`/`r` updates via `with_batch`. Raises `@numeric.InvalidDimension` on shape mismatch or `@numeric.InvalidInput` if `check_interval <= 0`. |
+| `bicgstab_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500, precond? = false, check_interval? = 1) -> GpuSolveResult raise @numeric.NumericError` | GPU-resident BiCGSTAB for general non-symmetric systems in `f32`. Setting `precond=true` enables right Jacobi diagonal preconditioning; `check_interval >= 1` throttles GPU-to-CPU convergence checks. Raises `@numeric.InvalidDimension` or `@numeric.InvalidInput`. |
+| `mixed_precision_cg_f64(ctx, nrows, row_ptr, col_idx, values_f64, b_f64, tol? = 1.0e-12, max_outer? = 8, inner_iter? = 200, precond? = false) -> GpuSolveResult raise @numeric.NumericError` | Mixed-precision iterative refinement CG: computes exact `f64` residuals on CPU, solves scaled correction systems `A * d = r / ||r||` via GPU `cg_f32` (with optional Jacobi `precond`), and accumulates updates in `f64` to full double-precision tolerance (default `1e-12`). |
+| `mixed_precision_bicgstab_f64(ctx, nrows, row_ptr, col_idx, values_f64, b_f64, tol? = 1.0e-12, max_outer? = 8, inner_iter? = 250, precond? = true) -> GpuSolveResult raise @numeric.NumericError` | Mixed-precision iterative refinement BiCGSTAB for general **non-symmetric** CSR systems: exact `f64` residuals paired with fast GPU `f32` `bicgstab_f32` inner solves (`precond=true` by default), converging to `f64` tolerance (default `1e-12`). |
 
 ---
 
-## Built-In WGSL Shader Registry
+## Domain 6: Emulated Double-Precision (`GpuDoubleFloatBuffer`)
 
-- `wgsl_shader(name : String) -> String?` — retrieves any of the 25 built-in WGSL compute shader sources (`"matmul_tiled"`, `"batched_matmul"`, `"conv2d_nchw"`, `"layer_norm"`, `"softmax"`, `"unary_op"`, `"binary_op"`, `"reduce"`, `"heat2d_step"`, `"allen_cahn2d_step"`, `"cahn_hilliard_mu"`, `"cahn_hilliard_update"`, `"wave2d_step"`, `"fdtd2d_h"`, `"fdtd2d_e"`, `"image_conv2d"`, `"fft1d_stockham_stage"`, `"transpose_complex2d"`, `"pcg32_rng"`, `"pairwise_dist_sq"`, `"lennard_jones"`, `"coulomb"`, `"mcmc_gaussian"`, `"batch_fit_gauss1d"`, `"csr_spmv"`).
-- `wgsl_shader_names() -> Array[String]` — returns all 25 canonical shader names.
+WebGPU 1.0 hardware guarantees IEEE-754 `f32` without universal `shader-f64` support. `GpuDoubleFloatBuffer` splits each `Double` into a non-overlapping `(hi, lo)` pair of `f32` storage buffers (`hi + lo ≈ x`) and runs exact `fma`-based Dekker/Knuth `TwoSum` / `TwoProd` arithmetic in WGSL to achieve **~14 decimal digits (~48-bit mantissa)** on pure WebGPU `f32` devices.
+
+### `GpuDoubleFloatBuffer`
+
+| Signature | Description |
+| --- | --- |
+| `GpuDoubleFloatBuffer::from_doubles(ctx, data : Array[Double]) -> GpuDoubleFloatBuffer raise @numeric.NumericError` | Splits `data` into `(hi, lo)` `f32` buffers and uploads to GPU storage memory. |
+| `GpuDoubleFloatBuffer::length(self) -> Int` | Returns the logical element count. |
+| `GpuDoubleFloatBuffer::is_on_gpu(self) -> Bool` | Returns `true` if both `hi` and `lo` backing buffers reside on GPU. |
+| `GpuDoubleFloatBuffer::to_doubles(self) -> Array[Double] raise @numeric.NumericError` | Synchronizes both buffers and reconstructs `hi + lo` as `Array[Double]` (~14-digit accuracy). Raises `@numeric.InvalidInput` if destroyed. |
+| `GpuDoubleFloatBuffer::clone(self, ctx) -> GpuDoubleFloatBuffer raise @numeric.NumericError` | Clones both backing buffers (zero-round-trip on GPU). |
+| `GpuDoubleFloatBuffer::destroy(self) -> Unit` | Releases both `hi` and `lo` GPU buffers. |
+
+### Double-Float Kernels
+
+| Signature | Description |
+| --- | --- |
+| `df_axpy(ctx, alpha : Double, a : GpuDoubleFloatBuffer, b : GpuDoubleFloatBuffer) -> GpuDoubleFloatBuffer raise @numeric.NumericError` | Double-float AXPY `out = alpha * a + b` (~14-digit precision via `df_axpy` WGSL kernel). Raises `@numeric.InvalidDimension` on length mismatch. |
+| `df_matmul(ctx, a : GpuDoubleFloatBuffer, b : GpuDoubleFloatBuffer, m : Int, n : Int, k : Int) -> GpuDoubleFloatBuffer raise @numeric.NumericError` | Double-float GEMM `C[m, n] = A[m, k] * B[k, n]` (~14-digit precision via `df_matmul` WGSL kernel). Raises `@numeric.InvalidDimension` on non-positive dims or buffer size mismatch. |
+| `df_heat2d_steps(ctx, initial : GpuDoubleFloatBuffer, nx : Int, ny : Int, alpha_dt_dx2 : Double, steps : Int, bc? : BoundaryCondition = Neumann) -> GpuDoubleFloatBuffer raise @numeric.NumericError` | Double-float explicit 2D Heat diffusion `u_new = u + r * lap(u)` for `steps` steps (~13–14 digits accuracy), encoding all ping-pong passes in a single `with_batch` WebGPU submission. Raises `@numeric.InvalidDimension` or `@numeric.InvalidInput`. |
 
 ---
 
-## Example
+## Browser & Deno WebGPU Bridge (`web/moonsci_webgpu_bridge.js`)
+
+For `js` and `wasm` / `wasm-gc` builds running in Chrome, Edge, Safari, Firefox Nightly, or Deno, `web/moonsci_webgpu_bridge.js` provides a zero-dependency ES module class `MoonSciWebGpuBridge` that executes any WGSL shader string returned by `@gpu.wgsl_shader(name)` directly on `navigator.gpu`:
+
+- `MoonSciWebGpuBridge.create(options?)` — requests a WebGPU adapter/device (`{ powerPreference: 'high-performance' }` by default).
+- `bridge.deviceInfo()` — returns adapter vendor/architecture/device description.
+- `bridge.getPipeline(key, wgslCode, entryPoint?)` — compiles and caches `GPUComputePipeline`s.
+- `bridge.createStorageBuffer(typedArray)` / `createOutputBuffer(floatCount)` / `createUniformBuffer(u32Words)` — allocates GPU storage and 16-byte-aligned uniform buffers.
+- `MoonSciWebGpuBridge.f32Bits(value)` — packs a JS number into IEEE-754 `f32` `u32` bits matching `gpu`'s uniform ABI.
+- `bridge.encodeDispatch(encoder, pipeline, bindings, [gx, gy?, gz?])` — records a compute pass onto an existing `GPUCommandEncoder` for multi-pass batching.
+- `bridge.dispatch(key, wgslCode, bindings, [gx, gy?, gz?])` — single-pass submit helper.
+- `bridge.dispatchPingPong(key, wgslCode, bufA, bufB, uniformBuf, steps, [gx, gy?, gz?])` — runs multi-step ping-pong PDEs (`heat2d_step`, `heat3d_step`, `allen_cahn2d_step`, etc.) in a **single WebGPU command submission** with zero CPU round-trips.
+- `bridge.readFloat32(buffer, floatCount)` / `bridge.destroy()` — async readback to `Float32Array` and device cleanup.
+
+```js
+import { MoonSciWebGpuBridge } from './web/moonsci_webgpu_bridge.js';
+
+const gpu = await MoonSciWebGpuBridge.create();
+// Pass the WGSL source obtained from MoonBit `@gpu.wgsl_shader("heat2d_step")`
+const uA = gpu.createStorageBuffer(initialFloat32Grid);
+const uB = gpu.createOutputBuffer(nx * ny);
+const params = gpu.createUniformBuffer([
+  nx, ny, MoonSciWebGpuBridge.f32Bits(0.1), 0, 0, 0, 0, 0,
+]);
+const finalBuf = gpu.dispatchPingPong(
+  'heat2d_step',
+  wgslHeat2dSource,
+  uA,
+  uB,
+  params,
+  100,
+  [Math.ceil(nx / 16), Math.ceil(ny / 16), 1],
+);
+const result = await gpu.readFloat32(finalBuf, nx * ny);
+```
+
+---
+
+## Built-In WGSL Shader Registry (42 Shaders)
+
+- `wgsl_shader(name : String) -> String?` — retrieves any of the **42 built-in WGSL compute shader sources** by canonical name, or `None` if unknown.
+- `wgsl_shader_names() -> Array[String]` — returns all 42 canonical shader names:
+
+| Domain | Shader Names |
+| --- | --- |
+| **Tensor & NN Forward** (8) | `"matmul_tiled"`, `"batched_matmul"`, `"conv2d_nchw"`, `"layer_norm"`, `"softmax"`, `"unary_op"`, `"binary_op"`, `"reduce"` |
+| **NN Backward & Optimizer** (6) | `"transpose_f32"`, `"conv2d_bwd_input"`, `"conv2d_bwd_weight"`, `"layer_norm_bwd"`, `"softmax_ce_bwd"`, `"adamw_step"` |
+| **2D/3D PDE & Image** (12) | `"heat2d_step"`, `"allen_cahn2d_step"`, `"cahn_hilliard_mu"`, `"cahn_hilliard_update"`, `"wave2d_step"`, `"fdtd2d_h"`, `"fdtd2d_e"`, `"image_conv2d"`, `"heat3d_step"`, `"allen_cahn3d_step"`, `"fdtd3d_h"`, `"fdtd3d_e"` |
+| **Complex & Real FFT** (6) | `"fft1d_stockham_stage"`, `"transpose_complex2d"`, `"complex_mul"`, `"bluestein_pad_extract"`, `"rfft_unpack"`, `"irfft_pack"` |
+| **Sampling, MD & Fitting** (6) | `"pcg32_rng"`, `"pairwise_dist_sq"`, `"lennard_jones"`, `"coulomb"`, `"mcmc_gaussian"`, `"batch_fit_gauss1d"` |
+| **Sparse CSR** (1) | `"csr_spmv"` |
+| **Double-Float (~14-digit)** (3) | `"df_axpy"`, `"df_matmul"`, `"df_heat2d_step"` |
+
+---
+
+## Examples
+
+### Batched Compute, 3D PDE, Real Arbitrary-Length FFT & Double-Float
 
 ```moonbit
-// Auto-selects WebGPU (wgpu-native / Dawn) if available, otherwise AVX-512/AVX2/Pure CPU
-let ctx = @gpu.GpuContext::new()
+fn gpu_v1_demo(
+  data_a : Array[Double],
+  data_b : Array[Double],
+  vol_init : Array[Double],
+  signal_100 : Array[Double],
+) -> Unit raise @numeric.NumericError {
+  // Auto-selects WebGPU (wgpu-native / Dawn) if available, otherwise multi-threaded AVX-512/AVX2/Pure CPU
+  let ctx = @gpu.GpuContext::new()
 
-// 1. GPU-resident tiled f32 GEMM
-let a = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_a)
-let b = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_b)
-let c = @gpu.matmul(ctx, a, b)
-let out = c.to_doubles()
+  // 1. Multi-pass command batching for consecutive GPU ops
+  let c = ctx.with_batch(() => {
+    let a = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_a)
+    defer a.destroy()
+    let b = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_b)
+    defer b.destroy()
+    let prod = @gpu.matmul(ctx, a, b)
+    defer prod.destroy()
+    @gpu.relu(ctx, prod)
+  })
+  let _ = c.to_doubles()
+  c.destroy()
 
-// 2. Single-submission 100-step 2D Phase-Field Allen-Cahn simulation
-let phi0 = @gpu.GpuBuffer::from_doubles(ctx, initial_grid)
-let phi100 = @gpu.allen_cahn2d_steps(ctx, phi0, 128, 128, 1.0, 0.02, 0.05, 1.0, 100)
+  // 2. Single-submission 3D Heat diffusion on a 32x32x32 volume
+  let u0 = @gpu.GpuBuffer::from_doubles(ctx, vol_init)
+  let u50 = @gpu.heat3d_steps(ctx, u0, 32, 32, 32, 0.05, 50, bc=@gpu.BoundaryCondition::Periodic)
+  u0.destroy()
+  u50.destroy()
 
-// 3. Mixed-precision f64 CG using GPU f32 inner solves (achieves 1e-12 accuracy!)
-let sol = @gpu.mixed_precision_cg_f64(ctx, n, row_ptr, col_idx, vals_f64, rhs_f64)
-a.destroy(); b.destroy(); c.destroy(); phi0.destroy(); phi100.destroy()
+  // 3. Arbitrary-length (n = 100, non-power-of-2) Real FFT round-trip via Bluestein
+  let sig = @gpu.GpuBuffer::from_doubles(ctx, signal_100)
+  let spec = @gpu.rfft1d_batch(ctx, sig, 1, 100)       // 2 * 51 = 102 floats
+  let rec = @gpu.irfft1d_batch(ctx, spec, 1, 100)      // 100 floats ~= signal_100
+  sig.destroy(); spec.destroy(); rec.destroy()
+
+  // 4. Emulated double-precision (~14-digit) AXPY on pure f32 WebGPU
+  let df_a = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, [1.0e8, 1.0])
+  let df_b = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, [-1.0e8, 1.0e-6])
+  let df_c = @gpu.df_axpy(ctx, 1.0, df_a, df_b)
+  let _ = df_c.to_doubles()
+  df_a.destroy(); df_b.destroy(); df_c.destroy()
+}
+```
+
+### GPU-Resident Training Step (`matmul_backward`, `softmax_cross_entropy_backward`, `GpuAdamW`)
+
+```moonbit
+fn gpu_train_step_demo(
+  ctx : @gpu.GpuContext,
+  x_data : Array[Double], // [batch, in_dim]
+  w_init : Array[Double], // [in_dim, n_classes]
+  targets : Array[Int],   // [batch]
+  batch : Int,
+  in_dim : Int,
+  n_classes : Int,
+) -> Double raise @numeric.NumericError {
+  let x = @gpu.GpuTensor::from_doubles(ctx, [batch, in_dim], x_data)
+  defer x.destroy()
+  let w = @gpu.GpuTensor::from_doubles(ctx, [in_dim, n_classes], w_init)
+  defer w.destroy()
+  let opt = @gpu.GpuAdamW::new(ctx, in_dim * n_classes, lr=1.0e-2, weight_decay=1.0e-3)
+  defer opt.destroy()
+
+  let logits = @gpu.matmul(ctx, x, w)
+  defer logits.destroy()
+  let (loss, dlogits) = @gpu.softmax_cross_entropy_backward(ctx, logits, targets)
+  defer dlogits.destroy()
+  let (dx, dw) = @gpu.matmul_backward(ctx, x, w, dlogits)
+  defer dx.destroy()
+  defer dw.destroy()
+  opt.step(ctx, w.buffer(), dw.buffer())
+  loss
+}
+```
+
+### Mixed-Precision Non-Symmetric `f64` BiCGSTAB
+
+```moonbit
+fn gpu_mixed_bicgstab_demo(
+  ctx : @gpu.GpuContext,
+  n : Int,
+  row_ptr : Array[Int],
+  col_idx : Array[Int],
+  vals_f64 : Array[Double],
+  rhs_f64 : Array[Double],
+) -> @gpu.GpuSolveResult raise @numeric.NumericError {
+  // Achieves ~1e-12 residual norm on non-symmetric CSR systems using GPU f32 inner solves
+  @gpu.mixed_precision_bicgstab_f64(
+    ctx,
+    n,
+    row_ptr,
+    col_idx,
+    vals_f64,
+    rhs_f64,
+    tol=1.0e-12,
+    precond=true,
+  )
+}
 ```

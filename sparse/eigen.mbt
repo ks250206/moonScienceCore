@@ -186,10 +186,13 @@ fn csr_shift_identity(a : CsrMatrix, sigma : Double) -> CsrMatrix {
 
 ///|
 /// Computes `k` extreme or interior eigenvalues and eigenvectors of a real symmetric sparse matrix `A`.
-/// - When `sigma` is `None`, runs Wu-Simon Thick-Restart Lanczos directly on `A` selecting by `which`.
-/// - When `sigma` is `Some(s)`, factorizes `A - s * I` via `sparse_lu` and runs shift-invert
-///   Thick-Restart Lanczos to accurately find the `k` eigenvalues closest to `s`.
-/// Returned eigenvalues are sorted in ascending algebraic order; columns of `vectors` (`n x k`) are orthonormal.
+/// - When `sigma` is `None`, runs Wu-Simon Thick-Restart Lanczos directly on `A` selecting by `which`,
+///   and returns eigenvalues sorted in ascending algebraic order.
+/// - When `sigma` is `Some(s)`, factorizes `A - s * I` once via `sparse_lu` and runs shift-invert
+///   Thick-Restart Lanczos on `(A - s * I)^-1` (`LargestMagnitude`), refines eigenvalues via
+///   Rayleigh quotients `v^T A v`, verifies `||A v - lambda v||`, and returns eigenvalues sorted
+///   by `|lambda - s|` ascending.
+/// Columns of `vectors` (`n x k`) are orthonormal.
 pub fn eigsh(
   a : CsrMatrix,
   k : Int,
@@ -215,7 +218,11 @@ pub fn eigsh(
         let idx = Array::makei(n, fn(i) { i })
         for i = 0; i < n; i = i + 1 {
           for j = i + 1; j < n; j = j + 1 {
-            if (eig.eigenvalues[idx[j]] - s).abs() < (eig.eigenvalues[idx[i]] - s).abs() {
+            let vi = eig.eigenvalues[idx[i]]
+            let vj = eig.eigenvalues[idx[j]]
+            let di = (vi - s).abs()
+            let dj = (vj - s).abs()
+            if dj < di || (dj == di && vj < vi) {
               let t = idx[i]
               idx[i] = idx[j]
               idx[j] = t
@@ -228,15 +235,18 @@ pub fn eigsh(
         }
         out
       }
-      None => select_eigh_indices(eig.eigenvalues, k, which)
-    }
-    for i = 0; i < k; i = i + 1 {
-      for j = i + 1; j < k; j = j + 1 {
-        if eig.eigenvalues[picked[j]] < eig.eigenvalues[picked[i]] {
-          let t = picked[i]
-          picked[i] = picked[j]
-          picked[j] = t
+      None => {
+        let out = select_eigh_indices(eig.eigenvalues, k, which)
+        for i = 0; i < k; i = i + 1 {
+          for j = i + 1; j < k; j = j + 1 {
+            if eig.eigenvalues[out[j]] < eig.eigenvalues[out[i]] {
+              let t = out[i]
+              out[i] = out[j]
+              out[j] = t
+            }
+          }
         }
+        out
       }
     }
     let vals = Array::makei(k, fn(j) { eig.eigenvalues[picked[j]] })
@@ -378,9 +388,10 @@ pub fn eigsh(
         max_rel_res = rel
       }
     }
-    let done = max_rel_res <= tol || m_act >= n || op_scale == 0.0 || restart + 1 >= max_iter
-    if done {
-      // Reconstruct the k Ritz vectors ONLY on final exit via fast GEMM
+    let forced_done = m_act >= n || op_scale == 0.0 || restart + 1 >= max_iter
+    let op_converged = max_rel_res <= tol
+    if op_converged || forced_done {
+      // Reconstruct the k Ritz vectors via fast GEMM
       for idx_pos = 0; idx_pos < k; idx_pos = idx_pos + 1 {
         let c = chosen.unsafe_get(idx_pos)
         best_vals.unsafe_set(idx_pos, eig.eigenvalues.unsafe_get(c))
@@ -390,10 +401,52 @@ pub fn eigsh(
         }
       }
       @matrix.dgemm_raw(k, n, m_act, 1.0, c_rot, q_buf, 0.0, best_vecs)
-      if max_rel_res <= tol || m_act >= n || op_scale == 0.0 {
-        converged = true
+      if is_shift_invert && max_rel_res > 1.0e-14 {
+        // Verify true residual ||A*v - lambda*v|| <= tol * max(1, |lambda|) on A
+        let mut a_ok = true
+        for j = 0; j < k; j = j + 1 {
+          let off = j * n
+          let mut vn_sq = 0.0
+          for i = 0; i < n; i = i + 1 {
+            let vi = best_vecs.unsafe_get(off + i)
+            vn_sq += vi * vi
+          }
+          let vn = vn_sq.sqrt()
+          if vn > 0.0 {
+            let inv_vn = 1.0 / vn
+            for i = 0; i < n; i = i + 1 {
+              best_vecs.unsafe_set(off + i, best_vecs.unsafe_get(off + i) * inv_vn)
+            }
+          }
+          csr_mat_vec_slice_into(a, best_vecs, off, w)
+          let rq = dot_slice(w, best_vecs, off, n)
+          let mut r_sq = 0.0
+          for i = 0; i < n; i = i + 1 {
+            let di = w.unsafe_get(i) - rq * best_vecs.unsafe_get(off + i)
+            r_sq += di * di
+          }
+          let res_a = r_sq.sqrt()
+          if res_a > tol * @cmp.maximum(1.0, rq.abs()) {
+            a_ok = false
+            break
+          }
+        }
+        if a_ok {
+          converged = true
+          break
+        }
+        if forced_done {
+          if m_act >= n || op_scale == 0.0 {
+            converged = true
+          }
+          break
+        }
+      } else {
+        if op_converged || m_act >= n || op_scale == 0.0 {
+          converged = true
+        }
+        break
       }
-      break
     }
     // Wu-Simon Thick Restart: rotate top `p_keep` Ritz vectors into q_buf[0..p_keep-1] via GEMM,
     // place normalized residual vector at q_buf[p_keep], and set arrowhead H_new directly!
@@ -457,27 +510,64 @@ pub fn eigsh(
     p_start = p_keep
   }
 
-  // Convert shift-invert eigenvalues back via Rayleigh quotient of A for full accuracy
+  // Convert shift-invert eigenvalues back via Rayleigh quotient v^T A v (handling small mu safely)
   let final_vals = Array::make(k, 0.0)
   for j = 0; j < k; j = j + 1 {
     if is_shift_invert {
-      csr_mat_vec_slice_into(a, best_vecs, j * n, w)
-      final_vals.unsafe_set(j, dot_slice(w, best_vecs, j * n, n))
+      let off = j * n
+      let mut vn_sq = 0.0
+      for i = 0; i < n; i = i + 1 {
+        let vi = best_vecs.unsafe_get(off + i)
+        vn_sq += vi * vi
+      }
+      let vn = vn_sq.sqrt()
+      if vn > 0.0 {
+        let inv_vn = 1.0 / vn
+        for i = 0; i < n; i = i + 1 {
+          best_vecs.unsafe_set(off + i, best_vecs.unsafe_get(off + i) * inv_vn)
+        }
+        csr_mat_vec_slice_into(a, best_vecs, off, w)
+        final_vals.unsafe_set(j, dot_slice(w, best_vecs, off, n))
+      } else {
+        let mu = best_vals.unsafe_get(j)
+        let s = match sigma {
+          Some(sv) => sv
+          None => 0.0
+        }
+        final_vals.unsafe_set(j, if mu.abs() > 1.0e-300 { s + 1.0 / mu } else { s })
+      }
     } else {
       final_vals.unsafe_set(j, best_vals.unsafe_get(j))
     }
   }
-  // Sort output ascending by eigenvalue
+  // Sort output: by |lambda - sigma| ascending in shift-invert mode, else ascending algebraic
   let order = Array::makei(k, fn(i) { i })
-  for i = 0; i < k; i = i + 1 {
-    for j = i + 1; j < k; j = j + 1 {
-      if final_vals.unsafe_get(order.unsafe_get(j)) <
-        final_vals.unsafe_get(order.unsafe_get(i)) {
-        let t = order.unsafe_get(i)
-        order.unsafe_set(i, order.unsafe_get(j))
-        order.unsafe_set(j, t)
+  match sigma {
+    Some(s) =>
+      for i = 0; i < k; i = i + 1 {
+        for j = i + 1; j < k; j = j + 1 {
+          let vi = final_vals.unsafe_get(order.unsafe_get(i))
+          let vj = final_vals.unsafe_get(order.unsafe_get(j))
+          let di = (vi - s).abs()
+          let dj = (vj - s).abs()
+          if dj < di || (dj == di && vj < vi) {
+            let t = order.unsafe_get(i)
+            order.unsafe_set(i, order.unsafe_get(j))
+            order.unsafe_set(j, t)
+          }
+        }
       }
-    }
+    None =>
+      for i = 0; i < k; i = i + 1 {
+        for j = i + 1; j < k; j = j + 1 {
+          if final_vals.unsafe_get(order.unsafe_get(j)) <
+            final_vals.unsafe_get(order.unsafe_get(i)) {
+            let t = order.unsafe_get(i)
+            order.unsafe_set(i, order.unsafe_get(j))
+            order.unsafe_set(j, t)
+          }
+        }
+      }
   }
   let sorted_vals = Array::makei(k, fn(j) { final_vals.unsafe_get(order.unsafe_get(j)) })
   let vecs_mat = @matrix.Matrix::zeros(n, k)

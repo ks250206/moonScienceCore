@@ -389,6 +389,88 @@ def verify_all(data: dict) -> Verifier:
     v.check_array("control.c2d_zoh A", v03["c2d_zoh_a"], ad_ref, rtol=1e-12)
     v.check_array("control.c2d_zoh B", v03["c2d_zoh_b"], bd_ref, rtol=1e-12)
 
+    print("\n=== 13. v1.0 additions (eigsh sigma, rsvd, qz, lomb_scargle, nufft, BH/Holm, .npz, .safetensors) ===")
+    v10 = data["v10"]
+    # 1D Poisson n=40 eigenvalues are 2 - 2*cos(k*pi/41)
+    p40_eigs = np.array([2.0 - 2.0 * math.cos(k * math.pi / 41.0) for k in range(1, 41)])
+    p40_closest = sorted(p40_eigs, key=lambda lam: abs(lam - 1.8))[:3]
+    v.check_array("sparse.eigsh(sigma=1.8)", v10["eigsh_sigma"], p40_closest, rtol=1e-10, atol=1e-11)
+
+    fi = np.arange(24, dtype=np.float64)[:, None]
+    fj = np.arange(16, dtype=np.float64)[None, :]
+    rsvd_m = (
+        3.0 * np.sin(0.3 * fi) * np.cos(0.4 * fj)
+        + 1.5 * np.cos(0.5 * fi) * np.sin(0.2 * fj)
+        + 0.4 * np.sin(0.9 * fi + 0.1) * np.cos(0.7 * fj - 0.2)
+    )
+    v.check_array("linalg.rsvd singular values", v10["rsvd_s"], linalg.svdvals(rsvd_m)[:3], rtol=1e-10, atol=1e-11)
+
+    qz_a = np.array([
+        [3.0, -2.0, 0.5, 1.0],
+        [2.0, 3.0, -1.0, 0.2],
+        [0.1, 0.4, 4.0, -0.5],
+        [-0.3, 0.2, 0.8, 2.5],
+    ])
+    qz_b = np.array([
+        [2.0, 0.3, -0.1, 0.2],
+        [0.1, 1.8, 0.4, -0.2],
+        [-0.2, 0.1, 2.5, 0.3],
+        [0.0, -0.3, 0.2, 1.5],
+    ])
+    got_qz = sorted([complex(z[0], z[1]) for z in v10["qz_eigs"]], key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    ref_qz = sorted(linalg.eigvals(qz_a, qz_b), key=lambda z: (round(z.real, 6), round(z.imag, 6)))
+    v.check_array("linalg.qz generalized eigvals", got_qz, ref_qz, rtol=1e-10, atol=1e-11)
+
+    ls_t = np.array([0.0, 0.3, 0.85, 1.2, 1.9, 2.4, 3.1, 3.7, 4.5, 5.2, 6.0, 6.8])
+    ls_y = 1.5 * np.sin(2.0 * ls_t + 0.4) + 0.5 * np.cos(0.7 * ls_t)
+    ls_w = np.array([0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+    v.check_array(
+        "signal.lomb_scargle",
+        v10["lomb_scargle"],
+        signal.lombscargle(ls_t, ls_y, ls_w, precenter=True, normalize=False),
+        rtol=1e-11,
+        atol=1e-12,
+    )
+
+    nu_x = np.array([-2.5, -1.3, -0.4, 0.2, 0.9, 1.7, 2.8])
+    nu_c = np.array([1.0, -0.5, 0.8, 2.1, -1.2, 0.4, 0.9]) + 1j * np.array([0.3, 1.1, -0.6, 0.2, 0.7, -0.9, 0.5])
+    ks = np.arange(-4, 4, dtype=np.float64)
+    nu1_ref = np.array([np.sum(nu_c * np.exp(-1j * k * nu_x)) for k in ks])
+    v.check_array(
+        "signal.nufft1d_type1",
+        [complex(z[0], z[1]) for z in v10["nufft1"]],
+        nu1_ref,
+        rtol=1e-10,
+        atol=1e-11,
+    )
+
+    pvals = np.array([0.001, 0.04, 0.03, 0.2, 0.008, 0.6])
+    v.check_array("stats.adjust_pvalues_bh", v10["p_bh"], stats.false_discovery_control(pvals, method="bh"), rtol=1e-13)
+    order = np.argsort(pvals)
+    m_p = len(pvals)
+    holm_sorted = np.minimum(1.0, np.maximum.accumulate((m_p - np.arange(m_p)) * pvals[order]))
+    holm_ref = np.empty_like(pvals)
+    holm_ref[order] = holm_sorted
+    v.check_array("stats.adjust_pvalues_holm", v10["p_holm"], holm_ref, rtol=1e-13)
+
+    # Real numpy.load verification of io.encode_npz
+    with np.load(io.BytesIO(bytes.fromhex(v10["npz_hex"]))) as npz:
+        v.check_array("io.encode_npz['a'] -> numpy.load", npz["a"], np.array([[1.5, -2.25], [3.0, 4.5]]), rtol=0.0, atol=0.0)
+        v.check_array("io.encode_npz['b'] -> numpy.load", npz["b"], np.array([10.0, 20.0, 30.0]), rtol=0.0, atol=0.0)
+
+    # Binary SafeTensors specification check
+    st_raw = bytes.fromhex(v10["safetensors_hex"])
+    hdr_len = int.from_bytes(st_raw[:8], "little")
+    hdr = json.loads(st_raw[8 : 8 + hdr_len].decode("utf-8"))
+    payload = st_raw[8 + hdr_len :]
+    w_meta = hdr["weights"]
+    w_arr = np.frombuffer(payload[w_meta["data_offsets"][0] : w_meta["data_offsets"][1]], dtype="<f8").reshape(w_meta["shape"])
+    i_meta = hdr["ids"]
+    i_arr = np.frombuffer(payload[i_meta["data_offsets"][0] : i_meta["data_offsets"][1]], dtype="<i4").reshape(i_meta["shape"])
+    v.check_array("io.encode_safetensors F64", w_arr, np.array([[1.25, -0.5], [2.75, 4.0]]), rtol=0.0, atol=0.0)
+    v.check_array("io.encode_safetensors I32", i_arr, np.array([7, -42, 1024]), rtol=0.0, atol=0.0)
+    v.check_scalar("io.safetensors metadata", 1.0 if hdr.get("__metadata__", {}).get("format") == "msc" else 0.0, 1.0, atol=0.0)
+
     return v
 
 

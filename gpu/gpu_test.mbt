@@ -25,7 +25,7 @@ fn approx_vec(
 test "context, shader registry, and custom WGSL dispatch" {
   let ctx = @gpu.GpuContext::new()
   let names = @gpu.wgsl_shader_names()
-  assert_eq(names.length(), 25)
+  assert_eq(names.length(), 42)
   for name in names {
     match @gpu.wgsl_shader(name) {
       Some(src) => assert_true(src.length() > 50)
@@ -707,4 +707,364 @@ test "edge cases: >65535 workgroup 2D dispatch, mixed residency, seed independen
     assert_true(bad_bind)
     b_ok.destroy(); b_extra.destroy()
   }
+}
+
+///|
+test "v1.0: 3D PDEs (heat3d, allen_cahn3d, fdtd3d) GPU/CPU parity and physics" {
+  let ctx = @gpu.GpuContext::new()
+  let cpu = @gpu.GpuContext::new(prefer_gpu=false)
+  let nx = 6
+  let ny = 6
+  let nz = 6
+  let n = nx * ny * nz
+
+  // 1. 3D Heat diffusion (Neumann preserves total heat, GPU == CPU)
+  let h0 = Array::make(n, 0.0)
+  h0[3 * nx * ny + 3 * nx + 3] = 27.0
+  let hb = @gpu.GpuBuffer::from_doubles(ctx, h0)
+  let hb_c = @gpu.GpuBuffer::from_doubles(cpu, h0)
+  let h_end = @gpu.heat3d_steps(ctx, hb, nx, ny, nz, 0.1, 8, bc=@gpu.Neumann)
+  let h_end_c = @gpu.heat3d_steps(cpu, hb_c, nx, ny, nz, 0.1, 8, bc=@gpu.Neumann)
+  let hv = h_end.to_doubles()
+  assert_true(approx_vec(hv, h_end_c.to_doubles(), 1.0e-5, 1.0e-5))
+  let mut sum_h = 0.0
+  for v in hv { sum_h += v }
+  assert_true(@numeric.approx_eq(sum_h, 27.0, rtol=1.0e-4, atol=1.0e-4))
+
+  // 2. 3D Allen-Cahn moves +0.4 toward +1.0
+  let ac0 = @gpu.GpuBuffer::from_doubles(ctx, Array::make(n, 0.4))
+  let ac_end = @gpu.allen_cahn3d_steps(ctx, ac0, nx, ny, nz, 1.0, 0.1, 0.05, 1.0, 20)
+  let acv = ac_end.to_doubles()
+  assert_true(acv[0] > 0.65 && acv[0] <= 1.01)
+
+  // 3. 3D FDTD Maxwell pulse propagation + GPU/CPU parity
+  let z0 = @gpu.GpuBuffer::zeros(ctx, n)
+  let z0_c = @gpu.GpuBuffer::zeros(cpu, n)
+  let (ex, ey, ez, hx, hy, hz) = @gpu.fdtd3d_steps(
+    ctx,
+    z0,
+    z0,
+    z0,
+    z0,
+    z0,
+    z0,
+    nx,
+    ny,
+    nz,
+    0.4,
+    1.0,
+    8,
+    src_x=3,
+    src_y=3,
+    src_z=3,
+    src_amp=1.0,
+    src_freq=0.2,
+  )
+  let (_exc, _eyc, ezc, _hxc, _hyc, _hzc) = @gpu.fdtd3d_steps(
+    cpu,
+    z0_c,
+    z0_c,
+    z0_c,
+    z0_c,
+    z0_c,
+    z0_c,
+    nx,
+    ny,
+    nz,
+    0.4,
+    1.0,
+    8,
+    src_x=3,
+    src_y=3,
+    src_z=3,
+    src_amp=1.0,
+    src_freq=0.2,
+  )
+  let ezv = ez.to_doubles()
+  assert_true(approx_vec(ezv, ezc.to_doubles(), 1.0e-4, 1.0e-4))
+  assert_true(ezv[3 * nx * ny + 3 * nx + 2].abs() > 1.0e-3)
+
+  hb.destroy(); hb_c.destroy(); h_end.destroy(); h_end_c.destroy()
+  ac0.destroy(); ac_end.destroy()
+  z0.destroy(); z0_c.destroy()
+  ex.destroy(); ey.destroy(); ez.destroy(); hx.destroy(); hy.destroy(); hz.destroy()
+  _exc.destroy(); _eyc.destroy(); ezc.destroy(); _hxc.destroy(); _hyc.destroy(); _hzc.destroy()
+}
+
+///|
+test "v1.0: arbitrary-length Bluestein FFT & real rfft/irfft (1D, 2D, 3D) GPU/CPU parity" {
+  let ctx = @gpu.GpuContext::new()
+  let cpu = @gpu.GpuContext::new(prefer_gpu=false)
+
+  // 1. Non-power-of-2 1D batched Bluestein FFT (n = 15, batch = 3)
+  let batch = 3
+  let n_np2 = 15
+  let sig = Array::makei(batch * n_np2 * 2, fn(i) {
+    @math.sin(i.to_double() * 0.29) + 0.3 * @math.cos(i.to_double() * 0.17)
+  })
+  let b_in = @gpu.GpuBuffer::from_doubles(ctx, sig)
+  let b_in_c = @gpu.GpuBuffer::from_doubles(cpu, sig)
+  let fwd = @gpu.fft1d_batch(ctx, b_in, batch, n_np2)
+  let fwd_c = @gpu.fft1d_batch(cpu, b_in_c, batch, n_np2)
+  assert_true(approx_vec(fwd.to_doubles(), fwd_c.to_doubles(), 1.0e-4, 1.0e-4))
+  let inv = @gpu.fft1d_batch(ctx, fwd, batch, n_np2, inverse=true)
+  assert_true(approx_vec(inv.to_doubles(), sig, 1.0e-4, 1.0e-4))
+
+  // 2. Non-power-of-2 2D FFT (6 x 10)
+  let sig2 = Array::makei(6 * 10 * 2, fn(i) { @math.cos(i.to_double() * 0.19) })
+  let b2 = @gpu.GpuBuffer::from_doubles(ctx, sig2)
+  let f2 = @gpu.fft2d(ctx, b2, 6, 10)
+  let i2 = @gpu.fft2d(ctx, f2, 6, 10, inverse=true)
+  assert_true(approx_vec(i2.to_doubles(), sig2, 1.0e-4, 1.0e-4))
+
+  // 3. Real 1D rfft/irfft: even pow2 (16), even non-pow2 (12), odd (15)
+  for nr in [16, 12, 15] {
+    let rdata = Array::makei(2 * nr, fn(i) { @math.sin(i.to_double() * 0.41) })
+    let rb = @gpu.GpuBuffer::from_doubles(ctx, rdata)
+    let rb_c = @gpu.GpuBuffer::from_doubles(cpu, rdata)
+    let rs = @gpu.rfft1d_batch(ctx, rb, 2, nr)
+    let rs_c = @gpu.rfft1d_batch(cpu, rb_c, 2, nr)
+    assert_true(approx_vec(rs.to_doubles(), rs_c.to_doubles(), 1.0e-4, 1.0e-4))
+    let rec = @gpu.irfft1d_batch(ctx, rs, 2, nr)
+    assert_true(approx_vec(rec.to_doubles(), rdata, 1.0e-4, 1.0e-4))
+    rb.destroy(); rb_c.destroy(); rs.destroy(); rs_c.destroy(); rec.destroy()
+  }
+
+  // 4. Real 2D rfft2d / irfft2d (8 x 12)
+  let r2 = Array::makei(8 * 12, fn(i) { @math.sin(i.to_double() * 0.31) })
+  let r2b = @gpu.GpuBuffer::from_doubles(ctx, r2)
+  let r2s = @gpu.rfft2d(ctx, r2b, 8, 12)
+  let r2i = @gpu.irfft2d(ctx, r2s, 8, 12)
+  assert_true(approx_vec(r2i.to_doubles(), r2, 1.0e-4, 1.0e-4))
+
+  // 5. Real 3D rfft3d / irfft3d (4 x 6 x 8)
+  let r3 = Array::makei(4 * 6 * 8, fn(i) { @math.cos(i.to_double() * 0.23) })
+  let r3b = @gpu.GpuBuffer::from_doubles(ctx, r3)
+  let r3s = @gpu.rfft3d(ctx, r3b, 4, 6, 8)
+  let r3i = @gpu.irfft3d(ctx, r3s, 4, 6, 8)
+  assert_true(approx_vec(r3i.to_doubles(), r3, 1.0e-4, 1.0e-4))
+
+  b_in.destroy(); b_in_c.destroy(); fwd.destroy(); fwd_c.destroy(); inv.destroy()
+  b2.destroy(); f2.destroy(); i2.destroy()
+  r2b.destroy(); r2s.destroy(); r2i.destroy()
+  r3b.destroy(); r3s.destroy(); r3i.destroy()
+}
+
+///|
+test "v1.0: double-float emulated f64 (~14-digit precision on GPU f32)" {
+  let ctx = @gpu.GpuContext::new()
+
+  // 1. df_axpy: alpha * a + b where high-precision cancellation matters
+  let a_d = [1.0, 1.0e-8, 3.141592653589793, -2.718281828459045]
+  let b_d = [-1.0, 1.0, -3.141592653589793, 2.718281828459045]
+  let a_df = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, a_d)
+  let b_df = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, b_d)
+  let alpha = 1.000000001234567
+  let y_df = @gpu.df_axpy(ctx, alpha, a_df, b_df)
+  let yv = y_df.to_doubles()
+  for i = 0; i < 4; i = i + 1 {
+    let expected = alpha * a_d[i] + b_d[i]
+    assert_true(@numeric.approx_eq(yv[i], expected, rtol=1.0e-12, atol=1.0e-13))
+  }
+
+  // 2. df_matmul: 8 x 8 Hilbert-like matrix product verified against exact f64 to < 1e-12
+  let m = 8
+  let ma = Array::makei(m * m, fn(idx) {
+    let r = idx / m
+    let c = idx % m
+    1.0 / (r + c + 1).to_double() + 0.1234567890123 * (r - c).to_double()
+  })
+  let mb = Array::makei(m * m, fn(idx) {
+    let r = idx / m
+    let c = idx % m
+    @math.sin((r * 3 + c + 1).to_double())
+  })
+  let ma_df = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, ma)
+  let mb_df = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, mb)
+  let mc_df = @gpu.df_matmul(ctx, ma_df, mb_df, m, m, m)
+  let mcv = mc_df.to_doubles()
+  for i = 0; i < m; i = i + 1 {
+    for j = 0; j < m; j = j + 1 {
+      let mut ref_v = 0.0
+      for p = 0; p < m; p = p + 1 {
+        ref_v += ma[i * m + p] * mb[p * m + j]
+      }
+      assert_true(@numeric.approx_eq(mcv[i * m + j], ref_v, rtol=1.0e-12, atol=1.0e-12))
+    }
+  }
+
+  // 3. df_heat2d_steps: 20 steps compared to exact f64 CPU reference (< 1e-12 error!)
+  let nx = 10
+  let ny = 10
+  let n = nx * ny
+  let u0 = Array::makei(n, fn(idx) {
+    let x = idx % nx
+    let y = idx / nx
+    @math.sin(0.314159265358979 * x.to_double()) *
+    @math.cos(0.271828182845904 * y.to_double())
+  })
+  let u_df = @gpu.GpuDoubleFloatBuffer::from_doubles(ctx, u0)
+  let u_out = @gpu.df_heat2d_steps(ctx, u_df, nx, ny, 0.12345678901234, 20, bc=@gpu.Periodic)
+  let cpu_ctx = @gpu.GpuContext::new(prefer_gpu=false)
+  let u_cpu_in = @gpu.GpuDoubleFloatBuffer::from_doubles(cpu_ctx, u0)
+  let u_cpu_out = @gpu.df_heat2d_steps(cpu_ctx, u_cpu_in, nx, ny, 0.12345678901234, 20, bc=@gpu.Periodic)
+  assert_true(approx_vec(u_out.to_doubles(), u_cpu_out.to_doubles(), 1.0e-12, 1.0e-12))
+
+  a_df.destroy(); b_df.destroy(); y_df.destroy()
+  ma_df.destroy(); mb_df.destroy(); mc_df.destroy()
+  u_df.destroy(); u_out.destroy(); u_cpu_in.destroy(); u_cpu_out.destroy()
+}
+
+///|
+test "v1.0: Jacobi preconditioned CG/BiCGSTAB & mixed_precision_bicgstab_f64" {
+  let ctx = @gpu.GpuContext::new()
+  // Diagonally scaled non-symmetric system with wide diagonal scale (100x range)
+  let n = 48
+  let row_ptr = Array::make(n + 1, 0)
+  let col_idx : Array[Int] = []
+  let vals : Array[Double] = []
+  for i = 0; i < n; i = i + 1 {
+    let scale = 1.0 + 2.0 * (i % 10).to_double()
+    if i > 0 {
+      col_idx.push(i - 1)
+      vals.push(-0.9 * scale)
+    }
+    col_idx.push(i)
+    vals.push(4.0 * scale)
+    if i + 1 < n {
+      col_idx.push(i + 1)
+      vals.push(-0.5 * scale)
+    }
+    row_ptr[i + 1] = vals.length()
+  }
+  let x_true = Array::makei(n, fn(i) { @math.cos(i.to_double() * 0.25) })
+  let b = Array::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let mut s = 0.0
+    for k = row_ptr[i]; k < row_ptr[i + 1]; k = k + 1 {
+      s += vals[k] * x_true[col_idx[k]]
+    }
+    b[i] = s
+  }
+  let mat = @gpu.GpuCsrMatrix::new(ctx, n, n, row_ptr, col_idx, vals)
+  let res_bicg = @gpu.bicgstab_f32(ctx, mat, b, tol=1.0e-5, max_iter=200, precond=true, check_interval=3)
+  assert_true(res_bicg.converged)
+  assert_true(approx_vec(res_bicg.x, x_true, 1.0e-4, 1.0e-4))
+
+  let mp_bicg = @gpu.mixed_precision_bicgstab_f64(
+    ctx,
+    n,
+    row_ptr,
+    col_idx,
+    vals,
+    b,
+    tol=1.0e-12,
+    precond=true,
+  )
+  assert_true(mp_bicg.converged)
+  assert_true(mp_bicg.residual_norm < 1.0e-11)
+  assert_true(approx_vec(mp_bicg.x, x_true, 1.0e-11, 1.0e-11))
+  mat.destroy()
+}
+
+///|
+test "v1.0: GPU backward kernels (matmul, conv2d, layer_norm, softmax_ce) and GpuAdamW training" {
+  let ctx = @gpu.GpuContext::new()
+  let cpu = @gpu.GpuContext::new(prefer_gpu=false)
+
+  // 1. matmul_backward vs finite differences
+  let a = @gpu.GpuTensor::from_doubles(ctx, [2, 3], [1.0, -2.0, 3.0, 0.5, 4.0, -1.0])
+  let b = @gpu.GpuTensor::from_doubles(ctx, [3, 2], [2.0, 1.0, -1.0, 3.0, 0.5, -2.0])
+  let dc = @gpu.GpuTensor::from_doubles(ctx, [2, 2], [1.0, -0.5, 2.0, 1.5])
+  let (da, db) = @gpu.matmul_backward(ctx, a, b, dc)
+  let (da_c, db_c) = @gpu.matmul_backward(
+    cpu,
+    @gpu.GpuTensor::from_doubles(cpu, [2, 3], [1.0, -2.0, 3.0, 0.5, 4.0, -1.0]),
+    @gpu.GpuTensor::from_doubles(cpu, [3, 2], [2.0, 1.0, -1.0, 3.0, 0.5, -2.0]),
+    @gpu.GpuTensor::from_doubles(cpu, [2, 2], [1.0, -0.5, 2.0, 1.5]),
+  )
+  assert_true(approx_vec(da.to_doubles(), da_c.to_doubles(), 1.0e-5, 1.0e-5))
+  assert_true(approx_vec(db.to_doubles(), db_c.to_doubles(), 1.0e-5, 1.0e-5))
+
+  // 2. conv2d_backward: GPU vs CPU parity + finite-difference spot check
+  let x_data = Array::makei(1 * 2 * 4 * 4, fn(i) { (i % 7 - 3).to_double() * 0.2 })
+  let w_data = Array::makei(2 * 2 * 3 * 3, fn(i) { @math.sin(i.to_double() * 0.5) * 0.3 })
+  let dy_data = Array::makei(1 * 2 * 2 * 2, fn(i) { (i + 1).to_double() * 0.1 })
+  let xt = @gpu.GpuTensor::from_doubles(ctx, [1, 2, 4, 4], x_data)
+  let wt = @gpu.GpuTensor::from_doubles(ctx, [2, 2, 3, 3], w_data)
+  let dyt = @gpu.GpuTensor::from_doubles(ctx, [1, 2, 2, 2], dy_data)
+  let (dx, dw, dbias) = @gpu.conv2d_backward(ctx, xt, wt, dyt, stride_h=1, stride_w=1, pad_h=0, pad_w=0)
+  let (dx_c, dw_c, dbias_c) = @gpu.conv2d_backward(
+    cpu,
+    @gpu.GpuTensor::from_doubles(cpu, [1, 2, 4, 4], x_data),
+    @gpu.GpuTensor::from_doubles(cpu, [2, 2, 3, 3], w_data),
+    @gpu.GpuTensor::from_doubles(cpu, [1, 2, 2, 2], dy_data),
+  )
+  assert_true(approx_vec(dx.to_doubles(), dx_c.to_doubles(), 1.0e-4, 1.0e-4))
+  assert_true(approx_vec(dw.to_doubles(), dw_c.to_doubles(), 1.0e-4, 1.0e-4))
+  assert_true(approx_vec(dbias.to_doubles(), dbias_c.to_doubles(), 1.0e-4, 1.0e-4))
+
+  // 3. layer_norm_backward: GPU vs CPU parity (small cols=4 AND multi-thread cols=64, 300)
+  for cols in [4, 64, 300] {
+    let rows_ln = 2
+    let lx_d = Array::makei(rows_ln * cols, fn(i) {
+      @math.sin(i.to_double() * 0.37) * 2.0 + 0.5
+    })
+    let ldy_d = Array::makei(rows_ln * cols, fn(i) {
+      @math.cos(i.to_double() * 0.23) * 0.5
+    })
+    let lg_d = Array::makei(cols, fn(c) { 0.8 + 0.4 * @math.sin(c.to_double() * 0.19) })
+    let lx = @gpu.GpuTensor::from_doubles(ctx, [rows_ln, cols], lx_d)
+    let ldy = @gpu.GpuTensor::from_doubles(ctx, [rows_ln, cols], ldy_d)
+    let lg = @gpu.GpuTensor::from_doubles(ctx, [cols], lg_d)
+    let (ldx, ldg, ldb) = @gpu.layer_norm_backward(ctx, lx, ldy, lg)
+    let (ldx_c, ldg_c, ldb_c) = @gpu.layer_norm_backward(
+      cpu,
+      @gpu.GpuTensor::from_doubles(cpu, [rows_ln, cols], lx_d),
+      @gpu.GpuTensor::from_doubles(cpu, [rows_ln, cols], ldy_d),
+      @gpu.GpuTensor::from_doubles(cpu, [cols], lg_d),
+    )
+    assert_true(approx_vec(ldx.to_doubles(), ldx_c.to_doubles(), 1.0e-4, 1.0e-4))
+    assert_true(approx_vec(ldg.to_doubles(), ldg_c.to_doubles(), 1.0e-4, 1.0e-4))
+    assert_true(approx_vec(ldb.to_doubles(), ldb_c.to_doubles(), 1.0e-4, 1.0e-4))
+    lx.destroy(); ldy.destroy(); lg.destroy(); ldx.destroy(); ldg.destroy(); ldb.destroy()
+  }
+
+  // 3b. BiCGSTAB with check_interval > 1 on exact 1-step diagonal system (A = 2*I)
+  let id_rp = [0, 1, 2, 3, 4]
+  let id_ci = [0, 1, 2, 3]
+  let id_v = [2.0, 2.0, 2.0, 2.0]
+  let id_mat = @gpu.GpuCsrMatrix::new(ctx, 4, 4, id_rp, id_ci, id_v)
+  let id_res = @gpu.bicgstab_f32(ctx, id_mat, [2.0, 4.0, 6.0, 8.0], check_interval=2)
+  assert_true(id_res.converged)
+  assert_true(approx_vec(id_res.x, [1.0, 2.0, 3.0, 4.0], 1.0e-5, 1.0e-5))
+  id_mat.destroy()
+
+  // 4. End-to-end GPU training loop: linear classifier with softmax_ce + matmul_backward + GpuAdamW
+  let x_train = @gpu.GpuTensor::from_doubles(ctx, [4, 2], [
+    1.0, 0.0,
+    0.0, 1.0,
+    -1.0, 0.0,
+    0.0, -1.0,
+  ])
+  let targets = [0, 1, 2, 0]
+  let w_param = @gpu.GpuTensor::zeros(ctx, [2, 3])
+  let opt = @gpu.GpuAdamW::new(ctx, 6, lr=0.2, weight_decay=0.0)
+  let mut first_loss = 0.0
+  let mut last_loss = 0.0
+  for step = 0; step < 30; step = step + 1 {
+    let logits = @gpu.matmul(ctx, x_train, w_param)
+    let (loss, dlogits) = @gpu.softmax_cross_entropy_backward(ctx, logits, targets)
+    if step == 0 { first_loss = loss }
+    last_loss = loss
+    let (_dx_t, dw_t) = @gpu.matmul_backward(ctx, x_train, w_param, dlogits)
+    opt.step(ctx, w_param.buffer(), dw_t.buffer())
+    logits.destroy(); dlogits.destroy(); _dx_t.destroy(); dw_t.destroy()
+  }
+  assert_true(last_loss < first_loss * 0.4)
+  assert_eq(opt.step_count(), 30)
+
+  a.destroy(); b.destroy(); dc.destroy(); da.destroy(); db.destroy()
+  xt.destroy(); wt.destroy(); dyt.destroy(); dx.destroy(); dw.destroy(); dbias.destroy()
+  x_train.destroy(); w_param.destroy(); opt.destroy()
 }

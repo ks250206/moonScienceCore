@@ -1,6 +1,6 @@
 ---
 title: stats — 統計解析・確率分布・回帰・スペクトル分離・クラスタリング・機械学習
-description: ks250206/moonScienceCore/stats パッケージの完全 API リファレンス。記述統計、単変量・多変量確率分布、仮説検定、KDE、OLS/Ridge/Lasso/ElasticNet/PLS、PCA/NMF/FastICA、K-Means++/DBSCAN/GMM、v0.3.0 カーネルリッジ・ロジスティック回帰、スケーラ、交差検証、評価指標、ML 数値プリミティブ、Welford/EMA オンライン統計。
+description: ks250206/moonScienceCore/stats パッケージの完全 API リファレンス。記述統計、単変量・多変量確率分布、仮説検定、v1.0.0 Benjamini-Hochberg/Holm 多重検定補正・BCa ブートストラップ信頼区間、KDE、OLS/Ridge/Lasso/ElasticNet/PLS、PCA/NMF/FastICA、K-Means++/DBSCAN/GMM、カーネルリッジ・ロジスティック回帰、スケーラ、交差検証、評価指標、ML 数値プリミティブ、Welford/EMA オンライン統計。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -10,7 +10,7 @@ import { Aside } from '@astrojs/starlight/components';
 `ks250206/moonScienceCore/stats` は、純粋 MoonBit で実装された包括的な統計解析・ケモメトリクス・古典機械学習パッケージです。
 - **記述統計・相関**: 誤差補償 `mean`, `variance`, `std_dev`、$O(N)$ Quickselect `quantile` / `median`、`covariance`, `pearson_r`, `spearman_r`, `cov_matrix`。
 - **単変量・多変量確率分布**: 正規・Student-$t$・$\chi^2$・$F$・ガンマ・ベータ・ワイブル・対数正規・ポアソン・二項分布（PDF/PMF・CDF・PPF/SF）に加え、v0.3.0 の Cholesky ベース多変量対数密度（`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`）。
-- **仮説検定・密度推定**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、および二分探索窓付き 1 次元ガウス `kde_1d`。
+- **仮説検定・多重検定補正・BCa ブートストラップ・密度推定（v1.0.0）**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、Benjamini–Hochberg FDR 補正（`adjust_pvalues_bh`）、Holm–Bonferroni FWER 補正（`adjust_pvalues_holm`）、バイアス補正・加速（BCa）ブートストラップ信頼区間（`bootstrap_bca_ci`, `BcaCiResult`）、および二分探索窓付き 1 次元ガウス `kde_1d`。
 - **線形・正則化・教師あり機械学習**: `linregress`, 単一 SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`、および v0.3.0 の `krr_fit`（`KrrModel`）・L-BFGS-B 二値/多クラス `logistic_regression_fit`（`LogisticModel`）。
 - **次元削減・スペクトル分離・クラスタリング**: `pca`, HALS `nmf`, SVD 白色化 `fast_ica`, Hamerly 高速化 `kmeans`（K-Means++）, KD-Tree `dbscan`, フル共分散 EM `gmm_fit`。
 - **ML 数値プリミティブ・前処理・交差検証・評価指標・ストリーミング（v0.3.0 / v0.4.0）**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`、`StandardScaler`（`transform_row` を含む） / `MinMaxScaler` / `RobustScaler`、`kfold_split` / `stratified_kfold_split`、`r2_score` / `mae_score` / `rmse_score` / `accuracy_score` / `f1_score` / `confusion_matrix` / `roc_auc_score`、および Welford/Chan `OnlineStats`・シフト Welford `OnlineLinRegress`・`EmaTracker`。
@@ -60,9 +60,10 @@ fn stats_example() -> Unit raise @numeric.NumericError {
 | バリアント | `stats` における発生条件 |
 | :--- | :--- |
 | `@numeric.InvalidDimension(String)` | 空の配列・行列、`X`/`y`/`x_test` のサンプル数または特徴量数不一致、`linregress`/`OnlineLinRegress::finish` で `n < 3`、`ols` で `n <= p`、多変量対数密度の非正方共分散/スケール行列。 |
-| `@numeric.InvalidInput(String)` | 空入力、`length <= ddof`、`pearson_r`/`linregress`/`OnlineLinRegress` の分散ゼロ、`pca`/`OnlineLinRegress` の NaN/Inf 入力、`nmf` の負要素、`roc_auc_score` の非二値ラベル、`logistic_regression_fit` のクラス数 `< 2`、`dirichlet_logpdf` の単体総和違反、空の `OnlineStats`/`EmaTracker` 読み出し。 |
-| `@numeric.OutOfRange(String)` | 範囲外の確率・非正の `sigma`/`shape`/`scale`/`dof`/`bandwidth`、不正な `alpha`/`l1_ratio`/`n_components`/`k`、`feature_min >= feature_max`、負クラスラベル、`wishart_logpdf` の `df <= p - 1`。 |
+| `@numeric.InvalidInput(String)` | 空入力、`length <= ddof`、`bootstrap_bca_ci` の `data.length() < 3`、`pearson_r`/`linregress`/`OnlineLinRegress` の分散ゼロ、`pca`/`OnlineLinRegress` の NaN/Inf 入力、`nmf` の負要素、`roc_auc_score` の非二値ラベル、`logistic_regression_fit` のクラス数 `< 2`、`dirichlet_logpdf` の単体総和違反、空の `OnlineStats`/`EmaTracker` 読み出し。 |
+| `@numeric.OutOfRange(String)` | 範囲外の確率・p 値（`adjust_pvalues_bh`, `adjust_pvalues_holm`, `bootstrap_bca_ci` の `alpha`）、`bootstrap_bca_ci` の `n_resamples < 100`、非正の `sigma`/`shape`/`scale`/`dof`/`bandwidth`、不正な `alpha`/`l1_ratio`/`n_components`/`k`、`feature_min >= feature_max`、負クラスラベル、`wishart_logpdf` の `df <= p - 1`。 |
 | `@numeric.BoundsError(String)` | `confusion_matrix` で `[0, n_classes)` 外のラベルが与えられた場合。 |
+| `@numeric.NumericalInstability(String)` | `bootstrap_bca_ci` 内で `statistic(data)` が非有限値を返した場合。 |
 | `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散・スケール行列が正定値でない、または `fast_ica` のデータ行列がランク落ちの場合。 |
 
 ---
@@ -225,6 +226,29 @@ pub struct TestResult {
 | `statistic` | `Double` | 検定統計量（$t$, $\chi^2$, $U_1$, KS $D$）。 |
 | `p_value` | `Double` | $p$ 値（$[0, 1]$）。 |
 | `dof` | `Double` | 自由度（Welch $t$ 検定では非整数）。 |
+
+### `BcaCiResult`（v1.0.0）
+
+`bootstrap_bca_ci` が返すバイアス補正・加速（BCa）ブートストラップ信頼区間結果です（`Show`・`#derive(Debug)` 実装済み）。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BcaCiResult {
+  estimate : Double
+  lower : Double
+  upper : Double
+  bias_z0 : Double
+  acceleration : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `estimate` | `Double` | 元標本に対する点推定値 $\hat{\theta} = \text{statistic}(\text{data})$。 |
+| `lower` | `Double` | 両側 $(1 - \alpha)$ BCa 信頼区間の下限。 |
+| `upper` | `Double` | 両側 $(1 - \alpha)$ BCa 信頼区間の上限。 |
+| `bias_z0` | `Double` | バイアス補正パラメータ $z_0 = \Phi^{-1}\!\bigl(\#\{\hat{\theta}^*_b < \hat{\theta}\} / B\bigr)$。 |
+| `acceleration` | `Double` | ジャックナイフ加速パラメータ $a$（歪度・標準誤差の変化率を補正）。 |
 
 ### `KMeansResult` & `GmmResult`
 
@@ -475,6 +499,97 @@ pub fn kde_1d(
 ```
 
 1 標本 $t$ 検定、Welch 不等分散 2 標本 $t$ 検定、Pearson カイ二乗適合度検定、連続補正付き Mann–Whitney $U$ 検定、2 標本 Kolmogorov–Smirnov 検定、および Silverman 自動バンド幅付き 1 次元ガウス KDE（`[x - 8.5h, x + 8.5h]` 二分探索高速評価）を提供します。
+
+---
+
+### 多重検定補正・BCa ブートストラップ信頼区間（v1.0.0）
+
+#### `adjust_pvalues_bh`
+
+```moonbit
+pub fn adjust_pvalues_bh(
+  p_values : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+**Benjamini–Hochberg** ステップアップ法による偽発見率（FDR）調整済み $p$ 値（$q$ 値）を計算します（`scipy.stats.false_discovery_control(ps, method='bh')` と一致）。`p_values` を昇順ソートし、
+
+$$
+q_{(i)} = \min\!\left(1.0,\; \min_{j \ge i} \frac{m}{j} p_{(j)}\right) \qquad (1\text{始まり } j)
+$$
+
+により逆方向単調性を課したのち、元の入力順序へ戻します（空配列では `[]` を返却）。
+
+- **引数:** `p_values` — 生の $p$ 値配列（全要素が有限かつ `[0.0, 1.0]` 内）。
+- **戻り値:** 元の並び順の FDR 調整済み $q$ 値配列 `Array[Double]`。
+- **送出エラー:** 非有限または `[0, 1]` 外の要素がある場合 `@numeric.OutOfRange`。
+
+#### `adjust_pvalues_holm`
+
+```moonbit
+pub fn adjust_pvalues_holm(
+  p_values : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+**Holm–Bonferroni** ステップダウン法によるファミリーワイズ過誤率（FWER）調整済み $p$ 値を計算します。`p_values` を昇順ソートし、
+
+$$
+q_{(i)} = \min\!\left(1.0,\; \max_{j \le i} (m - j + 1) p_{(j)}\right) \qquad (1\text{始まり } j)
+$$
+
+により順方向単調性を課したのち、元の入力順序へ戻します（空配列では `[]` を返却）。
+
+- **引数:** `p_values` — 生の $p$ 値配列（全要素が有限かつ `[0.0, 1.0]` 内）。
+- **戻り値:** 元の並び順の FWER 調整済み $p$ 値配列 `Array[Double]`。
+- **送出エラー:** 非有限または `[0, 1]` 外の要素がある場合 `@numeric.OutOfRange`。
+
+#### `bootstrap_bca_ci`
+
+```moonbit
+pub fn bootstrap_bca_ci(
+  data : Array[Double],
+  statistic : (Array[Double]) -> Double,
+  alpha? : Double = 0.05,
+  n_resamples? : Int = 2000,
+  seed? : UInt64 = 42UL,
+) -> BcaCiResult raise @numeric.NumericError
+```
+
+任意のスカラー統計量 `statistic(sample)` に対する両側 $(1 - \alpha)$ **バイアス補正・加速（BCa）ブートストラップ信頼区間**（Efron, 1987）を計算します。決定論的 `@random.Rng`（Xoshiro256\*\* / SplitMix64）でリサンプリングし、$\hat{\theta}$ を下回る比率からバイアス補正 $z_0$ を、Leave-One-Out ジャックナイフ標本から加速パラメータ $a$ を推定し、補正分位点 $\alpha_1, \alpha_2 = \Phi\!\bigl(z_0 + (z_0 + z_{\alpha/2}) / (1 - a(z_0 + z_{\alpha/2}))\bigr)$ を評価します。定数リサンプルなど退化した分布では `lower = upper = estimate`, `bias_z0 = 0.0`, `acceleration = 0.0` を返します。
+
+- **引数:**
+  - `data`: 観測標本配列（`data.length() >= 3`）。
+  - `statistic`: リサンプル `Array[Double]` から有限 `Double` を計算する統計量クロージャ。
+  - `alpha` *（既定値 `0.05`）*: 有意水準（`(0, 1)` の開区間、既定で 95% 信頼区間）。
+  - `n_resamples` *（既定値 `2000`）*: ブートストラップ反復回数（`>= 100`）。
+  - `seed` *（既定値 `42UL`）*: 決定論的乱数シード。
+- **戻り値:** `estimate`, `lower`, `upper`, `bias_z0`, `acceleration` を格納した `BcaCiResult`。
+- **送出エラー:** `data.length() < 3` で `@numeric.InvalidInput`、不正な `alpha` または `n_resamples < 100` で `@numeric.OutOfRange`、`statistic(data)` が非有限のとき `@numeric.NumericalInstability`。
+
+```moonbit
+fn inference_extra_example() -> Unit raise @numeric.NumericError {
+  // 1. 多重検定 p 値補正（BH FDR & Holm FWER）
+  let raw_p = [0.001, 0.04, 0.03, 0.25, 0.012]
+  let q_bh = @stats.adjust_pvalues_bh(raw_p)
+  let q_holm = @stats.adjust_pvalues_holm(raw_p)
+
+  // 2. 歪んだ標本の平均に対する 95% BCa ブートストラップ信頼区間
+  let sample = [1.2, 1.5, 1.8, 2.1, 2.4, 3.0, 4.5, 6.2, 9.1]
+  let ci = @stats.bootstrap_bca_ci(
+    sample,
+    fn(xs) {
+      let mut s = 0.0
+      for v in xs { s += v }
+      s / xs.length().to_double()
+    },
+    alpha=0.05,
+    n_resamples=2000,
+    seed=42UL,
+  )
+  println("BH=\{q_bh[0]}, Holm=\{q_holm[0]}, BCa 95% CI=[\{ci.lower}, \{ci.upper}]")
+}
+```
 
 ---
 

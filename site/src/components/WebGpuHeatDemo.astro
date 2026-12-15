@@ -1,0 +1,350 @@
+---
+interface Props {
+  lang?: 'en' | 'ja';
+}
+const { lang = 'en' } = Astro.props;
+const t = lang === 'ja'
+  ? {
+      title: '2D 熱拡散 / アレン＝カーン リアルタイム WebGPU シミュレーション',
+      subtitle: 'ブラウザの navigator.gpu 上で moonScienceCore の WGSL コンピュートシェーダ（heat2d_step / allen_cahn2d_step）を直接実行します（WebGPU 非対応ブラウザでは自動的に CPU フォールバックで動作）。',
+      modeHeat: '2D Heat Diffusion (heat2d_step)',
+      modeAC: '2D Allen-Cahn Phase-Field (allen_cahn2d_step)',
+      reset: 'リセット',
+      pause: '一時停止',
+      resume: '再開',
+      paintHint: 'キャンバスをクリック／ドラッグして熱源・核を配置できます',
+      backendLabel: '実行バックエンド',
+      fpsLabel: 'ステップ速度',
+    }
+  : {
+      title: 'Real-Time 2D Heat & Allen-Cahn WebGPU Simulation',
+      subtitle: 'Runs moonScienceCore WGSL compute shaders (heat2d_step / allen_cahn2d_step) directly on browser navigator.gpu with automatic CPU fallback when WebGPU is unavailable.',
+      modeHeat: '2D Heat Diffusion (heat2d_step)',
+      modeAC: '2D Allen-Cahn Phase-Field (allen_cahn2d_step)',
+      reset: 'Reset',
+      pause: 'Pause',
+      resume: 'Resume',
+      paintHint: 'Click or drag on the canvas to inject heat / phase nuclei',
+      backendLabel: 'Active Backend',
+      fpsLabel: 'Throughput',
+    };
+---
+
+<div class="msc-demo-card" data-lang={lang} data-pause-label={t.pause} data-resume-label={t.resume}>
+  <div class="msc-demo-header">
+    <strong>{t.title}</strong>
+    <p>{t.subtitle}</p>
+  </div>
+  <div class="msc-demo-controls">
+    <select class="msc-mode-select" aria-label="Simulation Mode">
+      <option value="heat">{t.modeHeat}</option>
+      <option value="ac">{t.modeAC}</option>
+    </select>
+    <button type="button" class="msc-btn msc-toggle">{t.pause}</button>
+    <button type="button" class="msc-btn msc-reset">{t.reset}</button>
+  </div>
+  <div class="msc-demo-status">
+    <span>{t.backendLabel}: <strong class="msc-backend">Initializing...</strong></span>
+    <span>{t.fpsLabel}: <strong class="msc-steps">--</strong></span>
+  </div>
+  <canvas class="msc-canvas" width="256" height="256"></canvas>
+  <p class="msc-hint">{t.paintHint}</p>
+</div>
+
+<style>
+  .msc-demo-card {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.75rem;
+    padding: 1.25rem;
+    background: var(--sl-color-bg-nav);
+    margin: 1.5rem 0;
+  }
+  .msc-demo-header p {
+    margin: 0.35rem 0 0.75rem;
+    font-size: 0.9rem;
+    color: var(--sl-color-gray-2);
+  }
+  .msc-demo-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .msc-mode-select, .msc-btn {
+    padding: 0.4rem 0.75rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--sl-color-gray-4);
+    background: var(--sl-color-bg);
+    color: var(--sl-color-text);
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  .msc-btn:hover {
+    border-color: var(--sl-color-accent);
+  }
+  .msc-demo-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+    font-size: 0.85rem;
+    margin-bottom: 0.75rem;
+  }
+  .msc-canvas {
+    width: 100%;
+    max-width: 384px;
+    aspect-ratio: 1 / 1;
+    image-rendering: pixelated;
+    border-radius: 0.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    display: block;
+    cursor: crosshair;
+  }
+  .msc-hint {
+    font-size: 0.8rem;
+    color: var(--sl-color-gray-3);
+    margin: 0.5rem 0 0;
+  }
+</style>
+
+<script is:inline>
+(() => {
+  const NX = 128, NY = 128, N = NX * NY;
+  const WGSL_HEAT = `
+struct Params { nx : u32, ny : u32, r_bits : u32, bc : u32, dir_bits : u32, pad0 : u32, pad1 : u32, pad2 : u32 };
+@group(0) @binding(0) var<storage, read> src : array<f32>;
+@group(0) @binding(1) var<storage, read_write> dst : array<f32>;
+@group(0) @binding(2) var<uniform> p : Params;
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let x = gid.x; let y = gid.y;
+  if (x >= p.nx || y >= p.ny) { return; }
+  let xm = (x + p.nx - 1u) % p.nx; let xp = (x + 1u) % p.nx;
+  let ym = (y + p.ny - 1u) % p.ny; let yp = (y + 1u) % p.ny;
+  let idx = y * p.nx + x;
+  let c = src[idx];
+  let lap = src[y * p.nx + xm] + src[y * p.nx + xp] + src[ym * p.nx + x] + src[yp * p.nx + x] - 4.0 * c;
+  dst[idx] = fma(bitcast<f32>(p.r_bits), lap, c);
+}`;
+  const WGSL_AC = `
+struct Params { nx : u32, ny : u32, dt_m_bits : u32, eps2_bits : u32, bc : u32, dir_bits : u32, pad0 : u32, pad1 : u32 };
+@group(0) @binding(0) var<storage, read> src : array<f32>;
+@group(0) @binding(1) var<storage, read_write> dst : array<f32>;
+@group(0) @binding(2) var<uniform> p : Params;
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let x = gid.x; let y = gid.y;
+  if (x >= p.nx || y >= p.ny) { return; }
+  let xm = (x + p.nx - 1u) % p.nx; let xp = (x + 1u) % p.nx;
+  let ym = (y + p.ny - 1u) % p.ny; let yp = (y + 1u) % p.ny;
+  let idx = y * p.nx + x;
+  let phi = src[idx];
+  let lap = src[y * p.nx + xm] + src[y * p.nx + xp] + src[ym * p.nx + x] + src[yp * p.nx + x] - 4.0 * phi;
+  let rhs = bitcast<f32>(p.eps2_bits) * lap - (phi * phi * phi - phi);
+  dst[idx] = clamp(fma(bitcast<f32>(p.dt_m_bits), rhs, phi), -1.2, 1.2);
+}`;
+
+  function f32Bits(v) {
+    const f = new Float32Array(1); f[0] = v;
+    return new Uint32Array(f.buffer)[0];
+  }
+
+  function colorMap(v, isAC, out, offset) {
+    const t = isAC ? Math.max(0, Math.min(1, 0.5 * (v + 1.0))) : Math.max(0, Math.min(1, v));
+    // Inferno-inspired palette
+    const r = Math.min(255, Math.max(0, Math.floor(255 * Math.pow(t, 0.65))));
+    const g = Math.min(255, Math.max(0, Math.floor(255 * Math.pow(Math.max(0, t - 0.25) / 0.75, 1.35))));
+    const b = Math.min(255, Math.max(0, Math.floor(255 * (0.25 + 0.75 * Math.sin(Math.PI * t)))));
+    out[offset] = r; out[offset + 1] = g; out[offset + 2] = b; out[offset + 3] = 255;
+  }
+
+  document.querySelectorAll('.msc-demo-card').forEach(async (card) => {
+    const canvas = card.querySelector('.msc-canvas');
+    const ctx2d = canvas.getContext('2d');
+    const modeSel = card.querySelector('.msc-mode-select');
+    const toggleBtn = card.querySelector('.msc-toggle');
+    const resetBtn = card.querySelector('.msc-reset');
+    const backendEl = card.querySelector('.msc-backend');
+    const stepsEl = card.querySelector('.msc-steps');
+
+    let mode = modeSel.value;
+    let running = true;
+    let fieldA = new Float32Array(N);
+    let fieldB = new Float32Array(N);
+    let device = null, pipeHeat = null, pipeAC = null;
+    let bufA = null, bufB = null, staging = null, uHeat = null, uAC = null;
+    let useGpu = false;
+    let pendingUpload = false;
+    let editGen = 0;
+    let busy = false;
+
+    function initField() {
+      for (let y = 0; y < NY; y++) {
+        for (let x = 0; x < NX; x++) {
+          const i = y * NX + x;
+          if (mode === 'ac') {
+            fieldA[i] = (Math.random() - 0.5) * 0.4;
+          } else {
+            const dx1 = x - NX * 0.35, dy1 = y - NY * 0.4;
+            const dx2 = x - NX * 0.68, dy2 = y - NY * 0.62;
+            const v1 = Math.exp(-(dx1 * dx1 + dy1 * dy1) / 140);
+            const v2 = Math.exp(-(dx2 * dx2 + dy2 * dy2) / 180);
+            fieldA[i] = Math.min(1.0, v1 + v2);
+          }
+        }
+      }
+      editGen++;
+      pendingUpload = true;
+    }
+
+    initField();
+
+    try {
+      if (navigator.gpu) {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (adapter) {
+          device = await adapter.requestDevice();
+          pipeHeat = device.createComputePipeline({
+            layout: 'auto',
+            compute: { module: device.createShaderModule({ code: WGSL_HEAT }), entryPoint: 'main' },
+          });
+          pipeAC = device.createComputePipeline({
+            layout: 'auto',
+            compute: { module: device.createShaderModule({ code: WGSL_AC }), entryPoint: 'main' },
+          });
+          const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+          bufA = device.createBuffer({ size: N * 4, usage });
+          bufB = device.createBuffer({ size: N * 4, usage });
+          staging = device.createBuffer({ size: N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+          uHeat = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          uAC = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          device.queue.writeBuffer(uHeat, 0, new Uint32Array([NX, NY, f32Bits(0.18), 1, 0, 0, 0, 0]));
+          device.queue.writeBuffer(uAC, 0, new Uint32Array([NX, NY, f32Bits(0.05), f32Bits(1.2), 1, 0, 0, 0]));
+          useGpu = true;
+          const info = adapter.info || {};
+          backendEl.textContent = `WebGPU (${info.device || info.vendor || 'navigator.gpu'})`;
+        }
+      }
+    } catch (_) {
+      useGpu = false;
+    }
+    if (!useGpu) {
+      backendEl.textContent = 'CPU Fallback (Float32Array)';
+    }
+
+    const imgData = ctx2d.createImageData(NX, NY);
+    const offscreen = document.createElement('canvas');
+    offscreen.width = NX; offscreen.height = NY;
+    const offCtx = offscreen.getContext('2d');
+
+    function render(arr) {
+      const isAC = mode === 'ac';
+      for (let i = 0; i < N; i++) colorMap(arr[i], isAC, imgData.data, i * 4);
+      offCtx.putImageData(imgData, 0, 0);
+      ctx2d.drawImage(offscreen, 0, 0, canvas.width, canvas.height);
+    }
+
+    function injectAt(ev) {
+      const rect = canvas.getBoundingClientRect();
+      const cx = Math.floor(((ev.clientX - rect.left) / rect.width) * NX);
+      const cy = Math.floor(((ev.clientY - rect.top) / rect.height) * NY);
+      const r = 6;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dy * dy <= r * r) {
+            const x = (cx + dx + NX) % NX;
+            const y = (cy + dy + NY) % NY;
+            fieldA[y * NX + x] = 1.0;
+          }
+        }
+      }
+      editGen++;
+      pendingUpload = true;
+    }
+
+    let dragging = false;
+    canvas.addEventListener('pointerdown', (e) => { dragging = true; injectAt(e); });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    canvas.addEventListener('pointermove', (e) => { if (dragging) injectAt(e); });
+
+    modeSel.addEventListener('change', () => { mode = modeSel.value; initField(); });
+    resetBtn.addEventListener('click', () => { initField(); });
+    toggleBtn.addEventListener('click', () => {
+      running = !running;
+      toggleBtn.textContent = running ? card.dataset.pauseLabel : card.dataset.resumeLabel;
+    });
+
+    const STEPS_PER_FRAME = 8;
+    async function tick() {
+      if (running && !busy) {
+        busy = true;
+        const t0 = performance.now();
+        if (useGpu) {
+          const genBefore = editGen;
+          if (pendingUpload) {
+            device.queue.writeBuffer(bufA, 0, fieldA);
+            pendingUpload = false;
+          }
+          const pipe = mode === 'ac' ? pipeAC : pipeHeat;
+          const uBuf = mode === 'ac' ? uAC : uHeat;
+          const layout = pipe.getBindGroupLayout(0);
+          const bgAB = device.createBindGroup({
+            layout,
+            entries: [
+              { binding: 0, resource: { buffer: bufA } },
+              { binding: 1, resource: { buffer: bufB } },
+              { binding: 2, resource: { buffer: uBuf } },
+            ],
+          });
+          const bgBA = device.createBindGroup({
+            layout,
+            entries: [
+              { binding: 0, resource: { buffer: bufB } },
+              { binding: 1, resource: { buffer: bufA } },
+              { binding: 2, resource: { buffer: uBuf } },
+            ],
+          });
+          const enc = device.createCommandEncoder();
+          for (let s = 0; s < STEPS_PER_FRAME; s++) {
+            const pass = enc.beginComputePass();
+            pass.setPipeline(pipe);
+            pass.setBindGroup(0, (s & 1) === 0 ? bgAB : bgBA);
+            pass.dispatchWorkgroups(NX / 16, NY / 16, 1);
+            pass.end();
+          }
+          enc.copyBufferToBuffer(bufA, 0, staging, 0, N * 4);
+          device.queue.submit([enc.finish()]);
+          await staging.mapAsync(GPUMapMode.READ);
+          const mapped = new Float32Array(staging.getMappedRange());
+          if (editGen === genBefore) {
+            fieldA.set(mapped);
+          }
+          staging.unmap();
+        } else {
+          pendingUpload = false;
+          for (let s = 0; s < STEPS_PER_FRAME; s++) {
+            for (let y = 0; y < NY; y++) {
+              const ym = (y + NY - 1) % NY, yp = (y + 1) % NY;
+              const ry = y * NX, rym = ym * NX, ryp = yp * NX;
+              for (let x = 0; x < NX; x++) {
+                const xm = (x + NX - 1) % NX, xp = (x + 1) % NX;
+                const c = fieldA[ry + x];
+                const lap = fieldA[ry + xm] + fieldA[ry + xp] + fieldA[rym + x] + fieldA[ryp + x] - 4 * c;
+                fieldB[ry + x] = mode === 'ac'
+                  ? Math.max(-1.2, Math.min(1.2, c + 0.05 * (1.2 * lap - (c * c * c - c))))
+                  : c + 0.18 * lap;
+              }
+            }
+            const tmp = fieldA; fieldA = fieldB; fieldB = tmp;
+          }
+        }
+        const dt = Math.max(0.1, performance.now() - t0);
+        stepsEl.textContent = `${Math.round((STEPS_PER_FRAME * 1000) / dt)} steps/s (${dt.toFixed(1)} ms / ${STEPS_PER_FRAME} steps)`;
+        render(fieldA);
+        busy = false;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  });
+})();
+</script>

@@ -33,6 +33,10 @@ pub fn butter_lowpass(Int32, Double) -> (Array[Double], Array[Double]) raise @nu
 
 pub fn butterworth_sos(Int32, Double, Double, kind? : FilterKind, high_cutoff? : Double) -> Array[SosSection] raise @numeric.NumericError
 
+pub fn closing2d(Array[Double], Int32, Int32, radius? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn connected_components2d(Array[Bool], Int32, Int32, connectivity8? : Bool) -> ConnectedComponents2D raise @numeric.NumericError
+
 pub fn convolve(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double]
 
 pub fn convolve2d(@matrix.Matrix, @matrix.Matrix, mode? : ConvolveMode) -> @matrix.Matrix raise @numeric.NumericError
@@ -47,11 +51,15 @@ pub fn deconvolve_richardson_lucy(Array[Double], Array[Double], iterations? : In
 
 pub fn deconvolve_wiener(Array[Double], Array[Double], Double) -> Array[Double] raise @numeric.NumericError
 
+pub fn dilate2d(Array[Double], Int32, Int32, radius? : Int32) -> Array[Double] raise @numeric.NumericError
+
 pub fn doniach_sunjic(Double, Double, Double, Double, Double) -> Double
 
 pub fn dwt_db4(Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
 pub fn dwt_haar(Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn erode2d(Array[Double], Int32, Int32, radius? : Int32) -> Array[Double] raise @numeric.NumericError
 
 pub fn fft_convolve(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double] raise @numeric.NumericError
 
@@ -79,11 +87,21 @@ pub fn lfilter(Array[Double], Array[Double], Array[Double]) -> Array[Double] rai
 
 pub fn lock_in_demodulate(Array[Double], Double, Double, Double, lpf_order? : Int32) -> LockInResult raise @numeric.NumericError
 
+pub fn lomb_scargle(Array[Double], Array[Double], Array[Double], precenter? : Bool, normalize? : Bool) -> Array[Double] raise @numeric.NumericError
+
 pub fn lorentzian(Double, Double, Double, Double) -> Double
 
 pub fn median_filter1d(Array[Double], Int32) -> Array[Double] raise @numeric.NumericError
 
 pub fn median_filter2d(@matrix.Matrix, Int32, kernel_w? : Int32) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn nufft1d_type1(Array[Double], Array[Double], Array[Double], Int32, sign? : Int32, eps? : Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn nufft1d_type2(Array[Double], Array[Double], Array[Double], sign? : Int32, eps? : Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn opening2d(Array[Double], Int32, Int32, radius? : Int32) -> Array[Double] raise @numeric.NumericError
+
+pub fn otsu_threshold(Array[Double], n_bins? : Int32) -> Double raise @numeric.NumericError
 
 pub fn periodogram(Array[Double], fs? : Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
@@ -121,6 +139,14 @@ pub struct BaselineResult {
   n_iter : Int32
   converged : Bool
 }
+
+#derive(@debug.Debug)
+pub struct ConnectedComponents2D {
+  labels : Array[Int32]
+  num_components : Int32
+  areas : Array[Int32]
+}
+pub impl Show for ConnectedComponents2D
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ConvolveMode {

@@ -37,6 +37,14 @@
   }
 #endif
 
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(MOONSCI_NO_THREADS)
+  #include <pthread.h>
+  #include <unistd.h>
+  #define MOONSCI_PTHREADS 1
+#else
+  #define MOONSCI_PTHREADS 0
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
   #define ATOMIC_LOAD_I32(p)        __atomic_load_n((p), __ATOMIC_ACQUIRE)
   #define ATOMIC_STORE_I32(p, v)    __atomic_store_n((p), (v), __ATOMIC_RELEASE)
@@ -496,6 +504,7 @@ typedef struct {
   uint32_t gen;
   int is_uniform;
   int in_use;
+  int batch_used;
 } GpuBufSlot;
 
 typedef struct {
@@ -535,6 +544,16 @@ static struct {
   /* Reusable staging readback buffer */
   WGPUBuffer staging_buf;
   uint64_t staging_cap;
+
+  /* Active multi-pass command batching state */
+  WGPUCommandEncoder batch_enc;
+  int batch_depth;
+  int batch_failed;
+  WGPUBuffer deferred_destroy[256];
+  int deferred_count;
+
+  /* Native CPU fallback thread count (1..8) */
+  int num_threads;
 
   /* Resource pools */
   GpuBufSlot buffers[MAX_GPU_BUFFERS];
@@ -819,7 +838,74 @@ static void detect_simd(void) {
   g_wgpu.simd_level = 0;
 }
 
+static void drain_deferred_destroys(void) {
+  for (int i = 0; i < g_wgpu.deferred_count; i++) {
+    WGPUBuffer b = g_wgpu.deferred_destroy[i];
+    if (b) {
+      if (g_wgpu.fn.fn_BufferDestroy) g_wgpu.fn.fn_BufferDestroy(b);
+      if (g_wgpu.fn.fn_BufferRelease) g_wgpu.fn.fn_BufferRelease(b);
+    }
+    g_wgpu.deferred_destroy[i] = NULL;
+  }
+  g_wgpu.deferred_count = 0;
+}
+
+static int flush_batch_encoder(int reopen) {
+  if (!g_wgpu.batch_enc) {
+    drain_deferred_destroys();
+    return g_wgpu.batch_failed ? -1 : 0;
+  }
+  WGPUCommandEncoder enc = g_wgpu.batch_enc;
+  g_wgpu.batch_enc = NULL;
+  int prev_failed = g_wgpu.batch_failed;
+  g_wgpu.batch_failed = 0;
+
+  int sv1 = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
+  WGPUCommandBufferDescriptor cbdesc;
+  memset(&cbdesc, 0, sizeof(cbdesc));
+  WGPUCommandBuffer cmd = g_wgpu.fn.fn_CommandEncoderFinish(enc, &cbdesc);
+  g_wgpu.fn.fn_CommandEncoderRelease(enc);
+  int ev1 = wgpu_scope_pop(sv1, 1000000000ULL);
+  int rc = 0;
+  if (prev_failed || ev1 != 0 || !cmd) {
+    if (cmd) g_wgpu.fn.fn_CommandBufferRelease(cmd);
+    rc = -1;
+  } else {
+    int sv2 = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
+    g_wgpu.fn.fn_QueueSubmit(g_wgpu.queue, 1, &cmd);
+    g_wgpu.fn.fn_CommandBufferRelease(cmd);
+    if (wgpu_scope_pop(sv2, 1000000000ULL) != 0) rc = -1;
+  }
+  drain_deferred_destroys();
+  for (int i = 0; i < MAX_GPU_BUFFERS; i++) {
+    g_wgpu.buffers[i].batch_used = 0;
+  }
+
+  if (reopen && g_wgpu.ready && g_wgpu.batch_depth > 0) {
+    int sv3 = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
+    WGPUCommandEncoderDescriptor edesc;
+    memset(&edesc, 0, sizeof(edesc));
+    g_wgpu.batch_enc = g_wgpu.fn.fn_DeviceCreateCommandEncoder(g_wgpu.device, &edesc);
+    if (wgpu_scope_pop(sv3, 1000000000ULL) != 0 || !g_wgpu.batch_enc) {
+      if (g_wgpu.batch_enc) {
+        g_wgpu.fn.fn_CommandEncoderRelease(g_wgpu.batch_enc);
+        g_wgpu.batch_enc = NULL;
+      }
+      g_wgpu.batch_failed = 1;
+      rc = -1;
+    }
+  }
+  return rc;
+}
+
 static void cleanup_wgpu_state(void) {
+  if (g_wgpu.batch_enc) {
+    if (g_wgpu.fn.fn_CommandEncoderRelease) g_wgpu.fn.fn_CommandEncoderRelease(g_wgpu.batch_enc);
+    g_wgpu.batch_enc = NULL;
+  }
+  g_wgpu.batch_depth = 0;
+  g_wgpu.batch_failed = 0;
+  drain_deferred_destroys();
   for (int i = 0; i < MAX_GPU_BUFFERS; i++) {
     if (g_wgpu.buffers[i].in_use) {
       if (g_wgpu.buffers[i].buf) {
@@ -1113,9 +1199,32 @@ static int try_load_wgpu_path(const char *path) {
   return 1;
 }
 
+static void detect_threads(void) {
+  int nt = 1;
+#if MOONSCI_PTHREADS
+  const char *env = getenv("MOONSCI_NUM_THREADS");
+  if (env && env[0] != '\0') {
+    char *endp = NULL;
+    long parsed = strtol(env, &endp, 10);
+    if (endp != env) {
+      if (parsed < 1L) nt = 1;
+      else if (parsed > 8L) nt = 8;
+      else nt = (int)parsed;
+    }
+  } else {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    nt = (ncpu > 1) ? (int)ncpu : 1;
+  }
+  if (nt < 1) nt = 1;
+  if (nt > 8) nt = 8;
+#endif
+  g_wgpu.num_threads = nt;
+}
+
 static void ensure_simd_init(void) {
   if (!g_wgpu.initialized) {
     detect_simd();
+    detect_threads();
   }
 }
 
@@ -1123,6 +1232,7 @@ static void ensure_init(void) {
   if (g_wgpu.initialized) return;
   g_wgpu.initialized = 1;
   detect_simd();
+  detect_threads();
 
   const char *disable_env = getenv("MOONSCI_WEBGPU_DISABLE");
   if (disable_env && disable_env[0] != '\0' && strcmp(disable_env, "0") != 0) {
@@ -1267,6 +1377,36 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_create(int32_t byte_size, int32_t
   return encode_handle((uint32_t)slot, gen);
 }
 
+MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_batch_begin(void) {
+  ensure_init();
+  if (!g_wgpu.ready) return 0;
+  if (g_wgpu.batch_depth == 0) {
+    int sv = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
+    WGPUCommandEncoderDescriptor edesc;
+    memset(&edesc, 0, sizeof(edesc));
+    g_wgpu.batch_enc = g_wgpu.fn.fn_DeviceCreateCommandEncoder(g_wgpu.device, &edesc);
+    if (wgpu_scope_pop(sv, 1000000000ULL) != 0 || !g_wgpu.batch_enc) {
+      if (g_wgpu.batch_enc) {
+        g_wgpu.fn.fn_CommandEncoderRelease(g_wgpu.batch_enc);
+        g_wgpu.batch_enc = NULL;
+      }
+      return -1;
+    }
+    g_wgpu.batch_failed = 0;
+  }
+  g_wgpu.batch_depth++;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_batch_end(void) {
+  if (!g_wgpu.ready || g_wgpu.batch_depth <= 0) return 0;
+  g_wgpu.batch_depth--;
+  if (g_wgpu.batch_depth == 0) {
+    return flush_batch_encoder(0);
+  }
+  return g_wgpu.batch_failed ? -1 : 0;
+}
+
 MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_write_f32(
   int32_t handle, const float *data, int32_t count
 ) {
@@ -1277,6 +1417,9 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_write_f32(
   if (count == 0) return 0;
   uint64_t bytes = (uint64_t)count * sizeof(float);
   if (bytes > s->size) return -1;
+  if (g_wgpu.batch_enc && s->batch_used) {
+    if (flush_batch_encoder(1) != 0) return -1;
+  }
   g_wgpu.fn.fn_QueueWriteBuffer(g_wgpu.queue, s->buf, 0, data, (size_t)bytes);
   return 0;
 }
@@ -1291,6 +1434,9 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_write_u32(
   if (count == 0) return 0;
   uint64_t bytes = (uint64_t)count * sizeof(uint32_t);
   if (bytes > s->size) return -1;
+  if (g_wgpu.batch_enc && s->batch_used) {
+    if (flush_batch_encoder(1) != 0) return -1;
+  }
   g_wgpu.fn.fn_QueueWriteBuffer(g_wgpu.queue, s->buf, 0, data, (size_t)bytes);
   return 0;
 }
@@ -1343,6 +1489,9 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_read_f32(
   uint64_t bytes = (uint64_t)count * sizeof(float);
   uint64_t copy_bytes = (bytes + 3ULL) & ~3ULL;
   if (copy_bytes > s->size) return -1;
+  if (g_wgpu.batch_enc) {
+    if (flush_batch_encoder(1) != 0) return -1;
+  }
   if (!ensure_staging_buffer(copy_bytes)) return -1;
 
   int sv = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
@@ -1405,11 +1554,21 @@ MOONBIT_FFI_EXPORT void moonsci_wgpu_buffer_destroy(int32_t handle) {
   if (!g_wgpu.ready) return;
   GpuBufSlot *s = get_buf_slot(handle);
   if (!s) return;
-  if (s->buf) {
-    g_wgpu.fn.fn_BufferDestroy(s->buf);
-    g_wgpu.fn.fn_BufferRelease(s->buf);
-  }
+  WGPUBuffer b = s->buf;
+  int was_used = s->batch_used;
   memset(s, 0, sizeof(GpuBufSlot));
+  if (!b) return;
+  if (g_wgpu.batch_enc && was_used) {
+    if (g_wgpu.deferred_count >= 256) {
+      (void)flush_batch_encoder(1);
+    }
+    if (g_wgpu.batch_enc && g_wgpu.deferred_count < 256) {
+      g_wgpu.deferred_destroy[g_wgpu.deferred_count++] = b;
+      return;
+    }
+  }
+  g_wgpu.fn.fn_BufferDestroy(b);
+  g_wgpu.fn.fn_BufferRelease(b);
 }
 
 MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_copy(
@@ -1423,6 +1582,14 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_buffer_copy(
   if (byte_size == 0) return 0;
   uint64_t copy_bytes = ((uint64_t)byte_size + 3ULL) & ~3ULL;
   if (copy_bytes > src->size || copy_bytes > dst->size) return -1;
+
+  if (g_wgpu.batch_enc) {
+    if (g_wgpu.batch_failed) return -1;
+    src->batch_used = 1;
+    dst->batch_used = 1;
+    g_wgpu.fn.fn_CommandEncoderCopyBufferToBuffer(g_wgpu.batch_enc, src->buf, 0, dst->buf, 0, copy_bytes);
+    return 0;
+  }
 
   int sv = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
   WGPUCommandEncoderDescriptor edesc;
@@ -1594,6 +1761,27 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_dispatch(
     return -1;
   }
 
+  if (g_wgpu.batch_enc) {
+    if (g_wgpu.batch_failed) {
+      g_wgpu.fn.fn_BindGroupRelease(bg);
+      return -1;
+    }
+    for (int i = 0; i < num_bindings; i++) {
+      GpuBufSlot *bs = get_buf_slot(buf_handles[i]);
+      if (bs) bs->batch_used = 1;
+    }
+    WGPUComputePassDescriptor cpdesc;
+    memset(&cpdesc, 0, sizeof(cpdesc));
+    WGPUComputePassEncoder pass = g_wgpu.fn.fn_CommandEncoderBeginComputePass(g_wgpu.batch_enc, &cpdesc);
+    g_wgpu.fn.fn_ComputePassEncoderSetPipeline(pass, ps->pipeline);
+    g_wgpu.fn.fn_ComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
+    g_wgpu.fn.fn_ComputePassEncoderDispatchWorkgroups(pass, (uint32_t)gx, (uint32_t)gy, (uint32_t)gz);
+    g_wgpu.fn.fn_ComputePassEncoderEnd(pass);
+    g_wgpu.fn.fn_ComputePassEncoderRelease(pass);
+    g_wgpu.fn.fn_BindGroupRelease(bg);
+    return 0;
+  }
+
   int sv2 = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
   WGPUCommandEncoderDescriptor edesc;
   memset(&edesc, 0, sizeof(edesc));
@@ -1696,6 +1884,31 @@ MOONBIT_FFI_EXPORT int32_t moonsci_wgpu_dispatch_pingpong(
     if (bg_ab) g_wgpu.fn.fn_BindGroupRelease(bg_ab);
     if (bg_ba) g_wgpu.fn.fn_BindGroupRelease(bg_ba);
     return -1;
+  }
+
+  if (g_wgpu.batch_enc) {
+    if (g_wgpu.batch_failed) {
+      g_wgpu.fn.fn_BindGroupRelease(bg_ab);
+      g_wgpu.fn.fn_BindGroupRelease(bg_ba);
+      return -1;
+    }
+    sa->batch_used = 1;
+    sb->batch_used = 1;
+    su->batch_used = 1;
+    if (se) se->batch_used = 1;
+    WGPUComputePassDescriptor cpdesc;
+    memset(&cpdesc, 0, sizeof(cpdesc));
+    for (int s = 0; s < steps; s++) {
+      WGPUComputePassEncoder pass = g_wgpu.fn.fn_CommandEncoderBeginComputePass(g_wgpu.batch_enc, &cpdesc);
+      g_wgpu.fn.fn_ComputePassEncoderSetPipeline(pass, ps->pipeline);
+      g_wgpu.fn.fn_ComputePassEncoderSetBindGroup(pass, 0, (s & 1) == 0 ? bg_ab : bg_ba, 0, NULL);
+      g_wgpu.fn.fn_ComputePassEncoderDispatchWorkgroups(pass, (uint32_t)gx, (uint32_t)gy, (uint32_t)gz);
+      g_wgpu.fn.fn_ComputePassEncoderEnd(pass);
+      g_wgpu.fn.fn_ComputePassEncoderRelease(pass);
+    }
+    g_wgpu.fn.fn_BindGroupRelease(bg_ab);
+    g_wgpu.fn.fn_BindGroupRelease(bg_ba);
+    return 0;
   }
 
   int sv2 = wgpu_scope_push(WGPU_ERROR_FILTER_VALIDATION);
@@ -1976,6 +2189,181 @@ static void sgemm_portable(
   }
 }
 
+static void sgemm_dispatch_rows(
+  int m, int n, int k, float alpha,
+  const float *a, const float *b, float beta, float *c
+) {
+#if MOONSCI_X86_SIMD
+  if (g_wgpu.simd_level == 2) { sgemm_avx512(m, n, k, alpha, a, b, beta, c); return; }
+  if (g_wgpu.simd_level == 1) { sgemm_avx2(m, n, k, alpha, a, b, beta, c); return; }
+#endif
+  sgemm_portable(m, n, k, alpha, a, b, beta, c);
+}
+
+#if MOONSCI_PTHREADS
+typedef void (*PoolTaskFn)(int tid, int n_active, void *ctx);
+
+typedef struct {
+  pthread_mutex_t run_mu;
+  pthread_mutex_t mu;
+  pthread_cond_t cv_start;
+  pthread_cond_t cv_done;
+  pthread_t workers[7];
+  int worker_ids[7];
+  int n_workers;
+  int initialized;
+  int shutdown;
+  uint64_t gen;
+  int active_tasks;
+  int remaining;
+  PoolTaskFn fn;
+  void *ctx;
+} MoonSciPool;
+
+static MoonSciPool g_pool = {
+  PTHREAD_MUTEX_INITIALIZER,
+  PTHREAD_MUTEX_INITIALIZER,
+  PTHREAD_COND_INITIALIZER,
+  PTHREAD_COND_INITIALIZER,
+  {0}, {1, 2, 3, 4, 5, 6, 7},
+  0, 0, 0, 0, 0, 0, NULL, NULL
+};
+
+static void *pool_worker_main(void *arg) {
+  int tid = *(int *)arg;
+  uint64_t seen_gen = 0;
+  for (;;) {
+    pthread_mutex_lock(&g_pool.mu);
+    while (!g_pool.shutdown && g_pool.gen == seen_gen) {
+      pthread_cond_wait(&g_pool.cv_start, &g_pool.mu);
+    }
+    if (g_pool.shutdown) {
+      pthread_mutex_unlock(&g_pool.mu);
+      break;
+    }
+    seen_gen = g_pool.gen;
+    int active = g_pool.active_tasks;
+    PoolTaskFn fn = g_pool.fn;
+    void *ctx = g_pool.ctx;
+    pthread_mutex_unlock(&g_pool.mu);
+
+    if (tid < active && fn) {
+      fn(tid, active, ctx);
+    }
+
+    pthread_mutex_lock(&g_pool.mu);
+    if (tid < active) {
+      g_pool.remaining--;
+      if (g_pool.remaining == 0) {
+        pthread_cond_signal(&g_pool.cv_done);
+      }
+    }
+    pthread_mutex_unlock(&g_pool.mu);
+  }
+  return NULL;
+}
+
+static void pool_shutdown_atexit(void) {
+  pthread_mutex_lock(&g_pool.mu);
+  if (!g_pool.initialized || g_pool.shutdown) {
+    pthread_mutex_unlock(&g_pool.mu);
+    return;
+  }
+  g_pool.shutdown = 1;
+  pthread_cond_broadcast(&g_pool.cv_start);
+  int nw = g_pool.n_workers;
+  pthread_mutex_unlock(&g_pool.mu);
+  for (int i = 0; i < nw; i++) {
+    pthread_join(g_pool.workers[i], NULL);
+  }
+}
+
+static int pool_ensure_init(int max_threads) {
+  pthread_mutex_lock(&g_pool.mu);
+  if (!g_pool.initialized) {
+    int want = max_threads - 1;
+    if (want < 0) want = 0;
+    if (want > 7) want = 7;
+    int created = 0;
+    for (int i = 0; i < want; i++) {
+      g_pool.worker_ids[i] = i + 1;
+      if (pthread_create(&g_pool.workers[i], NULL, pool_worker_main, &g_pool.worker_ids[i]) == 0) {
+        created++;
+      } else {
+        break;
+      }
+    }
+    g_pool.n_workers = created;
+    g_pool.initialized = 1;
+    if (created > 0) atexit(pool_shutdown_atexit);
+  }
+  int avail = g_pool.n_workers + 1;
+  pthread_mutex_unlock(&g_pool.mu);
+  return avail;
+}
+
+static int pool_run(int n_tasks, PoolTaskFn fn, void *ctx) {
+  if (n_tasks <= 1) {
+    fn(0, 1, ctx);
+    return 1;
+  }
+  pthread_mutex_lock(&g_pool.run_mu);
+  int avail = pool_ensure_init(g_wgpu.num_threads);
+  if (avail <= 1) {
+    pthread_mutex_unlock(&g_pool.run_mu);
+    fn(0, 1, ctx);
+    return 1;
+  }
+  if (n_tasks > avail) n_tasks = avail;
+  pthread_mutex_lock(&g_pool.mu);
+  if (g_pool.shutdown) {
+    pthread_mutex_unlock(&g_pool.mu);
+    pthread_mutex_unlock(&g_pool.run_mu);
+    fn(0, 1, ctx);
+    return 1;
+  }
+  g_pool.fn = fn;
+  g_pool.ctx = ctx;
+  g_pool.active_tasks = n_tasks;
+  g_pool.remaining = n_tasks - 1;
+  g_pool.gen++;
+  pthread_cond_broadcast(&g_pool.cv_start);
+  pthread_mutex_unlock(&g_pool.mu);
+
+  fn(0, n_tasks, ctx);
+
+  pthread_mutex_lock(&g_pool.mu);
+  while (g_pool.remaining > 0) {
+    pthread_cond_wait(&g_pool.cv_done, &g_pool.mu);
+  }
+  pthread_mutex_unlock(&g_pool.mu);
+  pthread_mutex_unlock(&g_pool.run_mu);
+  return n_tasks;
+}
+
+typedef struct {
+  int m, n, k;
+  float alpha, beta;
+  const float *a;
+  const float *b;
+  float *c;
+} SgemmPoolCtx;
+
+static void sgemm_pool_task(int tid, int nt, void *arg) {
+  SgemmPoolCtx *p = (SgemmPoolCtx *)arg;
+  int chunk = (p->m + nt - 1) / nt;
+  int ms = tid * chunk;
+  if (ms >= p->m) return;
+  int mc = (ms + chunk <= p->m) ? chunk : (p->m - ms);
+  sgemm_dispatch_rows(
+    mc, p->n, p->k, p->alpha,
+    p->a + (size_t)ms * (size_t)p->k,
+    p->b, p->beta,
+    p->c + (size_t)ms * (size_t)p->n
+  );
+}
+#endif
+
 MOONBIT_FFI_EXPORT int32_t moonsci_cpu_sgemm_fast(
   int32_t m, int32_t n, int32_t k,
   float alpha, const float *a, const float *b, float beta, float *c
@@ -1983,23 +2371,31 @@ MOONBIT_FFI_EXPORT int32_t moonsci_cpu_sgemm_fast(
   ensure_init();
   if (m <= 0 || n <= 0) return 0;
   if (k <= 0) { scale_c_f32(m, n, beta, c); return 0; }
-#if MOONSCI_X86_SIMD
-  if (g_wgpu.simd_level == 2) { sgemm_avx512(m, n, k, alpha, a, b, beta, c); return 0; }
-  if (g_wgpu.simd_level == 1) { sgemm_avx2(m, n, k, alpha, a, b, beta, c); return 0; }
+#if MOONSCI_PTHREADS
+  if (g_wgpu.num_threads > 1 && m >= 64 && (uint64_t)m * (uint64_t)n * (uint64_t)k >= 4000000ULL) {
+    int nt = g_wgpu.num_threads;
+    if (nt > m / 16) nt = m / 16;
+    if (nt > 8) nt = 8;
+    if (nt > 1) {
+      SgemmPoolCtx ctx = { m, n, k, alpha, beta, a, b, c };
+      pool_run(nt, sgemm_pool_task, &ctx);
+      return 0;
+    }
+  }
 #endif
-  sgemm_portable(m, n, k, alpha, a, b, beta, c);
+  sgemm_dispatch_rows(m, n, k, alpha, a, b, beta, c);
   return 0;
 }
 
-MOONBIT_FFI_EXPORT int32_t moonsci_cpu_spmv_csr_f32(
-  int32_t nrows,
+static void spmv_csr_range(
+  int32_t r0, int32_t r1,
   const uint32_t * restrict row_ptr,
   const uint32_t * restrict col_idx,
   const float * restrict vals,
   const float * restrict x,
   float * restrict y
 ) {
-  for (int32_t i = 0; i < nrows; i++) {
+  for (int32_t i = r0; i < r1; i++) {
     uint32_t start = row_ptr[i];
     uint32_t end = row_ptr[i + 1];
     float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
@@ -2014,6 +2410,47 @@ MOONBIT_FFI_EXPORT int32_t moonsci_cpu_spmv_csr_f32(
     for (; k < end; k++) sum += vals[k] * x[col_idx[k]];
     y[i] = sum;
   }
+}
+
+#if MOONSCI_PTHREADS
+typedef struct {
+  int32_t nrows;
+  const uint32_t *row_ptr;
+  const uint32_t *col_idx;
+  const float *vals;
+  const float *x;
+  float *y;
+} SpmvPoolCtx;
+
+static void spmv_pool_task(int tid, int nt, void *arg) {
+  SpmvPoolCtx *p = (SpmvPoolCtx *)arg;
+  int32_t chunk = (p->nrows + nt - 1) / nt;
+  int32_t r0 = tid * chunk;
+  if (r0 >= p->nrows) return;
+  int32_t r1 = (r0 + chunk <= p->nrows) ? (r0 + chunk) : p->nrows;
+  spmv_csr_range(r0, r1, p->row_ptr, p->col_idx, p->vals, p->x, p->y);
+}
+#endif
+
+MOONBIT_FFI_EXPORT int32_t moonsci_cpu_spmv_csr_f32(
+  int32_t nrows,
+  const uint32_t * restrict row_ptr,
+  const uint32_t * restrict col_idx,
+  const float * restrict vals,
+  const float * restrict x,
+  float * restrict y
+) {
+  ensure_init();
+#if MOONSCI_PTHREADS
+  if (g_wgpu.num_threads > 1 && nrows >= 4096 && row_ptr[nrows] >= 160000u) {
+    int nt = g_wgpu.num_threads;
+    if (nt > 8) nt = 8;
+    SpmvPoolCtx ctx = { nrows, row_ptr, col_idx, vals, x, y };
+    pool_run(nt, spmv_pool_task, &ctx);
+    return 0;
+  }
+#endif
+  spmv_csr_range(0, nrows, row_ptr, col_idx, vals, x, y);
   return 0;
 }
 
@@ -2062,18 +2499,94 @@ MOONBIT_FFI_EXPORT int32_t moonsci_cpu_conv2d_f32(
   return 0;
 }
 
+#if MOONSCI_PTHREADS
+typedef struct {
+  int32_t n;
+  float eps, sigma2, rc2, box_len, half_box, inv_box;
+  int use_pbc;
+  const float *pos;
+  float *forces;
+  double pe[8];
+} LjPoolCtx;
+
+static void lj_pool_task(int tid, int nt, void *arg) {
+  LjPoolCtx *t = (LjPoolCtx *)arg;
+  int32_t chunk = (t->n + nt - 1) / nt;
+  int32_t i0 = tid * chunk;
+  if (i0 >= t->n) { t->pe[tid] = 0.0; return; }
+  int32_t i1 = (i0 + chunk <= t->n) ? (i0 + chunk) : t->n;
+  const float * restrict pos = t->pos;
+  float * restrict forces = t->forces;
+  double pe_sum = 0.0;
+  for (int32_t i = i0; i < i1; i++) {
+    float xi = pos[3 * i];
+    float yi = pos[3 * i + 1];
+    float zi = pos[3 * i + 2];
+    float fxi = 0.0f, fyi = 0.0f, fzi = 0.0f;
+    double pe_i = 0.0;
+    for (int32_t j = 0; j < t->n; j++) {
+      if (i == j) continue;
+      float dx = xi - pos[3 * j];
+      float dy = yi - pos[3 * j + 1];
+      float dz = zi - pos[3 * j + 2];
+      if (t->use_pbc) {
+        if (dx > t->half_box || dx < -t->half_box) dx -= t->box_len * rintf(dx * t->inv_box);
+        if (dy > t->half_box || dy < -t->half_box) dy -= t->box_len * rintf(dy * t->inv_box);
+        if (dz > t->half_box || dz < -t->half_box) dz -= t->box_len * rintf(dz * t->inv_box);
+      }
+      float r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > 1.0e-12f && (t->rc2 <= 0.0f || r2 < t->rc2)) {
+        float inv_r2 = 1.0f / r2;
+        float sr2 = t->sigma2 * inv_r2;
+        float sr6 = sr2 * sr2 * sr2;
+        float sr12 = sr6 * sr6;
+        float f_over_r = 24.0f * t->eps * inv_r2 * (2.0f * sr12 - sr6);
+        fxi += f_over_r * dx;
+        fyi += f_over_r * dy;
+        fzi += f_over_r * dz;
+        pe_i += (double)(4.0f * t->eps * (sr12 - sr6));
+      }
+    }
+    forces[3 * i] = fxi;
+    forces[3 * i + 1] = fyi;
+    forces[3 * i + 2] = fzi;
+    pe_sum += 0.5 * pe_i;
+  }
+  t->pe[tid] = pe_sum;
+}
+#endif
+
 MOONBIT_FFI_EXPORT int32_t moonsci_cpu_lj_forces_f32(
   int32_t n, float eps, float sigma, float cutoff, float box_len,
   const float * restrict pos,
   float * restrict forces,
   double * restrict pe_out
 ) {
+  ensure_init();
   float sigma2 = sigma * sigma;
   float rc2 = (cutoff > 0.0f) ? (cutoff * cutoff) : 0.0f;
   int use_pbc = box_len > 0.0f;
   float half_box = 0.5f * box_len;
   float inv_box = use_pbc ? (1.0f / box_len) : 0.0f;
   double pe_total = 0.0;
+
+#if MOONSCI_PTHREADS
+  if (g_wgpu.num_threads > 1 && n >= 384) {
+    int nt = g_wgpu.num_threads;
+    if (nt > 8) nt = 8;
+    LjPoolCtx ctx;
+    ctx.n = n;
+    ctx.eps = eps; ctx.sigma2 = sigma2; ctx.rc2 = rc2;
+    ctx.box_len = box_len; ctx.half_box = half_box;
+    ctx.inv_box = inv_box; ctx.use_pbc = use_pbc;
+    ctx.pos = pos; ctx.forces = forces;
+    for (int t = 0; t < 8; t++) ctx.pe[t] = 0.0;
+    int ran = pool_run(nt, lj_pool_task, &ctx);
+    for (int t = 0; t < ran; t++) pe_total += ctx.pe[t];
+    if (pe_out) pe_out[0] = pe_total;
+    return 0;
+  }
+#endif
 
   memset(forces, 0, (size_t)n * 3 * sizeof(float));
 

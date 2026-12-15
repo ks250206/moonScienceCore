@@ -1,20 +1,20 @@
 ---
 title: Introduction & Quick Start
-description: Install ks250206/moonScienceCore, configure MoonBit package imports, and run your first end-to-end spectral analysis and curve-fitting pipeline.
+description: Install ks250206/moonScienceCore v1.0.0, configure MoonBit package imports, explore GPU/browser WebGPU acceleration, and run your first end-to-end spectral analysis and curve-fitting pipeline.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-`ks250206/moonScienceCore` is a zero-dependency, pure MoonBit scientific computing library designed as the numerical foundation for [`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) and general experimental/computational science in MoonBit.
+`ks250206/moonScienceCore` **v1.0.0** is a zero-build-dependency, pure MoonBit scientific computing library (**31 packages across 4 layers**) designed as the numerical foundation for [`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) and general experimental/computational science in MoonBit.
 
 ## Installation
 
-Add `ks250206/moonScienceCore` to your `moon.mod`:
+Add `ks250206/moonScienceCore` v1.0.0 to your `moon.mod`:
 
 ```moonbit
 // moon.mod
 import {
-  "ks250206/moonScienceCore@0.5.0",
+  "ks250206/moonScienceCore@1.0.0",
 }
 ```
 
@@ -31,8 +31,17 @@ import {
 ```
 
 <Aside type="tip">
-  All 11 packages compile with `--deny-warn` and pass unit tests across all four MoonBit backends: `wasm-gc`, `wasm`, `js`, and `native`.
+  All **31 packages** compile with `--deny-warn` and pass unit tests across all four MoonBit backends: `wasm-gc`, `wasm`, `js`, and `native` (with optional runtime-loaded OpenBLAS/LAPACK/Accelerate and WebGPU compute + multi-threaded SIMD CPU fallback on `native`).
 </Aside>
+
+## What's New in v1.0.0
+
+- **GPU & WebGPU Compute (`gpu` + `web/moonsci_webgpu_bridge.js`)**: **42 WGSL compute shaders** (dense/batched GEMM, NN forward/backward + AdamW, 2D/3D PDEs including FDTD & phase-field, batched 1D/2D/3D complex & real FFTs, MD/MCMC/PCG32, CSR SpMV + CG/BiCGSTAB + mixed-precision `f64` refinement), **multi-pass command batching** (`begin_batch` / `end_batch` / `with_batch`), **double-float GPU emulation** (`GpuDoubleFloatBuffer`, `df_axpy`, `df_matmul`, `df_heat2d_steps` for ~13–14 digit accuracy on `f32` GPUs), **multi-threaded SIMD CPU fallback** (`pthreads` + AVX-512/AVX2+FMA on `native`), and a zero-dependency **browser/Deno WebGPU bridge** (`web/moonsci_webgpu_bridge.js`, `MoonSciWebGpuBridge`).
+- **Linear Algebra (`linalg`)**: Randomized SVD (`rsvd`) and generalized real Schur decomposition (`qz`).
+- **Signal & Image Processing (`signal`)**: Unevenly sampled Lomb–Scargle periodogram (`lomb_scargle`), Greengard–Lee 1D NUFFT (`nufft1d_type1`, `nufft1d_type2`), and 2D morphology & segmentation (`erode2d`, `dilate2d`, `opening2d`, `closing2d`, `otsu_threshold`, `connected_components2d`).
+- **Bayesian Modeling & Optimization (`bayes`)**: $O(N M^2 + M^3)$ inducing-point `SparseGaussianProcess` (`fit`, `fit_kmeans`), Constrained BO via Expected Feasible Improvement (`constrained_bo`), and Kriging Believer parallel batch BO (`suggest_batch_kriging_believer`).
+- **Statistical Inference (`stats`)**: Benjamini–Hochberg FDR (`adjust_pvalues_bh`), Holm–Bonferroni FWER (`adjust_pvalues_holm`), and Bias-Corrected & Accelerated bootstrap confidence intervals (`bootstrap_bca_ci`).
+- **Binary Scientific I/O (`io`)**: Pure MoonBit HuggingFace `.safetensors` (`encode_safetensors` / `decode_safetensors`) and NumPy `.npz` ZIP archives (`encode_npz` / `decode_npz`, `encode_npz_matrices` / `decode_npz_matrices`, `crc32`).
 
 ## 5-Minute End-to-End Example
 
@@ -77,6 +86,19 @@ fn run_spectroscopy_pipeline() -> Unit raise @numeric.NumericError {
   let res = @fit.fit(model, x, raw, params)
   println("Converged: \{res.converged}, R^2 = \{res.r_squared}, reduced chi^2 = \{res.reduced_chi_sq}")
 }
+```
+
+## Browser & Deno WebGPU Quick Start (v1.0.0)
+
+When targeting `js` or `wasm-gc` in a browser or Deno, use the zero-dependency ES module [`web/moonsci_webgpu_bridge.js`](https://github.com/ks250206/moonScienceCore/blob/main/web/moonsci_webgpu_bridge.js) to execute any of the 42 WGSL shaders exported by `@gpu.wgsl_shader(name)` directly on `navigator.gpu`:
+
+```js
+import { MoonSciWebGpuBridge } from './web/moonsci_webgpu_bridge.js';
+
+const gpu = await MoonSciWebGpuBridge.create();
+// Pass any WGSL source obtained from @gpu.wgsl_shader("heat2d_step")
+const finalBuf = gpu.dispatchPingPong('heat2d_step', wgslSource, bufA, bufB, uniformBuf, 200, [gx, gy, 1]);
+const field = await gpu.readFloat32(finalBuf, nx * ny);
 ```
 
 ## Building & Running Tests Locally
