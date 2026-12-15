@@ -41,28 +41,29 @@ fn is_5smooth(n : Int) -> Bool {
 }
 
 ///|
-/// Stockham auto-sort mixed-radix 2/3/4/5 FFT on split `FixedArray[Double]` buffers `(re, im)`.
-/// Unscaled on inverse; requires `is_5smooth(n)` and `n >= 2`.
-fn fft_stockham_5smooth_split(
-  re : FixedArray[Double],
-  im : FixedArray[Double],
-  n : Int,
-  inverse : Bool,
-) -> Unit {
-  let sign = if inverse { 1.0 } else { -1.0 }
-  let tmp_re = FixedArray::make(n, 0.0)
-  let tmp_im = FixedArray::make(n, 0.0)
-  let mut src_re = re
-  let mut src_im = im
-  let mut dst_re = tmp_re
-  let mut dst_im = tmp_im
+priv struct StockhamStage {
+  r : Int
+  s : Int
+  m : Int
+  w_re : FixedArray[Double]
+  w_im : FixedArray[Double]
+}
+
+///|
+priv struct StockhamPlan {
+  stages : Array[StockhamStage]
+  tmp_re : FixedArray[Double]
+  tmp_im : FixedArray[Double]
+}
+
+///|
+let cached_stockham_plans : Map[Int, StockhamPlan] = Map([])
+
+///|
+fn build_stockham_plan(n : Int) -> StockhamPlan {
+  let stages : Array[StockhamStage] = []
   let mut s = 1
   let mut rem = n
-  let s3 = sign * 0.86602540378443864676372317075294
-  let c5_1 = 0.30901699437494742410229341718282
-  let c5_2 = -0.80901699437494742410229341718282
-  let s5_1 = sign * 0.95105651629515357211643933337938
-  let s5_2 = sign * 0.58778525229247312916870595463907
   while rem > 1 {
     let r = if rem % 4 == 0 {
       4
@@ -75,27 +76,86 @@ fn fft_stockham_5smooth_split(
     }
     let m = rem / r
     let rs = r * s
-    let ms = m * s
-    let ang_step = sign * @numeric.TAU / rs.to_double()
-    let step_c = @math.cos(ang_step)
-    let step_s = @math.sin(ang_step)
-    let mut w1r = 1.0
-    let mut w1i = 0.0
-    if r == 2 {
-      for j = 0; j < s; j = j + 1 {
-        if j > 0 {
-          if (j & 63) == 0 {
-            let a = ang_step * j.to_double()
-            w1r = @math.cos(a)
-            w1i = @math.sin(a)
-          } else {
-            let nr = w1r * step_c - w1i * step_s
-            w1i = w1r * step_s + w1i * step_c
-            w1r = nr
-          }
+    let w_re = FixedArray::make(s, 1.0)
+    let w_im = FixedArray::make(s, 0.0)
+    if s > 1 {
+      let ang_step = -@numeric.TAU / rs.to_double()
+      for j = 1; j < s; j = j + 1 {
+        let a = ang_step * j.to_double()
+        w_re.unsafe_set(j, @math.cos(a))
+        w_im.unsafe_set(j, @math.sin(a))
+      }
+    }
+    stages.push({ r, s, m, w_re, w_im })
+    s = rs
+    rem = m
+  }
+  {
+    stages,
+    tmp_re: FixedArray::make(n, 0.0),
+    tmp_im: FixedArray::make(n, 0.0),
+  }
+}
+
+///|
+fn get_stockham_plan(n : Int) -> StockhamPlan {
+  if n <= 16384 {
+    match cached_stockham_plans.get(n) {
+      Some(p) => p
+      None => {
+        if cached_stockham_plans.length() >= 16 {
+          cached_stockham_plans.clear()
         }
-        for q = 0; q < m; q = q + 1 {
-          let i0 = q * s + j
+        let p = build_stockham_plan(n)
+        cached_stockham_plans.set(n, p)
+        p
+      }
+    }
+  } else {
+    build_stockham_plan(n)
+  }
+}
+
+///|
+/// Stockham auto-sort mixed-radix 2/3/4/5 FFT on split `FixedArray[Double]` buffers `(re, im)`.
+/// Uses cached stage twiddles and reusable scratch buffers (zero trig calls, zero allocations).
+/// Unscaled on inverse; requires `is_5smooth(n)` and `n >= 2`.
+fn fft_stockham_5smooth_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  n : Int,
+  inverse : Bool,
+) -> Unit {
+  let plan = get_stockham_plan(n)
+  let sign = if inverse { 1.0 } else { -1.0 }
+  let w_sign = if inverse { -1.0 } else { 1.0 }
+  let mut src_re = re
+  let mut src_im = im
+  let mut dst_re = plan.tmp_re
+  let mut dst_im = plan.tmp_im
+  let s3 = sign * 0.86602540378443864676372317075294
+  let c5_1 = 0.30901699437494742410229341718282
+  let c5_2 = -0.80901699437494742410229341718282
+  let s5_1 = sign * 0.95105651629515357211643933337938
+  let s5_2 = sign * 0.58778525229247312916870595463907
+  let n_stages = plan.stages.length()
+  for st_idx = 0; st_idx < n_stages; st_idx = st_idx + 1 {
+    let st = plan.stages.unsafe_get(st_idx)
+    let r = st.r
+    let s = st.s
+    let m = st.m
+    let rs = r * s
+    let ms = m * s
+    let w_re = st.w_re
+    let w_im = st.w_im
+    if r == 2 {
+      for q = 0; q < m; q = q + 1 {
+        let i_base = q * s
+        let o_base = q * rs
+        for j = 0; j < s; j = j + 1 {
+          let w1r = w_re.unsafe_get(j)
+          let w1i = w_sign * w_im.unsafe_get(j)
+          let i0 = i_base + j
           let i1 = i0 + ms
           let a0r = src_re.unsafe_get(i0)
           let a0i = src_im.unsafe_get(i0)
@@ -103,7 +163,7 @@ fn fft_stockham_5smooth_split(
           let x1i = src_im.unsafe_get(i1)
           let a1r = x1r * w1r - x1i * w1i
           let a1i = x1r * w1i + x1i * w1r
-          let o0 = q * rs + j
+          let o0 = o_base + j
           let o1 = o0 + s
           dst_re.unsafe_set(o0, a0r + a1r)
           dst_im.unsafe_set(o0, a0i + a1i)
@@ -116,24 +176,17 @@ fn fft_stockham_5smooth_split(
       let ms3 = ms + ms2
       let s2 = s << 1
       let s3_off = s + s2
-      for j = 0; j < s; j = j + 1 {
-        if j > 0 {
-          if (j & 63) == 0 {
-            let a = ang_step * j.to_double()
-            w1r = @math.cos(a)
-            w1i = @math.sin(a)
-          } else {
-            let nr = w1r * step_c - w1i * step_s
-            w1i = w1r * step_s + w1i * step_c
-            w1r = nr
-          }
-        }
-        let w2r = w1r * w1r - w1i * w1i
-        let w2i = 2.0 * w1r * w1i
-        let w3r = w1r * w2r - w1i * w2i
-        let w3i = w1r * w2i + w1i * w2r
-        for q = 0; q < m; q = q + 1 {
-          let i0 = q * s + j
+      for q = 0; q < m; q = q + 1 {
+        let i_base = q * s
+        let o_base = q * rs
+        for j = 0; j < s; j = j + 1 {
+          let w1r = w_re.unsafe_get(j)
+          let w1i = w_sign * w_im.unsafe_get(j)
+          let w2r = w1r * w1r - w1i * w1i
+          let w2i = 2.0 * w1r * w1i
+          let w3r = w1r * w2r - w1i * w2i
+          let w3i = w1r * w2i + w1i * w2r
+          let i0 = i_base + j
           let a0r = src_re.unsafe_get(i0)
           let a0i = src_im.unsafe_get(i0)
           let x1r = src_re.unsafe_get(i0 + ms)
@@ -158,7 +211,7 @@ fn fft_stockham_5smooth_split(
           let t3i = a1i - a3i
           let jt3r = -sign * t3i
           let jt3i = sign * t3r
-          let o0 = q * rs + j
+          let o0 = o_base + j
           dst_re.unsafe_set(o0, t0r + t2r)
           dst_im.unsafe_set(o0, t0i + t2i)
           dst_re.unsafe_set(o0 + s, t1r + jt3r)
@@ -172,22 +225,15 @@ fn fft_stockham_5smooth_split(
     } else if r == 3 {
       let ms2 = ms << 1
       let s2 = s << 1
-      for j = 0; j < s; j = j + 1 {
-        if j > 0 {
-          if (j & 63) == 0 {
-            let a = ang_step * j.to_double()
-            w1r = @math.cos(a)
-            w1i = @math.sin(a)
-          } else {
-            let nr = w1r * step_c - w1i * step_s
-            w1i = w1r * step_s + w1i * step_c
-            w1r = nr
-          }
-        }
-        let w2r = w1r * w1r - w1i * w1i
-        let w2i = 2.0 * w1r * w1i
-        for q = 0; q < m; q = q + 1 {
-          let i0 = q * s + j
+      for q = 0; q < m; q = q + 1 {
+        let i_base = q * s
+        let o_base = q * rs
+        for j = 0; j < s; j = j + 1 {
+          let w1r = w_re.unsafe_get(j)
+          let w1i = w_sign * w_im.unsafe_get(j)
+          let w2r = w1r * w1r - w1i * w1i
+          let w2i = 2.0 * w1r * w1i
+          let i0 = i_base + j
           let a0r = src_re.unsafe_get(i0)
           let a0i = src_im.unsafe_get(i0)
           let x1r = src_re.unsafe_get(i0 + ms)
@@ -206,7 +252,7 @@ fn fft_stockham_5smooth_split(
           let m1i = a0i - 0.5 * t1i
           let m2r = -s3 * t2i
           let m2i = s3 * t2r
-          let o0 = q * rs + j
+          let o0 = o_base + j
           dst_re.unsafe_set(o0, a0r + t1r)
           dst_im.unsafe_set(o0, a0i + t1i)
           dst_re.unsafe_set(o0 + s, m1r + m2r)
@@ -223,26 +269,19 @@ fn fft_stockham_5smooth_split(
       let s2 = s << 1
       let s3_off = s + s2
       let s4 = s2 << 1
-      for j = 0; j < s; j = j + 1 {
-        if j > 0 {
-          if (j & 63) == 0 {
-            let a = ang_step * j.to_double()
-            w1r = @math.cos(a)
-            w1i = @math.sin(a)
-          } else {
-            let nr = w1r * step_c - w1i * step_s
-            w1i = w1r * step_s + w1i * step_c
-            w1r = nr
-          }
-        }
-        let w2r = w1r * w1r - w1i * w1i
-        let w2i = 2.0 * w1r * w1i
-        let w3r = w1r * w2r - w1i * w2i
-        let w3i = w1r * w2i + w1i * w2r
-        let w4r = w2r * w2r - w2i * w2i
-        let w4i = 2.0 * w2r * w2i
-        for q = 0; q < m; q = q + 1 {
-          let i0 = q * s + j
+      for q = 0; q < m; q = q + 1 {
+        let i_base = q * s
+        let o_base = q * rs
+        for j = 0; j < s; j = j + 1 {
+          let w1r = w_re.unsafe_get(j)
+          let w1i = w_sign * w_im.unsafe_get(j)
+          let w2r = w1r * w1r - w1i * w1i
+          let w2i = 2.0 * w1r * w1i
+          let w3r = w1r * w2r - w1i * w2i
+          let w3i = w1r * w2i + w1i * w2r
+          let w4r = w2r * w2r - w2i * w2i
+          let w4i = 2.0 * w2r * w2i
+          let i0 = i_base + j
           let a0r = src_re.unsafe_get(i0)
           let a0i = src_im.unsafe_get(i0)
           let x1r = src_re.unsafe_get(i0 + ms)
@@ -277,7 +316,7 @@ fn fft_stockham_5smooth_split(
           let u1i = s5_1 * t3r + s5_2 * t4r
           let u2r = -(s5_2 * t3i - s5_1 * t4i)
           let u2i = s5_2 * t3r - s5_1 * t4r
-          let o0 = q * rs + j
+          let o0 = o_base + j
           dst_re.unsafe_set(o0, a0r + t1r + t2r)
           dst_im.unsafe_set(o0, a0i + t1i + t2i)
           dst_re.unsafe_set(o0 + s, m1r + u1r)
@@ -297,8 +336,6 @@ fn fft_stockham_5smooth_split(
     let ti = src_im
     src_im = dst_im
     dst_im = ti
-    s = rs
-    rem = m
   }
   if !physical_equal(src_re, re) {
     for i = 0; i < n; i = i + 1 {
@@ -309,82 +346,121 @@ fn fft_stockham_5smooth_split(
 }
 
 ///|
+priv struct BluesteinPlan {
+  m : Int
+  pow2_plan : FftPlan
+  ch_re : FixedArray[Double]
+  ch_im : FixedArray[Double]
+  b_hat_re : FixedArray[Double]
+  b_hat_im : FixedArray[Double]
+  a_re : FixedArray[Double]
+  a_im : FixedArray[Double]
+}
+
+///|
+let cached_bluestein_plans : Map[Int, BluesteinPlan] = Map([])
+
+///|
+fn build_bluestein_plan(n : Int) -> BluesteinPlan {
+  let m = next_pow2(2 * n - 1)
+  let ch_re = FixedArray::make(n, 0.0)
+  let ch_im = FixedArray::make(n, 0.0)
+  let two_n = (2 * n).to_int64()
+  let pi_over_n = -@numeric.PI / n.to_double()
+  for k = 0; k < n; k = k + 1 {
+    let kk = (k.to_int64() * k.to_int64() % two_n).to_double()
+    let a = pi_over_n * kk
+    ch_re.unsafe_set(k, @math.cos(a))
+    ch_im.unsafe_set(k, @math.sin(a))
+  }
+  let pow2_plan = get_cached_plan(m)
+  let br = pow2_plan.bitrev
+  let b_hat_re = FixedArray::make(m, 0.0)
+  let b_hat_im = FixedArray::make(m, 0.0)
+  b_hat_re.unsafe_set(br.unsafe_get(0), ch_re.unsafe_get(0))
+  b_hat_im.unsafe_set(br.unsafe_get(0), -ch_im.unsafe_get(0))
+  for k = 1; k < n; k = k + 1 {
+    let wr = ch_re.unsafe_get(k)
+    let wi = -ch_im.unsafe_get(k)
+    let j1 = br.unsafe_get(k)
+    let j2 = br.unsafe_get(m - k)
+    b_hat_re.unsafe_set(j1, wr)
+    b_hat_im.unsafe_set(j1, wi)
+    b_hat_re.unsafe_set(j2, wr)
+    b_hat_im.unsafe_set(j2, wi)
+  }
+  pow2_plan.exec_bitrev_split_fwd(b_hat_re, b_hat_im)
+  {
+    m,
+    pow2_plan,
+    ch_re,
+    ch_im,
+    b_hat_re,
+    b_hat_im,
+    a_re: FixedArray::make(m, 0.0),
+    a_im: FixedArray::make(m, 0.0),
+  }
+}
+
+///|
+fn get_bluestein_plan(n : Int) -> BluesteinPlan {
+  if n <= 16384 {
+    match cached_bluestein_plans.get(n) {
+      Some(p) => p
+      None => {
+        if cached_bluestein_plans.length() >= 16 {
+          cached_bluestein_plans.clear()
+        }
+        let p = build_bluestein_plan(n)
+        cached_bluestein_plans.set(n, p)
+        p
+      }
+    }
+  } else {
+    build_bluestein_plan(n)
+  }
+}
+
+///|
 /// Fast split-buffer Bluestein Chirp-Z FFT for arbitrary length `n` in O(N log N).
-/// Uses a single cached power-of-2 `FftPlan` and reset-every-32 multiplicative chirp recurrence.
+/// Caches chirp table `ch_re/im` and pre-transformed kernel `b_hat_re/im`, cutting
+/// each call from 3 FFTs to 2 FFTs with zero trig recomputations and zero allocations.
 fn fft_bluestein_split(
   re : FixedArray[Double],
   im : FixedArray[Double],
   n : Int,
   inverse : Bool,
 ) -> Unit {
-  let m = next_pow2(2 * n - 1)
-  let sign = if inverse { 1.0 } else { -1.0 }
-  let ch_re = FixedArray::make(n, 0.0)
-  let ch_im = FixedArray::make(n, 0.0)
-  let two_n = (2 * n).to_int64()
-  let pi_over_n = sign * @numeric.PI / n.to_double()
-  let step_ang = sign * @numeric.TAU / n.to_double()
-  let step_c = @math.cos(step_ang)
-  let step_s = @math.sin(step_ang)
-  let mut cr = 1.0
-  let mut ci = 0.0
-  let mut dr = @math.cos(pi_over_n)
-  let mut di = @math.sin(pi_over_n)
-  for k = 0; k < n; k = k + 1 {
-    if k > 0 && (k & 31) == 0 {
-      let kk = (k.to_int64() * k.to_int64() % two_n).to_double()
-      let a = pi_over_n * kk
-      cr = @math.cos(a)
-      ci = @math.sin(a)
-      let d_idx = ((2 * k + 1).to_int64() % two_n).to_double()
-      let da = pi_over_n * d_idx
-      dr = @math.cos(da)
-      di = @math.sin(da)
-    }
-    ch_re.unsafe_set(k, cr)
-    ch_im.unsafe_set(k, ci)
-    let ncr = cr * dr - ci * di
-    ci = cr * di + ci * dr
-    cr = ncr
-    let ndr = dr * step_c - di * step_s
-    di = dr * step_s + di * step_c
-    dr = ndr
-  }
-  let plan = get_cached_plan(m)
+  let bp = get_bluestein_plan(n)
+  let m = bp.m
+  let plan = bp.pow2_plan
   let br = plan.bitrev
-  let a_re = FixedArray::make(m, 0.0)
-  let a_im = FixedArray::make(m, 0.0)
-  let b_re = FixedArray::make(m, 0.0)
-  let b_im = FixedArray::make(m, 0.0)
+  let ch_re = bp.ch_re
+  let ch_im = bp.ch_im
+  let b_hat_re = bp.b_hat_re
+  let b_hat_im = bp.b_hat_im
+  let a_re = bp.a_re
+  let a_im = bp.a_im
+  let sgn = if inverse { -1.0 } else { 1.0 }
+  for k = 0; k < m; k = k + 1 {
+    a_re.unsafe_set(k, 0.0)
+    a_im.unsafe_set(k, 0.0)
+  }
   for k = 0; k < n; k = k + 1 {
     let xr = re.unsafe_get(k)
     let xi = im.unsafe_get(k)
     let wr = ch_re.unsafe_get(k)
-    let wi = ch_im.unsafe_get(k)
+    let wi = sgn * ch_im.unsafe_get(k)
     let j = br.unsafe_get(k)
     a_re.unsafe_set(j, xr * wr - xi * wi)
     a_im.unsafe_set(j, xr * wi + xi * wr)
   }
-  b_re.unsafe_set(br.unsafe_get(0), ch_re.unsafe_get(0))
-  b_im.unsafe_set(br.unsafe_get(0), -ch_im.unsafe_get(0))
-  for k = 1; k < n; k = k + 1 {
-    let wr = ch_re.unsafe_get(k)
-    let wi = -ch_im.unsafe_get(k)
-    let j1 = br.unsafe_get(k)
-    let j2 = br.unsafe_get(m - k)
-    b_re.unsafe_set(j1, wr)
-    b_im.unsafe_set(j1, wi)
-    b_re.unsafe_set(j2, wr)
-    b_im.unsafe_set(j2, wi)
-  }
   plan.exec_bitrev_split_fwd(a_re, a_im)
-  plan.exec_bitrev_split_fwd(b_re, b_im)
-  // Multiply a * b and bit-reverse directly into b for inverse FFT
   for k = 0; k < m; k = k + 1 {
     let ar = a_re.unsafe_get(k)
     let ai = a_im.unsafe_get(k)
-    let bkr = b_re.unsafe_get(k)
-    let bki = b_im.unsafe_get(k)
+    let bkr = b_hat_re.unsafe_get(k)
+    let bki = sgn * b_hat_im.unsafe_get(k)
     a_re.unsafe_set(k, ar * bkr - ai * bki)
     a_im.unsafe_set(k, ar * bki + ai * bkr)
   }
@@ -394,7 +470,7 @@ fn fft_bluestein_split(
     let ar = a_re.unsafe_get(k) * inv_m
     let ai = a_im.unsafe_get(k) * inv_m
     let wr = ch_re.unsafe_get(k)
-    let wi = ch_im.unsafe_get(k)
+    let wi = sgn * ch_im.unsafe_get(k)
     re.unsafe_set(k, ar * wr - ai * wi)
     im.unsafe_set(k, ar * wi + ai * wr)
   }

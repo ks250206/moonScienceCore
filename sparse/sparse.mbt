@@ -410,19 +410,11 @@ fn csr_mat_vec_slice_into(
   let indices = a.indices
   let values = a.values
   for i = 0; i < m; i = i + 1 {
-    let mut k = indptr.unsafe_get(i)
+    let start = indptr.unsafe_get(i)
     let end = indptr.unsafe_get(i + 1)
     let mut s = 0.0
-    while k + 3 < end {
-      s += values.unsafe_get(k) * x.unsafe_get(x_off + indices.unsafe_get(k)) +
-        values.unsafe_get(k + 1) * x.unsafe_get(x_off + indices.unsafe_get(k + 1)) +
-        values.unsafe_get(k + 2) * x.unsafe_get(x_off + indices.unsafe_get(k + 2)) +
-        values.unsafe_get(k + 3) * x.unsafe_get(x_off + indices.unsafe_get(k + 3))
-      k += 4
-    }
-    while k < end {
+    for k = start; k < end; k = k + 1 {
       s += values.unsafe_get(k) * x.unsafe_get(x_off + indices.unsafe_get(k))
-      k += 1
     }
     y.unsafe_set(i, s)
   }

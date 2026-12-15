@@ -897,27 +897,109 @@ pub fn l_bfgs_b(
 }
 
 ///|
+/// Writes effective positive per-coordinate scales into `out` (zero allocation).
+fn effective_scales_into(
+  x : Array[Double],
+  x_scale : Array[Double]?,
+  out : Array[Double],
+) -> Unit {
+  let n = x.length()
+  match x_scale {
+    Some(s) => {
+      let slen = s.length()
+      for col = 0; col < n; col = col + 1 {
+        let v = if col < slen {
+          let sc = s.unsafe_get(col)
+          if @numeric.is_finite(sc) && sc.abs() > 0.0 {
+            sc.abs()
+          } else {
+            let ax = x.unsafe_get(col).abs()
+            if ax > 0.0 { ax } else { 1.0 }
+          }
+        } else {
+          let ax = x.unsafe_get(col).abs()
+          if ax > 0.0 { ax } else { 1.0 }
+        }
+        out.unsafe_set(col, v)
+      }
+    }
+    None =>
+      for col = 0; col < n; col = col + 1 {
+        let ax = x.unsafe_get(col).abs()
+        out.unsafe_set(col, if ax > 0.0 { ax } else { 1.0 })
+      }
+  }
+}
+
+///|
 /// Computes effective positive per-coordinate scales for FD stepping and scaled step norms.
 fn effective_scales(
   x : Array[Double],
   x_scale : Array[Double]?,
 ) -> Array[Double] {
+  let out = Array::make(x.length(), 1.0)
+  effective_scales_into(x, x_scale, out)
+  out
+}
+
+///|
+/// Writes projected gradient into `pg` using pre-extracted flat bounds (zero allocation).
+fn projected_gradient_flat_into(
+  x : Array[Double],
+  g : Array[Double],
+  has_bounds : Bool,
+  lo_has : FixedArray[Bool],
+  lo_val : FixedArray[Double],
+  hi_has : FixedArray[Bool],
+  hi_val : FixedArray[Double],
+  pg : Array[Double],
+) -> Unit {
   let n = x.length()
-  Array::makei(n, fn(col) {
-    match x_scale {
-      Some(s) =>
-        if col < s.length() && @numeric.is_finite(s[col]) && s[col].abs() > 0.0 {
-          s[col].abs()
-        } else {
-          let ax = x[col].abs()
-          if ax > 0.0 { ax } else { 1.0 }
-        }
-      None => {
-        let ax = x[col].abs()
-        if ax > 0.0 { ax } else { 1.0 }
-      }
+  if !has_bounds {
+    for i = 0; i < n; i = i + 1 {
+      pg.unsafe_set(i, g.unsafe_get(i))
     }
-  })
+    return
+  }
+  for i = 0; i < n; i = i + 1 {
+    let xi = x.unsafe_get(i)
+    let gi = g.unsafe_get(i)
+    let blocked_lo = lo_has.unsafe_get(i) && xi <= lo_val.unsafe_get(i) && gi > 0.0
+    let blocked_hi = hi_has.unsafe_get(i) && xi >= hi_val.unsafe_get(i) && gi < 0.0
+    pg.unsafe_set(i, if blocked_lo || blocked_hi { 0.0 } else { gi })
+  }
+}
+
+///|
+/// Extracts flat bound arrays `(has_bounds, lo_has, lo_val, hi_has, hi_val)` once outside solver loops.
+fn extract_flat_bounds(
+  bnd : Bounds,
+  n : Int,
+) -> (Bool, FixedArray[Bool], FixedArray[Double], FixedArray[Bool], FixedArray[Double]) {
+  let lo_has = FixedArray::make(n, false)
+  let lo_val = FixedArray::make(n, 0.0)
+  let hi_has = FixedArray::make(n, false)
+  let hi_val = FixedArray::make(n, 0.0)
+  let mut has_bounds = false
+  for i = 0; i < n; i = i + 1 {
+    match bnd.lower[i] {
+      Some(lo) => {
+        lo_has.unsafe_set(i, true)
+        lo_val.unsafe_set(i, lo)
+        has_bounds = true
+      }
+      None => ()
+    }
+    match bnd.upper[i] {
+      Some(hi) => {
+        hi_has.unsafe_set(i, true)
+        hi_val.unsafe_set(i, hi)
+        has_bounds = true
+      }
+      None => ()
+    }
+  }
+  (has_bounds, lo_has, lo_val, hi_has, hi_val)
 }
 
 ///|
@@ -933,40 +1015,42 @@ fn scaled_vec_norm(v : Array[Double], s : Array[Double]) -> Double {
 }
 
 ///|
-/// MINPACK scale-invariant cosine optimality criterion:
-/// `max_k |pg_k| / (||sqrt(W) J_{:,k}||_2 * ||sqrt(W) r||_2)`.
+/// MINPACK scale-invariant cosine optimality criterion in O(m + n) time by reading
+/// `||sqrt(W) J_{:,k}||_2^2 = A[k, k]` directly from the already-assembled normal matrix `a_raw`.
 fn compute_cosine_grad_norm(
-  j_mat : @matrix.Matrix,
+  a_raw : FixedArray[Double],
   weights : Array[Double],
   r : Array[Double],
   pg : Array[Double],
+  is_linear : Bool,
 ) -> Double {
   let m = r.length()
   let n = pg.length()
   let mut r_sq = 0.0
-  for i = 0; i < m; i = i + 1 {
-    let ri = r.unsafe_get(i)
-    r_sq += weights.unsafe_get(i) * ri * ri
+  if is_linear {
+    for i = 0; i < m; i = i + 1 {
+      let ri = r.unsafe_get(i)
+      r_sq += ri * ri
+    }
+  } else {
+    for i = 0; i < m; i = i + 1 {
+      let ri = r.unsafe_get(i)
+      r_sq += weights.unsafe_get(i) * ri * ri
+    }
   }
   let r_norm = r_sq.sqrt()
   if r_norm <= 0.0 {
     return 0.0
   }
-  let j_raw = j_mat.raw_data()
   let mut max_cos = 0.0
   for col = 0; col < n; col = col + 1 {
     let pgk = pg.unsafe_get(col).abs()
     if pgk == 0.0 {
       continue
     }
-    let mut col_sq = 0.0
-    for i = 0; i < m; i = i + 1 {
-      let jic = j_raw.unsafe_get(i * n + col)
-      col_sq += weights.unsafe_get(i) * jic * jic
-    }
-    let col_norm = col_sq.sqrt()
-    if col_norm > 0.0 {
-      let c = pgk / (col_norm * r_norm)
+    let col_sq = a_raw.unsafe_get(col * n + col)
+    if col_sq > 0.0 {
+      let c = pgk / (col_sq.sqrt() * r_norm)
       if c > max_cos {
         max_cos = c
       }
@@ -1024,14 +1108,14 @@ fn eval_jacobian_bounded(
         if lo_ok && hi_ok {
           // Central difference strictly inside bounds
           xp.unsafe_set(col, xj + h_mag)
-          let rp = residual_fn(xp)
+          let rp = residual_fn(xp.copy())
           if rp.length() != m {
             raise @numeric.InvalidDimension(
               "residual_fn returned length \{rp.length()}, expected \{m}",
             )
           }
           xp.unsafe_set(col, xj - h_mag)
-          let rm = residual_fn(xp)
+          let rm = residual_fn(xp.copy())
           if rm.length() != m {
             raise @numeric.InvalidDimension(
               "residual_fn returned length \{rm.length()}, expected \{m}",
@@ -1048,7 +1132,7 @@ fn eval_jacobian_bounded(
         } else if hi_ok {
           // Forward difference (at lower bound)
           xp.unsafe_set(col, xj + h_mag)
-          let rp = residual_fn(xp)
+          let rp = residual_fn(xp.copy())
           if rp.length() != m {
             raise @numeric.InvalidDimension(
               "residual_fn returned length \{rp.length()}, expected \{m}",
@@ -1065,7 +1149,7 @@ fn eval_jacobian_bounded(
         } else if lo_ok {
           // Backward difference (at upper bound)
           xp.unsafe_set(col, xj - h_mag)
-          let rm = residual_fn(xp)
+          let rm = residual_fn(xp.copy())
           if rm.length() != m {
             raise @numeric.InvalidDimension(
               "residual_fn returned length \{rm.length()}, expected \{m}",
@@ -1133,20 +1217,33 @@ fn eval_jacobian_bounded(
 }
 
 ///|
-/// Computes robust least-squares cost `0.5 * sum rho(r_i^2)` and IRLS weights `w_i = rho'(r_i^2)`.
-fn compute_cost_and_weights(
+/// Computes robust least-squares cost `0.5 * sum rho(r_i^2)` and writes IRLS weights into `w`
+/// (with fast path for `LossFunction::Linear` where `w_i == 1.0` identically).
+fn compute_cost_and_weights_into(
   r : Array[Double],
   loss : LossFunction,
-) -> (Double, Array[Double]) {
+  w : Array[Double],
+) -> Double {
   let m = r.length()
-  let w = Array::make(m, 1.0)
   let mut cost = 0.0
-  for i = 0; i < m; i = i + 1 {
-    let (rho, d_rho) = eval_loss(loss, r[i] * r[i])
-    cost += 0.5 * rho
-    w[i] = d_rho
+  match loss {
+    Linear => {
+      for i = 0; i < m; i = i + 1 {
+        let ri = r.unsafe_get(i)
+        cost += ri * ri
+      }
+      0.5 * cost
+    }
+    _ => {
+      for i = 0; i < m; i = i + 1 {
+        let ri = r.unsafe_get(i)
+        let (rho, d_rho) = eval_loss(loss, ri * ri)
+        cost += 0.5 * rho
+        w.unsafe_set(i, d_rho)
+      }
+      cost
+    }
   }
-  (cost, w)
 }
 
 ///|
@@ -1181,6 +1278,11 @@ pub fn levenberg_marquardt(
     }
     None => Bounds::unbounded(n)
   }
+  let (has_bounds, lo_has, lo_val, hi_has, hi_val) = extract_flat_bounds(bnd, n)
+  let is_linear = match loss {
+    Linear => true
+    _ => false
+  }
   let mut x = project_bounds(x0, bnd)
   let mut r = residual_fn(x)
   let m = r.length()
@@ -1192,9 +1294,10 @@ pub fn levenberg_marquardt(
       raise @numeric.InvalidInput("levenberg_marquardt: initial residual contains NaN or Inf")
     }
   }
-  let (init_cost, init_w) = compute_cost_and_weights(r, loss)
+  let mut weights = Array::make(m, 1.0)
+  let mut w_cand = if is_linear { weights } else { Array::make(m, 1.0) }
+  let init_cost = compute_cost_and_weights_into(r, loss, weights)
   let mut cost = init_cost
-  let mut weights = init_w
   let mut j_mat = eval_jacobian_bounded(residual_fn, jac, x, r, bnd, x_scale)
   let mut n_fev = 1
   let mut n_jev = 1
@@ -1206,20 +1309,24 @@ pub fn levenberg_marquardt(
   let mut grad_norm = 0.0
   let mut cos_grad = 0.0
 
-  // Reusable workspace buffers for normal equations & in-place Cholesky solve
+  // Reusable workspace buffers hoisted outside the LM while loop
   let a_raw = FixedArray::make(n * n, 0.0)
   let l_work = FixedArray::make(n * n, 0.0)
   let y_work = FixedArray::make(n, 0.0)
   let g = Array::make(n, 0.0)
+  let pg = Array::make(n, 0.0)
+  let scales = Array::make(n, 1.0)
+  let raw_step = Array::make(n, 0.0)
+  let mut cand = Array::make(n, 0.0)
+  let actual_step = Array::make(n, 0.0)
   let diag_scale = FixedArray::make(n, 1.0)
-  let solve_spd_in_place = fn(lam : Double) -> Array[Double]? {
-    // Factor (A + lam * diag_scale) = L * L^T into l_work (zero Matrix allocations)
-    // Pivot check is per-diagonal relative so mixed-scale variables (e.g. 1e-6 vs 1) never falsely fail.
+  let solve_spd_in_place = fn(lam : Double) -> Bool {
+    // Factor (A + lam * diag_scale) = L * L^T into l_work (zero allocations)
     for i = 0; i < n; i = i + 1 {
       let ri = i * n
       let di = a_raw.unsafe_get(ri + i) + lam * diag_scale.unsafe_get(i)
       if di <= 0.0 || !@numeric.is_finite(di) {
-        return None
+        return false
       }
       let piv_floor = @cmp.maximum(1.0e-14 * di, 1.0e-300)
       for j = 0; j <= i; j = j + 1 {
@@ -1233,7 +1340,7 @@ pub fn levenberg_marquardt(
         }
         if i == j {
           if s <= piv_floor || !@numeric.is_finite(s) {
-            return None
+            return false
           }
           l_work.unsafe_set(ri + i, s.sqrt())
         } else {
@@ -1250,16 +1357,15 @@ pub fn levenberg_marquardt(
       }
       y_work.unsafe_set(i, s / l_work.unsafe_get(ri + i))
     }
-    // Backward solve L^T * step = y
-    let step = Array::make(n, 0.0)
+    // Backward solve L^T * raw_step = y
     for i = n - 1; i >= 0; i = i - 1 {
       let mut s = y_work.unsafe_get(i)
       for j = i + 1; j < n; j = j + 1 {
-        s -= l_work.unsafe_get(j * n + i) * step.unsafe_get(j)
+        s -= l_work.unsafe_get(j * n + i) * raw_step.unsafe_get(j)
       }
-      step.unsafe_set(i, s / l_work.unsafe_get(i * n + i))
+      raw_step.unsafe_set(i, s / l_work.unsafe_get(i * n + i))
     }
-    Some(step)
+    true
   }
 
   while iter < max_iter {
@@ -1271,20 +1377,38 @@ pub fn levenberg_marquardt(
       g.unsafe_set(col, 0.0)
     }
     let j_raw = j_mat.raw_data()
-    for i = 0; i < m; i = i + 1 {
-      let wi = weights.unsafe_get(i)
-      let wr = wi * r.unsafe_get(i)
-      let row_off = i * n
-      for col = 0; col < n; col = col + 1 {
-        let jic = j_raw.unsafe_get(row_off + col)
-        g.unsafe_set(col, g.unsafe_get(col) + jic * wr)
-        let wj = wi * jic
-        let a_row = col * n
-        for col2 = col; col2 < n; col2 = col2 + 1 {
-          a_raw.unsafe_set(
-            a_row + col2,
-            a_raw.unsafe_get(a_row + col2) + wj * j_raw.unsafe_get(row_off + col2),
-          )
+    if is_linear {
+      for i = 0; i < m; i = i + 1 {
+        let ri = r.unsafe_get(i)
+        let row_off = i * n
+        for col = 0; col < n; col = col + 1 {
+          let jic = j_raw.unsafe_get(row_off + col)
+          g.unsafe_set(col, g.unsafe_get(col) + jic * ri)
+          let a_row = col * n
+          for col2 = col; col2 < n; col2 = col2 + 1 {
+            a_raw.unsafe_set(
+              a_row + col2,
+              a_raw.unsafe_get(a_row + col2) + jic * j_raw.unsafe_get(row_off + col2),
+            )
+          }
+        }
+      }
+    } else {
+      for i = 0; i < m; i = i + 1 {
+        let wi = weights.unsafe_get(i)
+        let wr = wi * r.unsafe_get(i)
+        let row_off = i * n
+        for col = 0; col < n; col = col + 1 {
+          let jic = j_raw.unsafe_get(row_off + col)
+          g.unsafe_set(col, g.unsafe_get(col) + jic * wr)
+          let wj = wi * jic
+          let a_row = col * n
+          for col2 = col; col2 < n; col2 = col2 + 1 {
+            a_raw.unsafe_set(
+              a_row + col2,
+              a_raw.unsafe_get(a_row + col2) + wj * j_raw.unsafe_get(row_off + col2),
+            )
+          }
         }
       }
     }
@@ -1294,9 +1418,9 @@ pub fn levenberg_marquardt(
         a_raw.unsafe_set(col2 * n + col, a_raw.unsafe_get(col * n + col2))
       }
     }
-    let pg = projected_gradient(x, g, bnd)
+    projected_gradient_flat_into(x, g, has_bounds, lo_has, lo_val, hi_has, hi_val, pg)
     grad_norm = vec_inf_norm(pg)
-    cos_grad = compute_cosine_grad_norm(j_mat, weights, r, pg)
+    cos_grad = compute_cosine_grad_norm(a_raw, weights, r, pg, is_linear)
     if cost == 0.0 || (init_cost > 0.0 && cost <= 1.0e-30 * init_cost) {
       converged = true
       status = TerminationReason::CostTolerance
@@ -1310,27 +1434,29 @@ pub fn levenberg_marquardt(
     iter += 1
     // Freeze outward-facing active bound rows/columns so blocked variables cannot
     // steal step direction from free variables or create an ascent step upon projection.
-    let mut max_a_diag = 0.0
-    for k = 0; k < n; k = k + 1 {
-      if pg.unsafe_get(k) != 0.0 || g.unsafe_get(k) == 0.0 {
-        let d = a_raw.unsafe_get(k * n + k)
-        if d > max_a_diag {
-          max_a_diag = d
+    if has_bounds {
+      let mut max_a_diag = 0.0
+      for k = 0; k < n; k = k + 1 {
+        if pg.unsafe_get(k) != 0.0 || g.unsafe_get(k) == 0.0 {
+          let d = a_raw.unsafe_get(k * n + k)
+          if d > max_a_diag {
+            max_a_diag = d
+          }
+        }
+      }
+      let frozen_diag = if max_a_diag > 0.0 { max_a_diag } else { 1.0 }
+      for k = 0; k < n; k = k + 1 {
+        if pg.unsafe_get(k) == 0.0 && g.unsafe_get(k) != 0.0 {
+          for j = 0; j < n; j = j + 1 {
+            a_raw.unsafe_set(k * n + j, 0.0)
+            a_raw.unsafe_set(j * n + k, 0.0)
+          }
+          a_raw.unsafe_set(k * n + k, frozen_diag)
+          g.unsafe_set(k, 0.0)
         }
       }
     }
-    let frozen_diag = if max_a_diag > 0.0 { max_a_diag } else { 1.0 }
-    for k = 0; k < n; k = k + 1 {
-      if pg.unsafe_get(k) == 0.0 && g.unsafe_get(k) != 0.0 {
-        for j = 0; j < n; j = j + 1 {
-          a_raw.unsafe_set(k * n + j, 0.0)
-          a_raw.unsafe_set(j * n + k, 0.0)
-        }
-        a_raw.unsafe_set(k * n + k, frozen_diag)
-        g.unsafe_set(k, 0.0)
-      }
-    }
-    let scales = effective_scales(x, x_scale)
+    effective_scales_into(x, x_scale, scales)
     let x_scaled_norm = scaled_vec_norm(x, scales)
     for k = 0; k < n; k = k + 1 {
       let d = a_raw.unsafe_get(k * n + k)
@@ -1343,76 +1469,94 @@ pub fn levenberg_marquardt(
     }
     let mut step_accepted = false
     for inner = 0; inner < 25; inner = inner + 1 {
-      let step_res = solve_spd_in_place(lambda)
-      match step_res {
-        None => {
-          lambda *= 10.0
+      if !solve_spd_in_place(lambda) {
+        lambda *= 10.0
+        continue
+      }
+      if has_bounds {
+        for k = 0; k < n; k = k + 1 {
+          let xk = x.unsafe_get(k)
+          let mut v = xk + raw_step.unsafe_get(k)
+          if lo_has.unsafe_get(k) && v < lo_val.unsafe_get(k) {
+            v = lo_val.unsafe_get(k)
+          }
+          if hi_has.unsafe_get(k) && v > hi_val.unsafe_get(k) {
+            v = hi_val.unsafe_get(k)
+          }
+          cand.unsafe_set(k, v)
+          actual_step.unsafe_set(k, v - xk)
         }
-        Some(raw_step) => {
-          let cand = project_bounds(
-            Array::makei(n, fn(k) { x[k] + raw_step[k] }),
-            bnd,
-          )
-          let actual_step = Array::makei(n, fn(k) { cand[k] - x[k] })
-          let step_norm = scaled_vec_norm(actual_step, scales)
-          if step_norm <= xtol * (xtol + x_scaled_norm) {
-            if inner == 0 {
-              converged = true
-              status = TerminationReason::StepTolerance
-              step_accepted = true
-            }
-            break
-          }
-          let r_cand = residual_fn(cand)
-          if r_cand.length() != m {
-            raise @numeric.InvalidDimension(
-              "levenberg_marquardt: residual_fn returned length \{r_cand.length()}, expected \{m}",
-            )
-          }
-          n_fev += 1
-          let (cost_cand, w_cand) = compute_cost_and_weights(r_cand, loss)
-          // Predicted quadratic reduction: -(g^T p + 0.5 p^T A p)
-          let mut gp = 0.0
-          let mut pap = 0.0
-          for row = 0; row < n; row = row + 1 {
-            let pr = actual_step.unsafe_get(row)
-            gp += g.unsafe_get(row) * pr
-            let r_off = row * n
-            let mut s = 0.0
-            for col = 0; col < n; col = col + 1 {
-              s += a_raw.unsafe_get(r_off + col) * actual_step.unsafe_get(col)
-            }
-            pap += pr * s
-          }
-          let pred_red = -(gp + 0.5 * pap)
-          let act_red = cost - cost_cand
-          if act_red > 0.0 && @numeric.is_finite(cost_cand) {
-            let rho = if pred_red > 0.0 { act_red / pred_red } else { 1.0 }
-            let rel_cost_change = if cost > 0.0 { act_red / cost } else { 0.0 }
-            x = cand
-            r = r_cand
-            cost = cost_cand
-            weights = w_cand
-            j_mat = eval_jacobian_bounded(residual_fn, jac, x, r, bnd, x_scale)
-            n_jev += 1
-            // Nielsen smooth damping update
-            let factor = 1.0 - @math.pow(2.0 * rho - 1.0, 3.0)
-            lambda *= @cmp.maximum(1.0 / 3.0, factor)
-            lambda = @numeric.clamp(lambda, 1.0e-14, 1.0e14)
-            nu = 2.0
-            step_accepted = true
-            if rel_cost_change <= ftol {
-              converged = true
-              status = TerminationReason::FunctionTolerance
-            }
-            break
-          } else {
-            lambda *= nu
-            nu *= 2.0
-            if lambda > 1.0e16 {
-              break
-            }
-          }
+      } else {
+        for k = 0; k < n; k = k + 1 {
+          let xk = x.unsafe_get(k)
+          let sk = raw_step.unsafe_get(k)
+          cand.unsafe_set(k, xk + sk)
+          actual_step.unsafe_set(k, sk)
+        }
+      }
+      let step_norm = scaled_vec_norm(actual_step, scales)
+      if step_norm <= xtol * (xtol + x_scaled_norm) {
+        if inner == 0 {
+          converged = true
+          status = TerminationReason::StepTolerance
+          step_accepted = true
+        }
+        break
+      }
+      let r_cand = residual_fn(cand.copy())
+      if r_cand.length() != m {
+        raise @numeric.InvalidDimension(
+          "levenberg_marquardt: residual_fn returned length \{r_cand.length()}, expected \{m}",
+        )
+      }
+      n_fev += 1
+      let cost_cand = compute_cost_and_weights_into(r_cand, loss, w_cand)
+      // Predicted quadratic reduction: -(g^T p + 0.5 p^T A p)
+      let mut gp = 0.0
+      let mut pap = 0.0
+      for row = 0; row < n; row = row + 1 {
+        let pr = actual_step.unsafe_get(row)
+        gp += g.unsafe_get(row) * pr
+        let r_off = row * n
+        let mut s = 0.0
+        for col = 0; col < n; col = col + 1 {
+          s += a_raw.unsafe_get(r_off + col) * actual_step.unsafe_get(col)
+        }
+        pap += pr * s
+      }
+      let pred_red = -(gp + 0.5 * pap)
+      let act_red = cost - cost_cand
+      if act_red > 0.0 && @numeric.is_finite(cost_cand) {
+        let rho = if pred_red > 0.0 { act_red / pred_red } else { 1.0 }
+        let rel_cost_change = if cost > 0.0 { act_red / cost } else { 0.0 }
+        let tmp_x = x
+        x = cand
+        cand = tmp_x
+        r = r_cand
+        cost = cost_cand
+        if !is_linear {
+          let tmp_w = weights
+          weights = w_cand
+          w_cand = tmp_w
+        }
+        j_mat = eval_jacobian_bounded(residual_fn, jac, x, r, bnd, x_scale)
+        n_jev += 1
+        // Nielsen smooth damping update
+        let factor = 1.0 - @math.pow(2.0 * rho - 1.0, 3.0)
+        lambda *= @cmp.maximum(1.0 / 3.0, factor)
+        lambda = @numeric.clamp(lambda, 1.0e-14, 1.0e14)
+        nu = 2.0
+        step_accepted = true
+        if rel_cost_change <= ftol {
+          converged = true
+          status = TerminationReason::FunctionTolerance
+        }
+        break
+      } else {
+        lambda *= nu
+        nu *= 2.0
+        if lambda > 1.0e16 {
+          break
         }
       }
     }
@@ -1471,6 +1615,11 @@ pub fn trust_region_reflective(
     }
     None => Bounds::unbounded(n)
   }
+  let (has_bounds, lo_has, lo_val, hi_has, hi_val) = extract_flat_bounds(bnd, n)
+  let is_linear = match loss {
+    Linear => true
+    _ => false
+  }
   let mut x = project_bounds(x0, bnd)
   let mut r = residual_fn(x)
   let m = r.length()
@@ -1484,30 +1633,34 @@ pub fn trust_region_reflective(
       )
     }
   }
-  let (init_cost, w0) = compute_cost_and_weights(r, loss)
+  let mut weights = Array::make(m, 1.0)
+  let mut w_cand = if is_linear { weights } else { Array::make(m, 1.0) }
+  let init_cost = compute_cost_and_weights_into(r, loss, weights)
   let mut cost = init_cost
-  let mut weights = w0
   let mut j_mat = eval_jacobian_bounded(residual_fn, jac, x, r, bnd, x_scale)
   let mut n_fev = 1
   let mut n_jev = 1
-  let init_scales = effective_scales(x, x_scale)
-  let mut delta = @cmp.maximum(1.0, scaled_vec_norm(x, init_scales))
+  let scales = Array::make(n, 1.0)
+  effective_scales_into(x, x_scale, scales)
+  let mut delta = @cmp.maximum(1.0, scaled_vec_norm(x, scales))
   let mut iter = 0
   let mut converged = false
   let mut status = TerminationReason::MaxIterations
   let mut grad_norm = 0.0
   let mut cos_grad = 0.0
 
-  // Reusable flat workspace buffers for row-streamed J^T W J and in-place n x n Cholesky solve
+  // Reusable flat workspace buffers hoisted outside the TRF while loop
   let a_raw = FixedArray::make(n * n, 0.0)
   let l_work = FixedArray::make(n * n, 0.0)
   let y_work = FixedArray::make(n, 0.0)
   let g = Array::make(n, 0.0)
+  let pg = Array::make(n, 0.0)
   let g_s = FixedArray::make(n, 0.0)
   let a_s_g = FixedArray::make(n, 0.0)
   let p_u_s = FixedArray::make(n, 0.0)
   let p_gn_s = FixedArray::make(n, 0.0)
   let p_s = FixedArray::make(n, 0.0)
+  let mut cand = Array::make(n, 0.0)
   let p_act = Array::make(n, 0.0)
   let free_idx = FixedArray::make(n, 0)
 
@@ -1520,20 +1673,38 @@ pub fn trust_region_reflective(
       g.unsafe_set(col, 0.0)
     }
     let j_raw = j_mat.raw_data()
-    for i = 0; i < m; i = i + 1 {
-      let wi = weights.unsafe_get(i)
-      let wr = wi * r.unsafe_get(i)
-      let row_off = i * n
-      for col = 0; col < n; col = col + 1 {
-        let jic = j_raw.unsafe_get(row_off + col)
-        g.unsafe_set(col, g.unsafe_get(col) + jic * wr)
-        let wj = wi * jic
-        let a_row = col * n
-        for col2 = col; col2 < n; col2 = col2 + 1 {
-          a_raw.unsafe_set(
-            a_row + col2,
-            a_raw.unsafe_get(a_row + col2) + wj * j_raw.unsafe_get(row_off + col2),
-          )
+    if is_linear {
+      for i = 0; i < m; i = i + 1 {
+        let ri = r.unsafe_get(i)
+        let row_off = i * n
+        for col = 0; col < n; col = col + 1 {
+          let jic = j_raw.unsafe_get(row_off + col)
+          g.unsafe_set(col, g.unsafe_get(col) + jic * ri)
+          let a_row = col * n
+          for col2 = col; col2 < n; col2 = col2 + 1 {
+            a_raw.unsafe_set(
+              a_row + col2,
+              a_raw.unsafe_get(a_row + col2) + jic * j_raw.unsafe_get(row_off + col2),
+            )
+          }
+        }
+      }
+    } else {
+      for i = 0; i < m; i = i + 1 {
+        let wi = weights.unsafe_get(i)
+        let wr = wi * r.unsafe_get(i)
+        let row_off = i * n
+        for col = 0; col < n; col = col + 1 {
+          let jic = j_raw.unsafe_get(row_off + col)
+          g.unsafe_set(col, g.unsafe_get(col) + jic * wr)
+          let wj = wi * jic
+          let a_row = col * n
+          for col2 = col; col2 < n; col2 = col2 + 1 {
+            a_raw.unsafe_set(
+              a_row + col2,
+              a_raw.unsafe_get(a_row + col2) + wj * j_raw.unsafe_get(row_off + col2),
+            )
+          }
         }
       }
     }
@@ -1542,9 +1713,9 @@ pub fn trust_region_reflective(
         a_raw.unsafe_set(col2 * n + col, a_raw.unsafe_get(col * n + col2))
       }
     }
-    let pg = projected_gradient(x, g, bnd)
+    projected_gradient_flat_into(x, g, has_bounds, lo_has, lo_val, hi_has, hi_val, pg)
     grad_norm = vec_inf_norm(pg)
-    cos_grad = compute_cosine_grad_norm(j_mat, weights, r, pg)
+    cos_grad = compute_cosine_grad_norm(a_raw, weights, r, pg, is_linear)
     if cost == 0.0 || (init_cost > 0.0 && cost <= 1.0e-30 * init_cost) {
       converged = true
       status = TerminationReason::CostTolerance
@@ -1556,7 +1727,7 @@ pub fn trust_region_reflective(
       break
     }
     iter += 1
-    let scales = effective_scales(x, x_scale)
+    effective_scales_into(x, x_scale, scales)
     let x_scaled_norm = scaled_vec_norm(x, scales)
     // Work in scaled coordinates u = x / scales so trust-region radius is scale-invariant:
     // g_s[k] = scales[k] * pg[k], A_s[i,j] = scales[i] * A[i,j] * scales[j]
@@ -1591,7 +1762,6 @@ pub fn trust_region_reflective(
     }
     let pu_norm = pu_sq.sqrt()
     // Fast O(n^3 / 6) in-place Cholesky Gauss-Newton solve on D * A_free * D * p_gn_s = -g_s
-    // (avoids full m x n SVD unless singular/ill-conditioned)
     let mut n_free = 0
     for col = 0; col < n; col = col + 1 {
       p_gn_s.unsafe_set(col, 0.0)
@@ -1668,7 +1838,7 @@ pub fn trust_region_reflective(
       let jw_raw = j_w.raw_data()
       let r_w = Array::make(m, 0.0)
       for i = 0; i < m; i = i + 1 {
-        let sw = weights.unsafe_get(i).sqrt()
+        let sw = if is_linear { 1.0 } else { weights.unsafe_get(i).sqrt() }
         r_w[i] = -sw * r.unsafe_get(i)
         let roff = i * n
         for col = 0; col < n; col = col + 1 {
@@ -1727,19 +1897,26 @@ pub fn trust_region_reflective(
           p_s.unsafe_set(k, puk + tau * (p_gn_s.unsafe_get(k) - puk))
         }
       }
-      let cand = Array::make(n, 0.0)
-      for k = 0; k < n; k = k + 1 {
-        let mut v = x.unsafe_get(k) + p_s.unsafe_get(k) * scales.unsafe_get(k)
-        match bnd.lower[k] {
-          Some(lo) => if v < lo { v = lo }
-          None => ()
+      if has_bounds {
+        for k = 0; k < n; k = k + 1 {
+          let xk = x.unsafe_get(k)
+          let mut v = xk + p_s.unsafe_get(k) * scales.unsafe_get(k)
+          if lo_has.unsafe_get(k) && v < lo_val.unsafe_get(k) {
+            v = lo_val.unsafe_get(k)
+          }
+          if hi_has.unsafe_get(k) && v > hi_val.unsafe_get(k) {
+            v = hi_val.unsafe_get(k)
+          }
+          cand.unsafe_set(k, v)
+          p_act.unsafe_set(k, v - xk)
         }
-        match bnd.upper[k] {
-          Some(hi) => if v > hi { v = hi }
-          None => ()
+      } else {
+        for k = 0; k < n; k = k + 1 {
+          let xk = x.unsafe_get(k)
+          let sk = p_s.unsafe_get(k) * scales.unsafe_get(k)
+          cand.unsafe_set(k, xk + sk)
+          p_act.unsafe_set(k, sk)
         }
-        cand[k] = v
-        p_act[k] = v - x.unsafe_get(k)
       }
       let p_norm = scaled_vec_norm(p_act, scales)
       if p_norm <= xtol * (xtol + x_scaled_norm) {
@@ -1750,14 +1927,14 @@ pub fn trust_region_reflective(
         }
         break
       }
-      let r_cand = residual_fn(cand)
+      let r_cand = residual_fn(cand.copy())
       if r_cand.length() != m {
         raise @numeric.InvalidDimension(
           "trust_region_reflective: residual_fn returned length \{r_cand.length()}, expected \{m}",
         )
       }
       n_fev += 1
-      let (cost_cand, w_cand) = compute_cost_and_weights(r_cand, loss)
+      let cost_cand = compute_cost_and_weights_into(r_cand, loss, w_cand)
       let mut gp = 0.0
       let mut pap = 0.0
       for row = 0; row < n; row = row + 1 {
@@ -1780,10 +1957,16 @@ pub fn trust_region_reflective(
       }
       if rho > 0.0 && @numeric.is_finite(cost_cand) {
         let rel_change = if cost > 0.0 { act / cost } else { 0.0 }
+        let tmp_x = x
         x = cand
+        cand = tmp_x
         r = r_cand
         cost = cost_cand
-        weights = w_cand
+        if !is_linear {
+          let tmp_w = weights
+          weights = w_cand
+          w_cand = tmp_w
+        }
         j_mat = eval_jacobian_bounded(residual_fn, jac, x, r, bnd, x_scale)
         n_jev += 1
         accepted = true

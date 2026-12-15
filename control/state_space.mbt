@@ -155,29 +155,34 @@ pub fn bode_response(
   let mag_db = Array::make(n_w, 0.0)
   let phase_rad = Array::make(n_w, 0.0)
   let response = Array::make(n_w, @complex.Complex::zero())
+  // Hoist (j*w*I - A) outside the frequency loop; only diagonal imaginary entries vary with w
+  let jwi_minus_a = @matrix.ComplexMatrix::zeros(n, n)
+  let a_raw = ss.a.raw_data()
+  let jm_re = jwi_minus_a.raw_re()
+  let jm_im = jwi_minus_a.raw_im()
+  let nn = n * n
+  for idx = 0; idx < nn; idx = idx + 1 {
+    jm_re.unsafe_set(idx, -a_raw.unsafe_get(idx))
+  }
   for k = 0; k < n_w; k = k + 1 {
-    let w = omegas[k]
-    let jwi_minus_a = @matrix.ComplexMatrix::zeros(n, n)
+    let w = omegas.unsafe_get(k)
     for i = 0; i < n; i = i + 1 {
-      for j = 0; j < n; j = j + 1 {
-        let re = -ss.a.unsafe_get(i, j)
-        let im = if i == j { w } else { 0.0 }
-        jwi_minus_a.unsafe_set_parts(i, j, re, im)
-      }
+      jm_im.unsafe_set(i * n + i, w)
     }
     let sol = @linalg.solve_complex(jwi_minus_a, b_vec)
     let mut h_re = d_val
     let mut h_im = 0.0
     for i = 0; i < n; i = i + 1 {
-      let ci = c_row[i]
-      h_re += ci * sol[i].re
-      h_im += ci * sol[i].im
+      let ci = c_row.unsafe_get(i)
+      let si = sol.unsafe_get(i)
+      h_re += ci * si.re
+      h_im += ci * si.im
     }
     let h = @complex.Complex::new(h_re, h_im)
-    response[k] = h
+    response.unsafe_set(k, h)
     let mag = h.norm()
-    mag_db[k] = 20.0 * @math.ln(mag) / @numeric.LN_10
-    phase_rad[k] = h.arg()
+    mag_db.unsafe_set(k, 20.0 * @math.ln(mag) / @numeric.LN_10)
+    phase_rad.unsafe_set(k, h.arg())
   }
   { omegas: omegas.copy(), mag_db, phase_rad, response }
 }

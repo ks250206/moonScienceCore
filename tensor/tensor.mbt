@@ -566,7 +566,20 @@ pub fn Tensor::sum_axis(
     for o = 0; o < outer; o = o + 1 {
       let dst_base = o * inner
       let src_outer = o * outer_stride
-      for a = 0; a < ax_len; a = a + 1 {
+      let mut a = 0
+      while a + 3 < ax_len {
+        let sb0 = src_outer + a * inner
+        let sb1 = sb0 + inner
+        let sb2 = sb1 + inner
+        let sb3 = sb2 + inner
+        for j = 0; j < inner; j = j + 1 {
+          let sum4 = (src.unsafe_get(sb0 + j) + src.unsafe_get(sb1 + j)) +
+            (src.unsafe_get(sb2 + j) + src.unsafe_get(sb3 + j))
+          out.unsafe_set(dst_base + j, out.unsafe_get(dst_base + j) + sum4)
+        }
+        a += 4
+      }
+      while a < ax_len {
         let src_base = src_outer + a * inner
         for j = 0; j < inner; j = j + 1 {
           out.unsafe_set(
@@ -574,6 +587,7 @@ pub fn Tensor::sum_axis(
             out.unsafe_get(dst_base + j) + src.unsafe_get(src_base + j),
           )
         }
+        a += 1
       }
     }
   }
@@ -645,6 +659,12 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
   // Fast zero-copy path for single matrix multiply (2D or batch size 1)
   if n_batches == 1 {
     @matrix.dgemm_raw(m, n, k, 1.0, a_raw, b_raw, 0.0, out)
+    return { shape: out_shape, strides: out_strides, data: out }
+  }
+  // Fast flattened single-GEMM path when B is 2D/broadcast across all batch axes
+  // and A has contiguous batch axes matching batch_out: [n_batches * M, K] @ [K, N]
+  if b_raw.length() == k * n && a_raw.length() == n_batches * m * k {
+    @matrix.dgemm_raw(n_batches * m, n, k, 1.0, a_raw, b_raw, 0.0, out)
     return { shape: out_shape, strides: out_strides, data: out }
   }
   // Broadcast batch strides into A and B with zero-division odometer

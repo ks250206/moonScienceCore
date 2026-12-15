@@ -309,4 +309,21 @@ test "wigner_3j clebsch_gordan and gaunt_coeff" {
     0.006032391313465684,
     1.0e-15,
   )
+
+  // Int64 fast-path orthogonality check for moderate j (a1,a2,a3 <= 20):
+  // sum_{j3} (2*j3 + 1) * wigner_3j(j1, j2, j3, m1, m2, -(m1+m2))^2 = 1
+  let mut norm_sq = 0.0
+  for j3 = 4; j3 <= 16; j3 = j3 + 1 {
+    let w = @special.wigner_3j(10.0, 6.0, j3.to_double(), 3.0, -1.0, -2.0)
+    norm_sq += (2 * j3 + 1).to_double() * w * w
+  }
+  assert_q_close(norm_sq, 1.0, 1.0e-13)
+
+  // High-l spherical harmonic check across l <= 40 / l > 40 boundary
+  let y_c20 = @special.spherical_harmonic(20, 7, 1.1, 0.8)
+  let y_r20 = @special.real_spherical_harmonic(20, 7, 1.1, 0.8)
+  assert_q_close(y_r20, -@numeric.SQRT_2 * y_c20.re, 1.0e-13)
+  let y_c45 = @special.spherical_harmonic(45, -12, 1.1, 0.8)
+  let y_r45 = @special.real_spherical_harmonic(45, -12, 1.1, 0.8)
+  assert_q_close(y_r45, -@numeric.SQRT_2 * y_c45.im, 1.0e-13)
 }

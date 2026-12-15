@@ -738,17 +738,41 @@ pub fn dgemm_pure_offset(
   if alpha == 0.0 || k_dim <= 0 {
     return
   }
-  // Small-matrix zero-allocation fast path
-  if m <= 4 && n <= 4 && k_dim <= 4 {
+  // Small-matrix zero-allocation fast path (unrolled i-k-j)
+  if m.to_int64() * n.to_int64() * k_dim.to_int64() <= 512L {
     for i = 0; i < m; i = i + 1 {
       let a_row = off_a + i * k_dim
       let c_row = off_c + i * n
-      for j = 0; j < n; j = j + 1 {
-        let mut s = 0.0
-        for p = 0; p < k_dim; p = p + 1 {
-          s += a.unsafe_get(a_row + p) * b.unsafe_get(off_b + p * n + j)
+      for p = 0; p < k_dim; p = p + 1 {
+        let av = alpha * a.unsafe_get(a_row + p)
+        let b_row = off_b + p * n
+        let mut j = 0
+        while j + 3 < n {
+          c.unsafe_set(
+            c_row + j,
+            c.unsafe_get(c_row + j) + av * b.unsafe_get(b_row + j),
+          )
+          c.unsafe_set(
+            c_row + j + 1,
+            c.unsafe_get(c_row + j + 1) + av * b.unsafe_get(b_row + j + 1),
+          )
+          c.unsafe_set(
+            c_row + j + 2,
+            c.unsafe_get(c_row + j + 2) + av * b.unsafe_get(b_row + j + 2),
+          )
+          c.unsafe_set(
+            c_row + j + 3,
+            c.unsafe_get(c_row + j + 3) + av * b.unsafe_get(b_row + j + 3),
+          )
+          j += 4
         }
-        c.unsafe_set(c_row + j, c.unsafe_get(c_row + j) + alpha * s)
+        while j < n {
+          c.unsafe_set(
+            c_row + j,
+            c.unsafe_get(c_row + j) + av * b.unsafe_get(b_row + j),
+          )
+          j += 1
+        }
       }
     }
     return

@@ -35,74 +35,9 @@ pub(all) enum KernelKind {
 }
 
 ///|
-fn center_by_mean(
-  xa : @matrix.Matrix,
-  xb : @matrix.Matrix?,
-) -> (@matrix.Matrix, @matrix.Matrix?) raise @numeric.NumericError {
-  let na = xa.rows()
-  let d = xa.cols()
-  let xa_raw = xa.raw_data()
-  let mean = FixedArray::make(d, 0.0)
-  for i = 0; i < na; i = i + 1 {
-    let off = i * d
-    for k = 0; k < d; k = k + 1 {
-      mean.unsafe_set(k, mean.unsafe_get(k) + xa_raw.unsafe_get(off + k))
-    }
-  }
-  let inv_na = 1.0 / na.to_double()
-  for k = 0; k < d; k = k + 1 {
-    mean.unsafe_set(k, mean.unsafe_get(k) * inv_na)
-  }
-  let ca_data = FixedArray::make(na * d, 0.0)
-  for i = 0; i < na; i = i + 1 {
-    let off = i * d
-    for k = 0; k < d; k = k + 1 {
-      ca_data.unsafe_set(off + k, xa_raw.unsafe_get(off + k) - mean.unsafe_get(k))
-    }
-  }
-  let ca = @matrix.Matrix::from_fixed(na, d, ca_data)
-  match xb {
-    None => (ca, None)
-    Some(b) => {
-      let nb = b.rows()
-      let xb_raw = b.raw_data()
-      let cb_data = FixedArray::make(nb * d, 0.0)
-      for i = 0; i < nb; i = i + 1 {
-        let off = i * d
-        for k = 0; k < d; k = k + 1 {
-          cb_data.unsafe_set(
-            off + k,
-            xb_raw.unsafe_get(off + k) - mean.unsafe_get(k),
-          )
-        }
-      }
-      (ca, Some(@matrix.Matrix::from_fixed(nb, d, cb_data)))
-    }
-  }
-}
-
-///|
-fn row_sq_norms(m : @matrix.Matrix) -> FixedArray[Double] {
-  let n = m.rows()
-  let d = m.cols()
-  let raw = m.raw_data()
-  let norms = FixedArray::make(n, 0.0)
-  for i = 0; i < n; i = i + 1 {
-    let off = i * d
-    let mut s = 0.0
-    for k = 0; k < d; k = k + 1 {
-      let v = raw.unsafe_get(off + k)
-      s += v * v
-    }
-    norms.unsafe_set(i, s)
-  }
-  norms
-}
-
-///|
-fn normalize_rows(
+fn normalize_rows_raw(
   m : @matrix.Matrix,
-) -> (@matrix.Matrix, FixedArray[Bool]) raise @numeric.NumericError {
+) -> (FixedArray[Double], FixedArray[Bool]) {
   let n = m.rows()
   let d = m.cols()
   let raw = m.raw_data()
@@ -124,14 +59,14 @@ fn normalize_rows(
       }
     }
   }
-  (@matrix.Matrix::from_fixed(n, d, out), is_zero)
+  (out, is_zero)
 }
 
 ///|
-fn symmetrize_metric(
+fn symmetrize_metric_raw(
   vi : @matrix.Matrix,
   d : Int,
-) -> @matrix.Matrix raise @numeric.NumericError {
+) -> FixedArray[Double] raise @numeric.NumericError {
   if vi.rows() != d || vi.cols() != d {
     raise @numeric.InvalidDimension(
       "spatial::distances: Mahalanobis precision matrix must be d x d",
@@ -140,13 +75,14 @@ fn symmetrize_metric(
   let raw = vi.raw_data()
   let sym = FixedArray::make(d * d, 0.0)
   for i = 0; i < d; i = i + 1 {
-    for j = i; j < d; j = j + 1 {
+    sym.unsafe_set(i * d + i, raw.unsafe_get(i * d + i))
+    for j = i + 1; j < d; j = j + 1 {
       let avg = 0.5 * (raw.unsafe_get(i * d + j) + raw.unsafe_get(j * d + i))
       sym.unsafe_set(i * d + j, avg)
       sym.unsafe_set(j * d + i, avg)
     }
   }
-  @matrix.Matrix::from_fixed(d, d, sym)
+  sym
 }
 
 ///|
@@ -196,9 +132,10 @@ fn direct_mahalanobis_sq(
 
 ///|
 /// Computes the symmetric `n x n` pairwise distance matrix between rows of `points` (`n x d`).
-/// Uses fast `||a||^2 + ||b||^2 - 2 a.b` via `mat_mul` with automatic exact direct-difference
-/// refinement whenever catastrophic cancellation is detected (`d^2 <= 1e-6 * (||a||^2 + ||b||^2)`),
-/// giving full double precision even for nearly coincident points far from the origin.
+/// Uses a direct cancellation-free fast path for small inputs and BLAS-style `-2 * ca * ca^T`
+/// directly into the output buffer via `@matrix.dgemm_raw` for larger inputs, with automatic
+/// exact direct-difference refinement whenever catastrophic cancellation is detected
+/// (`d^2 <= 1e-6 * (||a||^2 + ||b||^2)`).
 pub fn pdist(
   points : @matrix.Matrix,
   metric? : DistanceMetric = Euclidean,
@@ -208,7 +145,8 @@ pub fn pdist(
   if n == 0 || d == 0 {
     raise @numeric.InvalidDimension("spatial::pdist: points must be non-empty")
   }
-  let out = FixedArray::make(n * n, 0.0)
+  let res = @matrix.Matrix::zeros(n, n)
+  let out = res.raw_data()
   match metric {
     Euclidean | SqEuclidean => {
       let take_sqrt = match metric {
@@ -216,16 +154,54 @@ pub fn pdist(
         _ => false
       }
       let p_raw = points.raw_data()
-      let (xc, _) = center_by_mean(points, None)
-      let norms = row_sq_norms(xc)
-      let gram = xc.mat_mul(xc.transpose())
-      let g_raw = gram.raw_data()
+      if n.to_int64() * n.to_int64() * d.to_int64() < 4096L {
+        for i = 0; i < n; i = i + 1 {
+          let row_i = i * n
+          out.unsafe_set(row_i + i, 0.0)
+          for j = i + 1; j < n; j = j + 1 {
+            let d2 = direct_sq_euclidean(p_raw, p_raw, i, j, d)
+            let val = if take_sqrt { d2.sqrt() } else { d2 }
+            out.unsafe_set(row_i + j, val)
+            out.unsafe_set(j * n + i, val)
+          }
+        }
+        return res
+      }
+      // Mean-center + transpose + row squared norms in fused passes
+      let mean = FixedArray::make(d, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          mean.unsafe_set(k, mean.unsafe_get(k) + p_raw.unsafe_get(off + k))
+        }
+      }
+      let inv_n = 1.0 / n.to_double()
+      for k = 0; k < d; k = k + 1 {
+        mean.unsafe_set(k, mean.unsafe_get(k) * inv_n)
+      }
+      let ca = FixedArray::make(n * d, 0.0)
+      let cat = FixedArray::make(d * n, 0.0)
+      let norms = FixedArray::make(n, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let off = i * d
+        let mut s = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let v = p_raw.unsafe_get(off + k) - mean.unsafe_get(k)
+          ca.unsafe_set(off + k, v)
+          cat.unsafe_set(k * n + i, v)
+          s += v * v
+        }
+        norms.unsafe_set(i, s)
+      }
+      // Write -2 * ca * ca^T directly into out (zero intermediate gram matrix!)
+      @matrix.dgemm_raw(n, n, d, -2.0, ca, cat, 0.0, out)
       for i = 0; i < n; i = i + 1 {
         let ni = norms.unsafe_get(i)
-        out.unsafe_set(i * n + i, 0.0)
+        let row_i = i * n
+        out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let nj = norms.unsafe_get(j)
-          let mut d2 = ni + nj - 2.0 * g_raw.unsafe_get(i * n + j)
+          let mut d2 = ni + nj + out.unsafe_get(row_i + j)
           if d2 <= 1.0e-6 * (ni + nj) {
             d2 = direct_sq_euclidean(p_raw, p_raw, i, j, d)
           }
@@ -233,54 +209,63 @@ pub fn pdist(
             d2 = 0.0
           }
           let val = if take_sqrt { d2.sqrt() } else { d2 }
-          out.unsafe_set(i * n + j, val)
+          out.unsafe_set(row_i + j, val)
           out.unsafe_set(j * n + i, val)
         }
       }
-      @matrix.Matrix::from_fixed(n, n, out)
+      res
     }
     Cosine => {
-      let (u, is_zero) = normalize_rows(points)
-      let sim = u.mat_mul(u.transpose())
-      let s_raw = sim.raw_data()
+      let (u, is_zero) = normalize_rows_raw(points)
+      let ut = FixedArray::make(d * n, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          ut.unsafe_set(k * n + i, u.unsafe_get(off + k))
+        }
+      }
+      @matrix.dgemm_raw(n, n, d, 1.0, u, ut, 0.0, out)
       for i = 0; i < n; i = i + 1 {
         let zi = is_zero.unsafe_get(i)
-        out.unsafe_set(i * n + i, 0.0)
+        let row_i = i * n
+        out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let val = if zi || is_zero.unsafe_get(j) {
             if zi && is_zero.unsafe_get(j) { 0.0 } else { 1.0 }
           } else {
-            let v = 1.0 - s_raw.unsafe_get(i * n + j)
+            let v = 1.0 - out.unsafe_get(row_i + j)
             if v < 0.0 { 0.0 } else if v > 2.0 { 2.0 } else { v }
           }
-          out.unsafe_set(i * n + j, val)
+          out.unsafe_set(row_i + j, val)
           out.unsafe_set(j * n + i, val)
         }
       }
-      @matrix.Matrix::from_fixed(n, n, out)
+      res
     }
     Manhattan => {
       let raw = points.raw_data()
       for i = 0; i < n; i = i + 1 {
         let oi = i * d
-        out.unsafe_set(i * n + i, 0.0)
+        let row_i = i * n
+        out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let oj = j * d
           let mut s = 0.0
           for k = 0; k < d; k = k + 1 {
             s += (raw.unsafe_get(oi + k) - raw.unsafe_get(oj + k)).abs()
           }
-          out.unsafe_set(i * n + j, s)
+          out.unsafe_set(row_i + j, s)
           out.unsafe_set(j * n + i, s)
         }
       }
-      @matrix.Matrix::from_fixed(n, n, out)
+      res
     }
     Chebyshev => {
       let raw = points.raw_data()
       for i = 0; i < n; i = i + 1 {
         let oi = i * d
-        out.unsafe_set(i * n + i, 0.0)
+        let row_i = i * n
+        out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let oj = j * d
           let mut m = 0.0
@@ -290,18 +275,38 @@ pub fn pdist(
               m = diff
             }
           }
-          out.unsafe_set(i * n + j, m)
+          out.unsafe_set(row_i + j, m)
           out.unsafe_set(j * n + i, m)
         }
       }
-      @matrix.Matrix::from_fixed(n, n, out)
+      res
     }
     Mahalanobis(vi) => {
-      let m = symmetrize_metric(vi, d)
-      let (xc, _) = center_by_mean(points, None)
-      let xm = xc.mat_mul(m)
-      let xc_raw = xc.raw_data()
-      let xm_raw = xm.raw_data()
+      let m_raw = symmetrize_metric_raw(vi, d)
+      let p_raw = points.raw_data()
+      let mean = FixedArray::make(d, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          mean.unsafe_set(k, mean.unsafe_get(k) + p_raw.unsafe_get(off + k))
+        }
+      }
+      let inv_n = 1.0 / n.to_double()
+      for k = 0; k < d; k = k + 1 {
+        mean.unsafe_set(k, mean.unsafe_get(k) * inv_n)
+      }
+      let xc_raw = FixedArray::make(n * d, 0.0)
+      let xct_raw = FixedArray::make(d * n, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          let v = p_raw.unsafe_get(off + k) - mean.unsafe_get(k)
+          xc_raw.unsafe_set(off + k, v)
+          xct_raw.unsafe_set(k * n + i, v)
+        }
+      }
+      let xm_raw = FixedArray::make(n * d, 0.0)
+      @matrix.dgemm_raw(n, d, d, 1.0, xc_raw, m_raw, 0.0, xm_raw)
       let q_norms = FixedArray::make(n, 0.0)
       for i = 0; i < n; i = i + 1 {
         let off = i * d
@@ -311,16 +316,14 @@ pub fn pdist(
         }
         q_norms.unsafe_set(i, s)
       }
-      let gram = xm.mat_mul(xc.transpose())
-      let g_raw = gram.raw_data()
-      let p_raw = points.raw_data()
-      let m_raw = m.raw_data()
+      @matrix.dgemm_raw(n, n, d, -2.0, xm_raw, xct_raw, 0.0, out)
       for i = 0; i < n; i = i + 1 {
         let ni = q_norms.unsafe_get(i)
-        out.unsafe_set(i * n + i, 0.0)
+        let row_i = i * n
+        out.unsafe_set(row_i + i, 0.0)
         for j = i + 1; j < n; j = j + 1 {
           let nj = q_norms.unsafe_get(j)
-          let mut d2 = ni + nj - 2.0 * g_raw.unsafe_get(i * n + j)
+          let mut d2 = ni + nj + out.unsafe_get(row_i + j)
           if d2 <= 1.0e-6 * (ni.abs() + nj.abs()) {
             d2 = direct_mahalanobis_sq(p_raw, p_raw, m_raw, i, j, d)
           }
@@ -330,11 +333,11 @@ pub fn pdist(
             )
           }
           let val = if d2 <= 0.0 { 0.0 } else { d2.sqrt() }
-          out.unsafe_set(i * n + j, val)
+          out.unsafe_set(row_i + j, val)
           out.unsafe_set(j * n + i, val)
         }
       }
-      @matrix.Matrix::from_fixed(n, n, out)
+      res
     }
   }
 }
@@ -357,7 +360,8 @@ pub fn cdist(
       "spatial::cdist: xa and xb must have the same number of columns",
     )
   }
-  let out = FixedArray::make(na * nb, 0.0)
+  let res = @matrix.Matrix::zeros(na, nb)
+  let out = res.raw_data()
   match metric {
     Euclidean | SqEuclidean => {
       let take_sqrt = match metric {
@@ -366,21 +370,59 @@ pub fn cdist(
       }
       let ra = xa.raw_data()
       let rb = xb.raw_data()
-      let (ca, cb_opt) = center_by_mean(xa, Some(xb))
-      let cb = match cb_opt {
-        Some(v) => v
-        None => xb
+      if na.to_int64() * nb.to_int64() * d.to_int64() < 4096L {
+        for i = 0; i < na; i = i + 1 {
+          let row_off = i * nb
+          for j = 0; j < nb; j = j + 1 {
+            let d2 = direct_sq_euclidean(ra, rb, i, j, d)
+            out.unsafe_set(row_off + j, if take_sqrt { d2.sqrt() } else { d2 })
+          }
+        }
+        return res
       }
-      let na_sq = row_sq_norms(ca)
-      let nb_sq = row_sq_norms(cb)
-      let gram = ca.mat_mul(cb.transpose())
-      let g_raw = gram.raw_data()
+      let mean = FixedArray::make(d, 0.0)
+      for i = 0; i < na; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          mean.unsafe_set(k, mean.unsafe_get(k) + ra.unsafe_get(off + k))
+        }
+      }
+      let inv_na = 1.0 / na.to_double()
+      for k = 0; k < d; k = k + 1 {
+        mean.unsafe_set(k, mean.unsafe_get(k) * inv_na)
+      }
+      let ca = FixedArray::make(na * d, 0.0)
+      let na_sq = FixedArray::make(na, 0.0)
+      for i = 0; i < na; i = i + 1 {
+        let off = i * d
+        let mut s = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let v = ra.unsafe_get(off + k) - mean.unsafe_get(k)
+          ca.unsafe_set(off + k, v)
+          s += v * v
+        }
+        na_sq.unsafe_set(i, s)
+      }
+      let cbt = FixedArray::make(d * nb, 0.0)
+      let nb_sq = FixedArray::make(nb, 0.0)
+      for j = 0; j < nb; j = j + 1 {
+        let off = j * d
+        let mut s = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let v = rb.unsafe_get(off + k) - mean.unsafe_get(k)
+          cbt.unsafe_set(k * nb + j, v)
+          s += v * v
+        }
+        nb_sq.unsafe_set(j, s)
+      }
+      // Write -2 * ca * cb^T directly into out (zero intermediate gram matrix!)
+      @matrix.dgemm_raw(na, nb, d, -2.0, ca, cbt, 0.0, out)
       for i = 0; i < na; i = i + 1 {
         let ni = na_sq.unsafe_get(i)
         let row_off = i * nb
         for j = 0; j < nb; j = j + 1 {
           let nj = nb_sq.unsafe_get(j)
-          let mut d2 = ni + nj - 2.0 * g_raw.unsafe_get(row_off + j)
+          let mut d2 = ni + nj + out.unsafe_get(row_off + j)
           if d2 <= 1.0e-6 * (ni + nj) {
             d2 = direct_sq_euclidean(ra, rb, i, j, d)
           }
@@ -390,13 +432,19 @@ pub fn cdist(
           out.unsafe_set(row_off + j, if take_sqrt { d2.sqrt() } else { d2 })
         }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      res
     }
     Cosine => {
-      let (ua, za) = normalize_rows(xa)
-      let (ub, zb) = normalize_rows(xb)
-      let sim = ua.mat_mul(ub.transpose())
-      let s_raw = sim.raw_data()
+      let (ua, za) = normalize_rows_raw(xa)
+      let (ub, zb) = normalize_rows_raw(xb)
+      let ubt = FixedArray::make(d * nb, 0.0)
+      for j = 0; j < nb; j = j + 1 {
+        let off = j * d
+        for k = 0; k < d; k = k + 1 {
+          ubt.unsafe_set(k * nb + j, ub.unsafe_get(off + k))
+        }
+      }
+      @matrix.dgemm_raw(na, nb, d, 1.0, ua, ubt, 0.0, out)
       for i = 0; i < na; i = i + 1 {
         let zai = za.unsafe_get(i)
         let row_off = i * nb
@@ -404,13 +452,13 @@ pub fn cdist(
           let val = if zai || zb.unsafe_get(j) {
             if zai && zb.unsafe_get(j) { 0.0 } else { 1.0 }
           } else {
-            let v = 1.0 - s_raw.unsafe_get(row_off + j)
+            let v = 1.0 - out.unsafe_get(row_off + j)
             if v < 0.0 { 0.0 } else if v > 2.0 { 2.0 } else { v }
           }
           out.unsafe_set(row_off + j, val)
         }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      res
     }
     Manhattan => {
       let ra = xa.raw_data()
@@ -427,7 +475,7 @@ pub fn cdist(
           out.unsafe_set(row_off + j, s)
         }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      res
     }
     Chebyshev => {
       let ra = xa.raw_data()
@@ -447,21 +495,44 @@ pub fn cdist(
           out.unsafe_set(row_off + j, m)
         }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      res
     }
     Mahalanobis(vi) => {
-      let m = symmetrize_metric(vi, d)
-      let (ca, cb_opt) = center_by_mean(xa, Some(xb))
-      let cb = match cb_opt {
-        Some(v) => v
-        None => xb
+      let m_raw = symmetrize_metric_raw(vi, d)
+      let ra = xa.raw_data()
+      let rb = xb.raw_data()
+      let mean = FixedArray::make(d, 0.0)
+      for i = 0; i < na; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          mean.unsafe_set(k, mean.unsafe_get(k) + ra.unsafe_get(off + k))
+        }
       }
-      let cam = ca.mat_mul(m)
-      let cbm = cb.mat_mul(m)
-      let ca_raw = ca.raw_data()
-      let cam_raw = cam.raw_data()
-      let cb_raw = cb.raw_data()
-      let cbm_raw = cbm.raw_data()
+      let inv_na = 1.0 / na.to_double()
+      for k = 0; k < d; k = k + 1 {
+        mean.unsafe_set(k, mean.unsafe_get(k) * inv_na)
+      }
+      let ca_raw = FixedArray::make(na * d, 0.0)
+      for i = 0; i < na; i = i + 1 {
+        let off = i * d
+        for k = 0; k < d; k = k + 1 {
+          ca_raw.unsafe_set(off + k, ra.unsafe_get(off + k) - mean.unsafe_get(k))
+        }
+      }
+      let cb_raw = FixedArray::make(nb * d, 0.0)
+      let cbt_raw = FixedArray::make(d * nb, 0.0)
+      for j = 0; j < nb; j = j + 1 {
+        let off = j * d
+        for k = 0; k < d; k = k + 1 {
+          let v = rb.unsafe_get(off + k) - mean.unsafe_get(k)
+          cb_raw.unsafe_set(off + k, v)
+          cbt_raw.unsafe_set(k * nb + j, v)
+        }
+      }
+      let cam_raw = FixedArray::make(na * d, 0.0)
+      let cbm_raw = FixedArray::make(nb * d, 0.0)
+      @matrix.dgemm_raw(na, d, d, 1.0, ca_raw, m_raw, 0.0, cam_raw)
+      @matrix.dgemm_raw(nb, d, d, 1.0, cb_raw, m_raw, 0.0, cbm_raw)
       let qa = FixedArray::make(na, 0.0)
       for i = 0; i < na; i = i + 1 {
         let off = i * d
@@ -480,17 +551,13 @@ pub fn cdist(
         }
         qb.unsafe_set(j, s)
       }
-      let gram = cam.mat_mul(cb.transpose())
-      let g_raw = gram.raw_data()
-      let ra = xa.raw_data()
-      let rb = xb.raw_data()
-      let m_raw = m.raw_data()
+      @matrix.dgemm_raw(na, nb, d, -2.0, cam_raw, cbt_raw, 0.0, out)
       for i = 0; i < na; i = i + 1 {
         let ni = qa.unsafe_get(i)
         let row_off = i * nb
         for j = 0; j < nb; j = j + 1 {
           let nj = qb.unsafe_get(j)
-          let mut d2 = ni + nj - 2.0 * g_raw.unsafe_get(row_off + j)
+          let mut d2 = ni + nj + out.unsafe_get(row_off + j)
           if d2 <= 1.0e-6 * (ni.abs() + nj.abs()) {
             d2 = direct_mahalanobis_sq(ra, rb, m_raw, i, j, d)
           }
@@ -502,9 +569,20 @@ pub fn cdist(
           out.unsafe_set(row_off + j, if d2 <= 0.0 { 0.0 } else { d2.sqrt() })
         }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      res
     }
   }
+}
+
+///|
+fn row_all_finite(raw : FixedArray[Double], row : Int, d : Int) -> Bool {
+  let off = row * d
+  for k = 0; k < d; k = k + 1 {
+    if !@numeric.is_finite(raw.unsafe_get(off + k)) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -526,19 +604,38 @@ pub fn kernel_matrix(
     )
   }
   let total = na * nb
+  let is_self = physical_equal(xa, xb)
+  let xa_raw = xa.raw_data()
   match kernel {
     Rbf(length_scale) => {
       if !@numeric.is_finite(length_scale) || length_scale <= 0.0 {
         raise @numeric.OutOfRange("spatial::kernel_matrix: Rbf length_scale must be finite and > 0")
       }
-      let d2 = cdist(xa, xb, metric=SqEuclidean)
-      let d2_raw = d2.raw_data()
       let inv_2l2 = -0.5 / (length_scale * length_scale)
-      let out = FixedArray::make(total, 0.0)
-      for idx = 0; idx < total; idx = idx + 1 {
-        out.unsafe_set(idx, @math.exp(d2_raw.unsafe_get(idx) * inv_2l2))
+      if is_self {
+        let res = pdist(xa, metric=SqEuclidean)
+        let out = res.raw_data()
+        for i = 0; i < na; i = i + 1 {
+          let row_i = i * na
+          out.unsafe_set(
+            row_i + i,
+            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+          )
+          for j = i + 1; j < na; j = j + 1 {
+            let v = @math.exp(out.unsafe_get(row_i + j) * inv_2l2)
+            out.unsafe_set(row_i + j, v)
+            out.unsafe_set(j * na + i, v)
+          }
+        }
+        res
+      } else {
+        let res = cdist(xa, xb, metric=SqEuclidean)
+        let out = res.raw_data()
+        for idx = 0; idx < total; idx = idx + 1 {
+          out.unsafe_set(idx, @math.exp(out.unsafe_get(idx) * inv_2l2))
+        }
+        res
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
     }
     Matern32(length_scale) => {
       if !@numeric.is_finite(length_scale) || length_scale <= 0.0 {
@@ -546,15 +643,33 @@ pub fn kernel_matrix(
           "spatial::kernel_matrix: Matern32 length_scale must be finite and > 0",
         )
       }
-      let dist = cdist(xa, xb, metric=Euclidean)
-      let r_raw = dist.raw_data()
       let scale = 3.0.sqrt() / length_scale
-      let out = FixedArray::make(total, 0.0)
-      for idx = 0; idx < total; idx = idx + 1 {
-        let s = r_raw.unsafe_get(idx) * scale
-        out.unsafe_set(idx, (1.0 + s) * @math.exp(-s))
+      if is_self {
+        let res = pdist(xa, metric=Euclidean)
+        let out = res.raw_data()
+        for i = 0; i < na; i = i + 1 {
+          let row_i = i * na
+          out.unsafe_set(
+            row_i + i,
+            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+          )
+          for j = i + 1; j < na; j = j + 1 {
+            let s = out.unsafe_get(row_i + j) * scale
+            let v = (1.0 + s) * @math.exp(-s)
+            out.unsafe_set(row_i + j, v)
+            out.unsafe_set(j * na + i, v)
+          }
+        }
+        res
+      } else {
+        let res = cdist(xa, xb, metric=Euclidean)
+        let out = res.raw_data()
+        for idx = 0; idx < total; idx = idx + 1 {
+          let s = out.unsafe_get(idx) * scale
+          out.unsafe_set(idx, (1.0 + s) * @math.exp(-s))
+        }
+        res
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
     }
     Matern52(length_scale) => {
       if !@numeric.is_finite(length_scale) || length_scale <= 0.0 {
@@ -562,15 +677,33 @@ pub fn kernel_matrix(
           "spatial::kernel_matrix: Matern52 length_scale must be finite and > 0",
         )
       }
-      let dist = cdist(xa, xb, metric=Euclidean)
-      let r_raw = dist.raw_data()
       let scale = 5.0.sqrt() / length_scale
-      let out = FixedArray::make(total, 0.0)
-      for idx = 0; idx < total; idx = idx + 1 {
-        let s = r_raw.unsafe_get(idx) * scale
-        out.unsafe_set(idx, (1.0 + s + s * s / 3.0) * @math.exp(-s))
+      if is_self {
+        let res = pdist(xa, metric=Euclidean)
+        let out = res.raw_data()
+        for i = 0; i < na; i = i + 1 {
+          let row_i = i * na
+          out.unsafe_set(
+            row_i + i,
+            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+          )
+          for j = i + 1; j < na; j = j + 1 {
+            let s = out.unsafe_get(row_i + j) * scale
+            let v = (1.0 + s + s * s / 3.0) * @math.exp(-s)
+            out.unsafe_set(row_i + j, v)
+            out.unsafe_set(j * na + i, v)
+          }
+        }
+        res
+      } else {
+        let res = cdist(xa, xb, metric=Euclidean)
+        let out = res.raw_data()
+        for idx = 0; idx < total; idx = idx + 1 {
+          let s = out.unsafe_get(idx) * scale
+          out.unsafe_set(idx, (1.0 + s + s * s / 3.0) * @math.exp(-s))
+        }
+        res
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
     }
     Linear => xa.mat_mul(xb.transpose())
     Polynomial(degree, coef0) => {
@@ -580,17 +713,33 @@ pub fn kernel_matrix(
         )
       }
       let gram = xa.mat_mul(xb.transpose())
-      let g_raw = gram.raw_data()
-      let out = FixedArray::make(total, 0.0)
-      for idx = 0; idx < total; idx = idx + 1 {
-        let base = g_raw.unsafe_get(idx) + coef0
-        let mut p = 1.0
-        for _k = 0; _k < degree; _k = _k + 1 {
-          p *= base
+      let out = gram.raw_data()
+      if is_self {
+        for i = 0; i < na; i = i + 1 {
+          let row_i = i * na
+          for j = i; j < na; j = j + 1 {
+            let base = out.unsafe_get(row_i + j) + coef0
+            let mut p = 1.0
+            for _k = 0; _k < degree; _k = _k + 1 {
+              p *= base
+            }
+            out.unsafe_set(row_i + j, p)
+            if j != i {
+              out.unsafe_set(j * na + i, p)
+            }
+          }
         }
-        out.unsafe_set(idx, p)
+      } else {
+        for idx = 0; idx < total; idx = idx + 1 {
+          let base = out.unsafe_get(idx) + coef0
+          let mut p = 1.0
+          for _k = 0; _k < degree; _k = _k + 1 {
+            p *= base
+          }
+          out.unsafe_set(idx, p)
+        }
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
+      gram
     }
     Laplacian(length_scale) => {
       if !@numeric.is_finite(length_scale) || length_scale <= 0.0 {
@@ -598,14 +747,31 @@ pub fn kernel_matrix(
           "spatial::kernel_matrix: Laplacian length_scale must be finite and > 0",
         )
       }
-      let l1 = cdist(xa, xb, metric=Manhattan)
-      let l1_raw = l1.raw_data()
       let inv_l = -1.0 / length_scale
-      let out = FixedArray::make(total, 0.0)
-      for idx = 0; idx < total; idx = idx + 1 {
-        out.unsafe_set(idx, @math.exp(l1_raw.unsafe_get(idx) * inv_l))
+      if is_self {
+        let res = pdist(xa, metric=Manhattan)
+        let out = res.raw_data()
+        for i = 0; i < na; i = i + 1 {
+          let row_i = i * na
+          out.unsafe_set(
+            row_i + i,
+            if row_all_finite(xa_raw, i, d) { 1.0 } else { 0.0 / 0.0 },
+          )
+          for j = i + 1; j < na; j = j + 1 {
+            let v = @math.exp(out.unsafe_get(row_i + j) * inv_l)
+            out.unsafe_set(row_i + j, v)
+            out.unsafe_set(j * na + i, v)
+          }
+        }
+        res
+      } else {
+        let res = cdist(xa, xb, metric=Manhattan)
+        let out = res.raw_data()
+        for idx = 0; idx < total; idx = idx + 1 {
+          out.unsafe_set(idx, @math.exp(out.unsafe_get(idx) * inv_l))
+        }
+        res
       }
-      @matrix.Matrix::from_fixed(na, nb, out)
     }
   }
 }

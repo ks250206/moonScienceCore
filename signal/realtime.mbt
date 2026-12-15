@@ -111,15 +111,326 @@ pub fn SosFilter::reset(self : SosFilter) -> Unit {
 }
 
 ///|
+/// Internal zero-allocation section-outer in-place SOS filter on `buf`.
+/// Internal zero-allocation SOS cascade helper for 1..4 sections keeping all biquad
+/// coefficients and states in scalar registers (sample-outer for maximum CPU ILP across
+/// cascaded sections and single memory pass).
+fn sos_pass_range(
+  src : Array[Double],
+  dst : Array[Double],
+  i0 : Int,
+  i1 : Int,
+  reverse : Bool,
+  b0_arr : FixedArray[Double],
+  b1_arr : FixedArray[Double],
+  b2_arr : FixedArray[Double],
+  a1_arr : FixedArray[Double],
+  a2_arr : FixedArray[Double],
+  z1_arr : FixedArray[Double],
+  z2_arr : FixedArray[Double],
+  s0 : Int,
+  count : Int,
+) -> Unit {
+  if count == 4 {
+    let b00 = b0_arr.unsafe_get(s0)
+    let b10 = b1_arr.unsafe_get(s0)
+    let b20 = b2_arr.unsafe_get(s0)
+    let a10 = a1_arr.unsafe_get(s0)
+    let a20 = a2_arr.unsafe_get(s0)
+    let mut z10 = z1_arr.unsafe_get(s0)
+    let mut z20 = z2_arr.unsafe_get(s0)
+    let b01 = b0_arr.unsafe_get(s0 + 1)
+    let b11 = b1_arr.unsafe_get(s0 + 1)
+    let b21 = b2_arr.unsafe_get(s0 + 1)
+    let a11 = a1_arr.unsafe_get(s0 + 1)
+    let a21 = a2_arr.unsafe_get(s0 + 1)
+    let mut z11 = z1_arr.unsafe_get(s0 + 1)
+    let mut z21 = z2_arr.unsafe_get(s0 + 1)
+    let b02 = b0_arr.unsafe_get(s0 + 2)
+    let b12 = b1_arr.unsafe_get(s0 + 2)
+    let b22 = b2_arr.unsafe_get(s0 + 2)
+    let a12 = a1_arr.unsafe_get(s0 + 2)
+    let a22 = a2_arr.unsafe_get(s0 + 2)
+    let mut z12 = z1_arr.unsafe_get(s0 + 2)
+    let mut z22 = z2_arr.unsafe_get(s0 + 2)
+    let b03 = b0_arr.unsafe_get(s0 + 3)
+    let b13 = b1_arr.unsafe_get(s0 + 3)
+    let b23 = b2_arr.unsafe_get(s0 + 3)
+    let a13 = a1_arr.unsafe_get(s0 + 3)
+    let a23 = a2_arr.unsafe_get(s0 + 3)
+    let mut z13 = z1_arr.unsafe_get(s0 + 3)
+    let mut z23 = z2_arr.unsafe_get(s0 + 3)
+    if !reverse {
+      for i = i0; i < i1; i = i + 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        let y2 = b02 * y1 + z12
+        z12 = b12 * y1 - a12 * y2 + z22
+        z22 = b22 * y1 - a22 * y2
+        let y3 = b03 * y2 + z13
+        z13 = b13 * y2 - a13 * y3 + z23
+        z23 = b23 * y2 - a23 * y3
+        dst.unsafe_set(i, y3)
+      }
+    } else {
+      for i = i1 - 1; i >= i0; i = i - 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        let y2 = b02 * y1 + z12
+        z12 = b12 * y1 - a12 * y2 + z22
+        z22 = b22 * y1 - a22 * y2
+        let y3 = b03 * y2 + z13
+        z13 = b13 * y2 - a13 * y3 + z23
+        z23 = b23 * y2 - a23 * y3
+        dst.unsafe_set(i, y3)
+      }
+    }
+    z1_arr.unsafe_set(s0, z10)
+    z2_arr.unsafe_set(s0, z20)
+    z1_arr.unsafe_set(s0 + 1, z11)
+    z2_arr.unsafe_set(s0 + 1, z21)
+    z1_arr.unsafe_set(s0 + 2, z12)
+    z2_arr.unsafe_set(s0 + 2, z22)
+    z1_arr.unsafe_set(s0 + 3, z13)
+    z2_arr.unsafe_set(s0 + 3, z23)
+  } else if count == 3 {
+    let b00 = b0_arr.unsafe_get(s0)
+    let b10 = b1_arr.unsafe_get(s0)
+    let b20 = b2_arr.unsafe_get(s0)
+    let a10 = a1_arr.unsafe_get(s0)
+    let a20 = a2_arr.unsafe_get(s0)
+    let mut z10 = z1_arr.unsafe_get(s0)
+    let mut z20 = z2_arr.unsafe_get(s0)
+    let b01 = b0_arr.unsafe_get(s0 + 1)
+    let b11 = b1_arr.unsafe_get(s0 + 1)
+    let b21 = b2_arr.unsafe_get(s0 + 1)
+    let a11 = a1_arr.unsafe_get(s0 + 1)
+    let a21 = a2_arr.unsafe_get(s0 + 1)
+    let mut z11 = z1_arr.unsafe_get(s0 + 1)
+    let mut z21 = z2_arr.unsafe_get(s0 + 1)
+    let b02 = b0_arr.unsafe_get(s0 + 2)
+    let b12 = b1_arr.unsafe_get(s0 + 2)
+    let b22 = b2_arr.unsafe_get(s0 + 2)
+    let a12 = a1_arr.unsafe_get(s0 + 2)
+    let a22 = a2_arr.unsafe_get(s0 + 2)
+    let mut z12 = z1_arr.unsafe_get(s0 + 2)
+    let mut z22 = z2_arr.unsafe_get(s0 + 2)
+    if !reverse {
+      for i = i0; i < i1; i = i + 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        let y2 = b02 * y1 + z12
+        z12 = b12 * y1 - a12 * y2 + z22
+        z22 = b22 * y1 - a22 * y2
+        dst.unsafe_set(i, y2)
+      }
+    } else {
+      for i = i1 - 1; i >= i0; i = i - 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        let y2 = b02 * y1 + z12
+        z12 = b12 * y1 - a12 * y2 + z22
+        z22 = b22 * y1 - a22 * y2
+        dst.unsafe_set(i, y2)
+      }
+    }
+    z1_arr.unsafe_set(s0, z10)
+    z2_arr.unsafe_set(s0, z20)
+    z1_arr.unsafe_set(s0 + 1, z11)
+    z2_arr.unsafe_set(s0 + 1, z21)
+    z1_arr.unsafe_set(s0 + 2, z12)
+    z2_arr.unsafe_set(s0 + 2, z22)
+  } else if count == 2 {
+    let b00 = b0_arr.unsafe_get(s0)
+    let b10 = b1_arr.unsafe_get(s0)
+    let b20 = b2_arr.unsafe_get(s0)
+    let a10 = a1_arr.unsafe_get(s0)
+    let a20 = a2_arr.unsafe_get(s0)
+    let mut z10 = z1_arr.unsafe_get(s0)
+    let mut z20 = z2_arr.unsafe_get(s0)
+    let b01 = b0_arr.unsafe_get(s0 + 1)
+    let b11 = b1_arr.unsafe_get(s0 + 1)
+    let b21 = b2_arr.unsafe_get(s0 + 1)
+    let a11 = a1_arr.unsafe_get(s0 + 1)
+    let a21 = a2_arr.unsafe_get(s0 + 1)
+    let mut z11 = z1_arr.unsafe_get(s0 + 1)
+    let mut z21 = z2_arr.unsafe_get(s0 + 1)
+    if !reverse {
+      for i = i0; i < i1; i = i + 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        dst.unsafe_set(i, y1)
+      }
+    } else {
+      for i = i1 - 1; i >= i0; i = i - 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        let y1 = b01 * y0 + z11
+        z11 = b11 * y0 - a11 * y1 + z21
+        z21 = b21 * y0 - a21 * y1
+        dst.unsafe_set(i, y1)
+      }
+    }
+    z1_arr.unsafe_set(s0, z10)
+    z2_arr.unsafe_set(s0, z20)
+    z1_arr.unsafe_set(s0 + 1, z11)
+    z2_arr.unsafe_set(s0 + 1, z21)
+  } else {
+    let b00 = b0_arr.unsafe_get(s0)
+    let b10 = b1_arr.unsafe_get(s0)
+    let b20 = b2_arr.unsafe_get(s0)
+    let a10 = a1_arr.unsafe_get(s0)
+    let a20 = a2_arr.unsafe_get(s0)
+    let mut z10 = z1_arr.unsafe_get(s0)
+    let mut z20 = z2_arr.unsafe_get(s0)
+    if !reverse {
+      for i = i0; i < i1; i = i + 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        dst.unsafe_set(i, y0)
+      }
+    } else {
+      for i = i1 - 1; i >= i0; i = i - 1 {
+        let x0 = src.unsafe_get(i)
+        let y0 = b00 * x0 + z10
+        z10 = b10 * x0 - a10 * y0 + z20
+        z20 = b20 * x0 - a20 * y0
+        dst.unsafe_set(i, y0)
+      }
+    }
+    z1_arr.unsafe_set(s0, z10)
+    z2_arr.unsafe_set(s0, z20)
+  }
+}
+
+///|
+/// Internal zero-allocation in-place SOS filter on `buf` using register-unrolled
+/// 4-section sample-outer cascades (tiled by 256 samples for >4 sections).
+fn SosFilter::filter_slice_in_place(
+  self : SosFilter,
+  buf : Array[Double],
+  reverse : Bool,
+) -> Unit {
+  let len = buf.length()
+  let n_sec = self.n_sections
+  if len == 0 || n_sec == 0 {
+    return
+  }
+  if n_sec <= 4 {
+    sos_pass_range(
+      buf, buf, 0, len, reverse,
+      self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+      0, n_sec,
+    )
+    return
+  }
+  let block = 256
+  if !reverse {
+    let mut i0 = 0
+    while i0 < len {
+      let i1 = if i0 + block < len { i0 + block } else { len }
+      let mut s = 0
+      while s < n_sec {
+        let cnt = if s + 4 <= n_sec { 4 } else { n_sec - s }
+        sos_pass_range(
+          buf, buf, i0, i1, false,
+          self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+          s, cnt,
+        )
+        s += cnt
+      }
+      i0 = i1
+    }
+  } else {
+    let mut i1 = len
+    while i1 > 0 {
+      let i0 = if i1 - block > 0 { i1 - block } else { 0 }
+      let mut s = 0
+      while s < n_sec {
+        let cnt = if s + 4 <= n_sec { 4 } else { n_sec - s }
+        sos_pass_range(
+          buf, buf, i0, i1, true,
+          self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+          s, cnt,
+        )
+        s += cnt
+      }
+      i1 = i0
+    }
+  }
+}
+
+///|
 /// Filters an array of samples sequentially, updating and preserving internal delay states.
+/// Uses register-unrolled 4-section sample-outer cascades reading directly from `xs`.
 pub fn SosFilter::filter_array(
   self : SosFilter,
   xs : Array[Double],
 ) -> Array[Double] {
-  let n = xs.length()
-  let out = Array::make(n, 0.0)
-  for i = 0; i < n; i = i + 1 {
-    out.unsafe_set(i, self.step(xs.unsafe_get(i)))
+  let len = xs.length()
+  let n_sec = self.n_sections
+  if len == 0 || n_sec == 0 {
+    return xs.copy()
+  }
+  let out = Array::make(len, 0.0)
+  if n_sec <= 4 {
+    sos_pass_range(
+      xs, out, 0, len, false,
+      self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+      0, n_sec,
+    )
+    return out
+  }
+  let block = 256
+  let mut i0 = 0
+  while i0 < len {
+    let i1 = if i0 + block < len { i0 + block } else { len }
+    let cnt0 = if 4 <= n_sec { 4 } else { n_sec }
+    sos_pass_range(
+      xs, out, i0, i1, false,
+      self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+      0, cnt0,
+    )
+    let mut s = cnt0
+    while s < n_sec {
+      let cnt = if s + 4 <= n_sec { 4 } else { n_sec - s }
+      sos_pass_range(
+        out, out, i0, i1, false,
+        self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+        s, cnt,
+      )
+      s += cnt
+    }
+    i0 = i1
   }
   out
 }
@@ -440,35 +751,34 @@ pub fn sosfiltfilt(
   }
   let total = n + 2 * padlen
   let padded = Array::make(total, 0.0)
+  let x_first = xs.unsafe_get(0)
+  let x_last = xs.unsafe_get(n - 1)
   for i = 0; i < padlen; i = i + 1 {
-    padded[i] = 2.0 * xs[0] - xs[padlen - i]
+    padded.unsafe_set(i, 2.0 * x_first - xs.unsafe_get(padlen - i))
   }
   for i = 0; i < n; i = i + 1 {
-    padded[padlen + i] = xs[i]
+    padded.unsafe_set(padlen + i, xs.unsafe_get(i))
   }
   for i = 0; i < padlen; i = i + 1 {
-    padded[padlen + n + i] = 2.0 * xs[n - 1] - xs[n - 2 - i]
+    padded.unsafe_set(padlen + n + i, 2.0 * x_last - xs.unsafe_get(n - 2 - i))
   }
   let (zi1, zi2) = compute_sos_zi(sections)
   let flt = SosFilter::new(sections)
-  // Forward pass initialized at padded[0]
-  let x0 = padded[0]
+  // Forward pass in-place initialized at padded[0]
+  let x0 = padded.unsafe_get(0)
   for s = 0; s < s_len; s = s + 1 {
     flt.z1.unsafe_set(s, zi1.unsafe_get(s) * x0)
     flt.z2.unsafe_set(s, zi2.unsafe_get(s) * x0)
   }
-  let fwd = flt.filter_array(padded)
-  // Backward pass initialized at fwd[total - 1]
-  let y_last = fwd[total - 1]
+  flt.filter_slice_in_place(padded, false)
+  // Backward pass in-place initialized at padded[total - 1]
+  let y_last = padded.unsafe_get(total - 1)
   for s = 0; s < s_len; s = s + 1 {
     flt.z1.unsafe_set(s, zi1.unsafe_get(s) * y_last)
     flt.z2.unsafe_set(s, zi2.unsafe_get(s) * y_last)
   }
-  let bwd = Array::make(total, 0.0)
-  for i = 0; i < total; i = i + 1 {
-    bwd[i] = flt.step(fwd[total - 1 - i])
-  }
-  Array::makei(n, fn(i) { bwd[total - 1 - (padlen + i)] })
+  flt.filter_slice_in_place(padded, true)
+  Array::makei(n, fn(i) { padded.unsafe_get(padlen + i) })
 }
 
 ///|
@@ -492,6 +802,12 @@ pub struct LockInAmplifier {
   lpf_i : SosFilter
   lpf_q : SosFilter
   mut phase_cycles : Double
+  priv dc : Double
+  priv ds : Double
+  priv mut cos_osc : Double
+  priv mut sin_osc : Double
+  priv mut step_count : Int
+  priv mut last_phase_cycles : Double
 }
 
 ///|
@@ -511,26 +827,54 @@ pub fn LockInAmplifier::new(
     )
   }
   let sos = butterworth_sos(lpf_order, lpf_cutoff, fs, kind=LowPass)
+  let cps = ref_freq / fs
+  let dtheta = @numeric.TAU * cps
   {
-    cycles_per_sample: ref_freq / fs,
+    cycles_per_sample: cps,
     lpf_i: SosFilter::new(sos),
     lpf_q: SosFilter::new(sos),
     phase_cycles: 0.0,
+    dc: @math.cos(dtheta),
+    ds: @math.sin(dtheta),
+    cos_osc: 1.0,
+    sin_osc: 0.0,
+    step_count: 0,
+    last_phase_cycles: 0.0,
   }
 }
 
 ///|
 /// Processes one input sample `x` and returns the demodulated `(i_ch, q_ch, amplitude, phase)`.
-/// Uses a wrapped fractional phase accumulator in `[0, 1)` to prevent long-run phase drift.
+/// Uses a quadrature recurrence oscillator periodically resynced to the wrapped fractional
+/// phase accumulator in `[0, 1)` every 1024 samples (or immediately if `phase_cycles` was
+/// externally modified) to prevent long-run drift.
 pub fn LockInAmplifier::step(
   self : LockInAmplifier,
   x : Double,
 ) -> LockInSample {
-  let theta = @numeric.TAU * self.phase_cycles
+  if self.phase_cycles != self.last_phase_cycles {
+    let theta = @numeric.TAU * self.phase_cycles
+    self.cos_osc = @math.cos(theta)
+    self.sin_osc = @math.sin(theta)
+  }
+  let c = self.cos_osc
+  let s = self.sin_osc
   let next_phase = self.phase_cycles + self.cycles_per_sample
-  self.phase_cycles = next_phase - next_phase.floor()
-  let mix_i = 2.0 * x * @math.cos(theta)
-  let mix_q = -2.0 * x * @math.sin(theta)
+  let wrapped = next_phase - next_phase.floor()
+  self.phase_cycles = wrapped
+  self.last_phase_cycles = wrapped
+  let next_step = self.step_count + 1
+  self.step_count = next_step
+  if (next_step & 1023) == 0 {
+    let theta = @numeric.TAU * wrapped
+    self.cos_osc = @math.cos(theta)
+    self.sin_osc = @math.sin(theta)
+  } else {
+    self.cos_osc = c * self.dc - s * self.ds
+    self.sin_osc = s * self.dc + c * self.ds
+  }
+  let mix_i = 2.0 * x * c
+  let mix_q = -2.0 * x * s
   let i_ch = self.lpf_i.step(mix_i)
   let q_ch = self.lpf_q.step(mix_q)
   let amplitude = @numeric.hypot(i_ch, q_ch)
@@ -542,6 +886,10 @@ pub fn LockInAmplifier::step(
 /// Resets the internal phase accumulator and low-pass filter delay states.
 pub fn LockInAmplifier::reset(self : LockInAmplifier) -> Unit {
   self.phase_cycles = 0.0
+  self.last_phase_cycles = 0.0
+  self.cos_osc = 1.0
+  self.sin_osc = 0.0
+  self.step_count = 0
   self.lpf_i.reset()
   self.lpf_q.reset()
 }
@@ -583,12 +931,28 @@ pub fn lock_in_demodulate(
   let mix_i = Array::make(n, 0.0)
   let mix_q = Array::make(n, 0.0)
   let cps = ref_freq / fs
+  let dtheta = @numeric.TAU * cps
+  let dc = @math.cos(dtheta)
+  let ds = @math.sin(dtheta)
+  let mut c = 1.0
+  let mut s = 0.0
   for k = 0; k < n; k = k + 1 {
-    let cycles = cps * k.to_double()
-    let theta = @numeric.TAU * (cycles - cycles.floor())
+    if k > 0 {
+      if (k & 1023) == 0 {
+        let cycles = cps * k.to_double()
+        let theta = @numeric.TAU * (cycles - cycles.floor())
+        c = @math.cos(theta)
+        s = @math.sin(theta)
+      } else {
+        let cn = c * dc - s * ds
+        let sn = s * dc + c * ds
+        c = cn
+        s = sn
+      }
+    }
     let xk = signal.unsafe_get(k)
-    mix_i.unsafe_set(k, 2.0 * xk * @math.cos(theta))
-    mix_q.unsafe_set(k, -2.0 * xk * @math.sin(theta))
+    mix_i.unsafe_set(k, 2.0 * xk * c)
+    mix_q.unsafe_set(k, -2.0 * xk * s)
   }
   let i_ch = sosfiltfilt(sos, mix_i)
   let q_ch = sosfiltfilt(sos, mix_q)
@@ -604,109 +968,182 @@ pub fn lock_in_demodulate(
 }
 
 ///|
-/// Zero-allocation in-place sort of `buf[0..len-1]` (insertion sort for small `len`,
-/// heapsort for larger `len`).
-fn sort_fixed_prefix(buf : FixedArray[Double], len : Int) -> Unit {
-  if len <= 16 {
-    for i = 1; i < len; i = i + 1 {
-      let key = buf.unsafe_get(i)
-      let mut j = i - 1
-      while j >= 0 && buf.unsafe_get(j) > key {
-        buf.unsafe_set(j + 1, buf.unsafe_get(j))
-        j -= 1
-      }
-      buf.unsafe_set(j + 1, key)
+/// Total-order comparator placing `NaN` strictly after all non-NaN values so that
+/// transient `NaN` samples never corrupt the sorted sliding-window invariant.
+fn hampel_lt(a : Double, b : Double) -> Bool {
+  a < b || (a == a && b != b)
+}
+
+///|
+/// Total-order equality treating `NaN == NaN` for sliding-window bookkeeping.
+fn hampel_eq(a : Double, b : Double) -> Bool {
+  a == b || (a != a && b != b)
+}
+
+///|
+/// Inserts `val` into sorted prefix `sorted[0..len-1]` using binary search + shift.
+fn sorted_insert(sorted : FixedArray[Double], len : Int, val : Double) -> Unit {
+  let mut lo = 0
+  let mut hi = len
+  while lo < hi {
+    let mid = (lo + hi) >> 1
+    if hampel_lt(sorted.unsafe_get(mid), val) {
+      lo = mid + 1
+    } else {
+      hi = mid
     }
+  }
+  for k = len; k > lo; k = k - 1 {
+    sorted.unsafe_set(k, sorted.unsafe_get(k - 1))
+  }
+  sorted.unsafe_set(lo, val)
+}
+
+///|
+/// Finds index of `val` in sorted prefix `sorted[0..len-1]`.
+fn sorted_find(sorted : FixedArray[Double], len : Int, val : Double) -> Int {
+  let mut lo = 0
+  let mut hi = len
+  while lo < hi {
+    let mid = (lo + hi) >> 1
+    if hampel_lt(sorted.unsafe_get(mid), val) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo < len && hampel_eq(sorted.unsafe_get(lo), val) {
+    return lo
+  }
+  for k = 0; k < len; k = k + 1 {
+    if hampel_eq(sorted.unsafe_get(k), val) {
+      return k
+    }
+  }
+  len - 1
+}
+
+///|
+/// Removes one occurrence of `val` from sorted prefix `sorted[0..len-1]`.
+fn sorted_remove(sorted : FixedArray[Double], len : Int, val : Double) -> Unit {
+  let pos = sorted_find(sorted, len, val)
+  for k = pos; k < len - 1; k = k + 1 {
+    sorted.unsafe_set(k, sorted.unsafe_get(k + 1))
+  }
+}
+
+///|
+/// Replaces one occurrence of `old_val` with `new_val` in sorted prefix `sorted[0..len-1]`
+/// in a single minimal shift under the NaN-safe total order `hampel_lt`.
+fn sorted_replace(
+  sorted : FixedArray[Double],
+  len : Int,
+  old_val : Double,
+  new_val : Double,
+) -> Unit {
+  if hampel_eq(old_val, new_val) {
     return
   }
-  // Build max-heap
-  let mut start = len / 2 - 1
-  while start >= 0 {
-    let mut root = start
-    while true {
-      let left = 2 * root + 1
-      if left >= len {
-        break
+  let old_pos = sorted_find(sorted, len, old_val)
+  if hampel_lt(old_val, new_val) {
+    let mut lo = old_pos + 1
+    let mut hi = len
+    while lo < hi {
+      let mid = (lo + hi) >> 1
+      if hampel_lt(sorted.unsafe_get(mid), new_val) {
+        lo = mid + 1
+      } else {
+        hi = mid
       }
-      let mut swap_idx = root
-      if buf.unsafe_get(swap_idx) < buf.unsafe_get(left) {
-        swap_idx = left
-      }
-      let right = left + 1
-      if right < len && buf.unsafe_get(swap_idx) < buf.unsafe_get(right) {
-        swap_idx = right
-      }
-      if swap_idx == root {
-        break
-      }
-      let tmp = buf.unsafe_get(root)
-      buf.unsafe_set(root, buf.unsafe_get(swap_idx))
-      buf.unsafe_set(swap_idx, tmp)
-      root = swap_idx
     }
-    start -= 1
-  }
-  // Extract elements
-  let mut end = len - 1
-  while end > 0 {
-    let tmp = buf.unsafe_get(end)
-    buf.unsafe_set(end, buf.unsafe_get(0))
-    buf.unsafe_set(0, tmp)
-    let mut root = 0
-    while true {
-      let left = 2 * root + 1
-      if left >= end {
-        break
-      }
-      let mut swap_idx = root
-      if buf.unsafe_get(swap_idx) < buf.unsafe_get(left) {
-        swap_idx = left
-      }
-      let right = left + 1
-      if right < end && buf.unsafe_get(swap_idx) < buf.unsafe_get(right) {
-        swap_idx = right
-      }
-      if swap_idx == root {
-        break
-      }
-      let t2 = buf.unsafe_get(root)
-      buf.unsafe_set(root, buf.unsafe_get(swap_idx))
-      buf.unsafe_set(swap_idx, t2)
-      root = swap_idx
+    let target = lo - 1
+    for k = old_pos; k < target; k = k + 1 {
+      sorted.unsafe_set(k, sorted.unsafe_get(k + 1))
     }
-    end -= 1
-  }
-}
-
-///|
-/// Computes median of a sorted prefix `buf[0..len-1]` (`len >= 1`).
-fn median_sorted(buf : FixedArray[Double], len : Int) -> Double {
-  let mid = len >> 1
-  if (len & 1) == 1 {
-    buf.unsafe_get(mid)
+    sorted.unsafe_set(target, new_val)
   } else {
-    0.5 * (buf.unsafe_get(mid - 1) + buf.unsafe_get(mid))
+    let mut lo = 0
+    let mut hi = old_pos
+    while lo < hi {
+      let mid = (lo + hi) >> 1
+      if hampel_lt(sorted.unsafe_get(mid), new_val) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    let target = lo
+    for k = old_pos; k > target; k = k - 1 {
+      sorted.unsafe_set(k, sorted.unsafe_get(k - 1))
+    }
+    sorted.unsafe_set(target, new_val)
   }
 }
 
 ///|
-/// Computes `(median, mad)` of `vals[0..len-1]` in-place using `work[0..len-1]`.
-fn median_and_mad(
-  vals : FixedArray[Double],
-  work : FixedArray[Double],
+/// Computes exact `(median, mad)` of a sorted prefix `sorted[0..len-1]` (`len >= 1`)
+/// in `O(len / 2)` time and zero extra memory using two-pointer bitonic merging around `med`.
+fn median_and_mad_sorted(
+  sorted : FixedArray[Double],
   len : Int,
 ) -> (Double, Double) {
-  for i = 0; i < len; i = i + 1 {
-    work.unsafe_set(i, vals.unsafe_get(i))
+  let mid = len >> 1
+  if (len & 1) == 1 {
+    let med = sorted.unsafe_get(mid)
+    if mid == 0 {
+      return (med, 0.0)
+    }
+    let mut l = mid - 1
+    let mut r = mid + 1
+    let mut curr = 0.0
+    for _step = 0; _step < mid; _step = _step + 1 {
+      if l < 0 {
+        curr = sorted.unsafe_get(r) - med
+        r += 1
+      } else if r >= len {
+        curr = med - sorted.unsafe_get(l)
+        l -= 1
+      } else {
+        let dl = med - sorted.unsafe_get(l)
+        let dr = sorted.unsafe_get(r) - med
+        if dl <= dr {
+          curr = dl
+          l -= 1
+        } else {
+          curr = dr
+          r += 1
+        }
+      }
+    }
+    (med, curr)
+  } else {
+    let med = 0.5 * (sorted.unsafe_get(mid - 1) + sorted.unsafe_get(mid))
+    let mut l = mid - 1
+    let mut r = mid
+    let mut prev = 0.0
+    let mut curr = 0.0
+    for _step = 0; _step <= mid; _step = _step + 1 {
+      prev = curr
+      if l < 0 {
+        curr = sorted.unsafe_get(r) - med
+        r += 1
+      } else if r >= len {
+        curr = med - sorted.unsafe_get(l)
+        l -= 1
+      } else {
+        let dl = med - sorted.unsafe_get(l)
+        let dr = sorted.unsafe_get(r) - med
+        if dl <= dr {
+          curr = dl
+          l -= 1
+        } else {
+          curr = dr
+          r += 1
+        }
+      }
+    }
+    (med, 0.5 * (prev + curr))
   }
-  sort_fixed_prefix(work, len)
-  let med = median_sorted(work, len)
-  for i = 0; i < len; i = i + 1 {
-    work.unsafe_set(i, (vals.unsafe_get(i) - med).abs())
-  }
-  sort_fixed_prefix(work, len)
-  let mad = median_sorted(work, len)
-  (med, mad)
 }
 
 ///|
@@ -731,19 +1168,35 @@ pub fn hampel_filter(
     return ([], [])
   }
   let max_win = 2 * half_window + 1
-  let vals = FixedArray::make(max_win, 0.0)
-  let work = FixedArray::make(max_win, 0.0)
+  let sorted = FixedArray::make(max_win, 0.0)
   let cleaned = Array::make(n, 0.0)
   let spikes : Array[Int] = []
   let scale_factor = 1.4826 * n_sigma
+  // Initialize window [0 .. init_hi]
+  let mut prev_lo = 0
+  let mut prev_hi = @cmp.minimum(n - 1, half_window)
+  let mut wlen = 0
+  for k = 0; k <= prev_hi; k = k + 1 {
+    sorted_insert(sorted, wlen, xs.unsafe_get(k))
+    wlen += 1
+  }
   for i = 0; i < n; i = i + 1 {
-    let lo = @cmp.maximum(0, i - half_window)
-    let hi = @cmp.minimum(n - 1, i + half_window)
-    let wlen = hi - lo + 1
-    for k = 0; k < wlen; k = k + 1 {
-      vals.unsafe_set(k, xs.unsafe_get(lo + k))
+    if i > 0 {
+      let lo = @cmp.maximum(0, i - half_window)
+      let hi = @cmp.minimum(n - 1, i + half_window)
+      if lo > prev_lo && hi > prev_hi {
+        sorted_replace(sorted, wlen, xs.unsafe_get(prev_lo), xs.unsafe_get(hi))
+      } else if hi > prev_hi {
+        sorted_insert(sorted, wlen, xs.unsafe_get(hi))
+        wlen += 1
+      } else if lo > prev_lo {
+        sorted_remove(sorted, wlen, xs.unsafe_get(prev_lo))
+        wlen -= 1
+      }
+      prev_lo = lo
+      prev_hi = hi
     }
-    let (med, mad) = median_and_mad(vals, work, wlen)
+    let (med, mad) = median_and_mad_sorted(sorted, wlen)
     let xi = xs.unsafe_get(i)
     if (xi - med).abs() > scale_factor * mad {
       cleaned.unsafe_set(i, med)
@@ -794,15 +1247,22 @@ pub fn HampelFilter::new(
 ///|
 /// Processes one streaming sample `x` and returns `(filtered_value, is_spike)`.
 pub fn HampelFilter::step(self : HampelFilter, x : Double) -> (Double, Bool) {
-  self.ring.unsafe_set(self.head, x)
-  self.head = (self.head + 1) % self.window_size
-  if self.count < self.window_size {
+  let w = self.window_size
+  if self.count < w {
+    self.ring.unsafe_set(self.head, x)
+    self.head = (self.head + 1) % w
+    sorted_insert(self.work, self.count, x)
     self.count += 1
+  } else {
+    let old = self.ring.unsafe_get(self.head)
+    self.ring.unsafe_set(self.head, x)
+    self.head = (self.head + 1) % w
+    sorted_replace(self.work, w, old, x)
   }
   if self.count < 3 {
     return (x, false)
   }
-  let (med, mad) = median_and_mad(self.ring, self.work, self.count)
+  let (med, mad) = median_and_mad_sorted(self.work, self.count)
   if (x - med).abs() > 1.4826 * self.n_sigma * mad {
     (med, true)
   } else {
@@ -832,11 +1292,416 @@ fn wrap_to_pi(angle : Double) -> Double {
 }
 
 ///|
+/// Reusable 1D orthonormal DCT-II / IDCT-II plan supporting arbitrary length `n >= 1`:
+/// - Power-of-2 (`n >= 4`): half-length `@fft.FftPlan` + precomputed rfft & Makhoul twiddles
+/// - Non-power-of-2: Bluestein `@fft.FftPlan` + precomputed chirp & Makhoul twiddles
+/// Performs zero heap allocations and zero trig calls during repeated transforms.
+priv struct DctPlan1D {
+  n : Int
+  is_pow2 : Bool
+  plan : @fft.FftPlan
+  m : Int
+  rfft_c : FixedArray[Double]
+  rfft_s : FixedArray[Double]
+  dct_c : FixedArray[Double]
+  dct_s : FixedArray[Double]
+  w_re : FixedArray[Double]
+  w_im : FixedArray[Double]
+  bh_re : FixedArray[Double]
+  bh_im : FixedArray[Double]
+  v_buf : FixedArray[Double]
+  spec_re : FixedArray[Double]
+  spec_im : FixedArray[Double]
+  work_re : FixedArray[Double]
+  work_im : FixedArray[Double]
+  scale0 : Double
+  scalek : Double
+  iscale0 : Double
+  iscalek : Double
+}
+
+///|
+fn DctPlan1D::new(n : Int) -> DctPlan1D raise @numeric.NumericError {
+  let empty : FixedArray[Double] = []
+  let nf = n.to_double()
+  let scale0 = 2.0 / (4.0 * nf).sqrt()
+  let scalek = 2.0 / (2.0 * nf).sqrt()
+  let iscale0 = 0.5 * (4.0 * nf).sqrt()
+  let iscalek = 0.5 * (2.0 * nf).sqrt()
+  if n <= 2 {
+    let plan = @fft.FftPlan::new(1)
+    return {
+      n,
+      is_pow2: true,
+      plan,
+      m: 1,
+      rfft_c: empty,
+      rfft_s: empty,
+      dct_c: empty,
+      dct_s: empty,
+      w_re: empty,
+      w_im: empty,
+      bh_re: empty,
+      bh_im: empty,
+      v_buf: empty,
+      spec_re: empty,
+      spec_im: empty,
+      work_re: empty,
+      work_im: empty,
+      scale0,
+      scalek,
+      iscale0,
+      iscalek,
+    }
+  }
+  let pair_lim = (n - 1) / 2
+  let dct_c = FixedArray::make(pair_lim + 1, 1.0)
+  let dct_s = FixedArray::make(pair_lim + 1, 0.0)
+  let ang_step = @numeric.PI / (2 * n).to_double()
+  for k = 1; k <= pair_lim; k = k + 1 {
+    let a = ang_step * k.to_double()
+    dct_c.unsafe_set(k, @math.cos(a))
+    dct_s.unsafe_set(k, @math.sin(a))
+  }
+  let half = n / 2 + 1
+  if is_pow2_sig(n) {
+    let mh = n >> 1
+    let plan = @fft.FftPlan::new(mh)
+    let (rfft_c, rfft_s) = build_rfft_twiddles(n)
+    {
+      n,
+      is_pow2: true,
+      plan,
+      m: mh,
+      rfft_c,
+      rfft_s,
+      dct_c,
+      dct_s,
+      w_re: empty,
+      w_im: empty,
+      bh_re: empty,
+      bh_im: empty,
+      v_buf: FixedArray::make(n, 0.0),
+      spec_re: FixedArray::make(half, 0.0),
+      spec_im: FixedArray::make(half, 0.0),
+      work_re: FixedArray::make(mh, 0.0),
+      work_im: FixedArray::make(mh, 0.0),
+      scale0,
+      scalek,
+      iscale0,
+      iscalek,
+    }
+  } else {
+    let m = @fft.next_pow2(2 * n - 1)
+    let plan = @fft.FftPlan::new(m)
+    let w_re = FixedArray::make(n, 0.0)
+    let w_im = FixedArray::make(n, 0.0)
+    let bh_re = FixedArray::make(m, 0.0)
+    let bh_im = FixedArray::make(m, 0.0)
+    let two_n = (2 * n).to_int64()
+    let pi_over_n = @numeric.PI / nf
+    w_re.unsafe_set(0, 1.0)
+    w_im.unsafe_set(0, 0.0)
+    bh_re.unsafe_set(0, 1.0)
+    bh_im.unsafe_set(0, 0.0)
+    for j = 1; j < n; j = j + 1 {
+      let j64 = j.to_int64()
+      let sq_mod = ((j64 * j64) % two_n).to_double()
+      let ang = pi_over_n * sq_mod
+      let c = @math.cos(ang)
+      let s = @math.sin(ang)
+      w_re.unsafe_set(j, c)
+      w_im.unsafe_set(j, -s)
+      bh_re.unsafe_set(j, c)
+      bh_im.unsafe_set(j, s)
+      bh_re.unsafe_set(m - j, c)
+      bh_im.unsafe_set(m - j, s)
+    }
+    plan.transform_split_in_place(bh_re, bh_im, inverse=false)
+    {
+      n,
+      is_pow2: false,
+      plan,
+      m,
+      rfft_c: empty,
+      rfft_s: empty,
+      dct_c,
+      dct_s,
+      w_re,
+      w_im,
+      bh_re,
+      bh_im,
+      v_buf: FixedArray::make(n, 0.0),
+      spec_re: FixedArray::make(n, 0.0),
+      spec_im: FixedArray::make(n, 0.0),
+      work_re: FixedArray::make(m, 0.0),
+      work_im: FixedArray::make(m, 0.0),
+      scale0,
+      scalek,
+      iscale0,
+      iscalek,
+    }
+  }
+}
+
+///|
+fn DctPlan1D::bluestein_exec(
+  self : DctPlan1D,
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  inverse : Bool,
+) -> Unit raise @numeric.NumericError {
+  let n = self.n
+  let m = self.m
+  let w_re = self.w_re
+  let w_im = self.w_im
+  let a_re = self.work_re
+  let a_im = self.work_im
+  let bh_re = self.bh_re
+  let bh_im = self.bh_im
+  if inverse {
+    for j = 0; j < n; j = j + 1 {
+      let xr = re.unsafe_get(j)
+      let xi = -im.unsafe_get(j)
+      let wr = w_re.unsafe_get(j)
+      let wi = w_im.unsafe_get(j)
+      a_re.unsafe_set(j, xr * wr - xi * wi)
+      a_im.unsafe_set(j, xr * wi + xi * wr)
+    }
+  } else {
+    for j = 0; j < n; j = j + 1 {
+      let xr = re.unsafe_get(j)
+      let xi = im.unsafe_get(j)
+      let wr = w_re.unsafe_get(j)
+      let wi = w_im.unsafe_get(j)
+      a_re.unsafe_set(j, xr * wr - xi * wi)
+      a_im.unsafe_set(j, xr * wi + xi * wr)
+    }
+  }
+  for j = n; j < m; j = j + 1 {
+    a_re.unsafe_set(j, 0.0)
+    a_im.unsafe_set(j, 0.0)
+  }
+  self.plan.transform_split_in_place(a_re, a_im, inverse=false)
+  for j = 0; j < m; j = j + 1 {
+    let ar = a_re.unsafe_get(j)
+    let ai = a_im.unsafe_get(j)
+    let br = bh_re.unsafe_get(j)
+    let bi = bh_im.unsafe_get(j)
+    a_re.unsafe_set(j, ar * br - ai * bi)
+    a_im.unsafe_set(j, ar * bi + ai * br)
+  }
+  self.plan.transform_split_in_place(a_re, a_im, inverse=true)
+  if inverse {
+    let inv_n = 1.0 / n.to_double()
+    for k = 0; k < n; k = k + 1 {
+      let cr = a_re.unsafe_get(k)
+      let ci = a_im.unsafe_get(k)
+      let wr = w_re.unsafe_get(k)
+      let wi = w_im.unsafe_get(k)
+      re.unsafe_set(k, (cr * wr - ci * wi) * inv_n)
+      im.unsafe_set(k, -(cr * wi + ci * wr) * inv_n)
+    }
+  } else {
+    for k = 0; k < n; k = k + 1 {
+      let cr = a_re.unsafe_get(k)
+      let ci = a_im.unsafe_get(k)
+      let wr = w_re.unsafe_get(k)
+      let wi = w_im.unsafe_get(k)
+      re.unsafe_set(k, cr * wr - ci * wi)
+      im.unsafe_set(k, cr * wi + ci * wr)
+    }
+  }
+}
+
+///|
+/// In-place orthonormal forward DCT-II on strided slice `data[offset + i * stride]`.
+fn DctPlan1D::dct_in_place(
+  self : DctPlan1D,
+  data : FixedArray[Double],
+  offset : Int,
+  stride : Int,
+) -> Unit raise @numeric.NumericError {
+  let n = self.n
+  if n <= 1 {
+    return
+  }
+  if n == 2 {
+    let x0 = data.unsafe_get(offset)
+    let x1 = data.unsafe_get(offset + stride)
+    let s = 0.5 * @numeric.SQRT_2
+    data.unsafe_set(offset, (x0 + x1) * s)
+    data.unsafe_set(offset + stride, (x0 - x1) * s)
+    return
+  }
+  let v = self.v_buf
+  let spec_re = self.spec_re
+  let spec_im = self.spec_im
+  let even_cnt = (n + 1) >> 1
+  let odd_cnt = n >> 1
+  let two_stride = stride << 1
+  if self.is_pow2 {
+    for m = 0; m < even_cnt; m = m + 1 {
+      v.unsafe_set(m, data.unsafe_get(offset + m * two_stride))
+    }
+    for m = 0; m < odd_cnt; m = m + 1 {
+      v.unsafe_set(n - 1 - m, data.unsafe_get(offset + m * two_stride + stride))
+    }
+    rfft_pow2_split(
+      self.plan,
+      self.rfft_c,
+      self.rfft_s,
+      v,
+      n,
+      spec_re,
+      spec_im,
+      self.work_re,
+      self.work_im,
+    )
+  } else {
+    for m = 0; m < even_cnt; m = m + 1 {
+      spec_re.unsafe_set(m, data.unsafe_get(offset + m * two_stride))
+      spec_im.unsafe_set(m, 0.0)
+    }
+    for m = 0; m < odd_cnt; m = m + 1 {
+      spec_re.unsafe_set(
+        n - 1 - m,
+        data.unsafe_get(offset + m * two_stride + stride),
+      )
+      spec_im.unsafe_set(n - 1 - m, 0.0)
+    }
+    self.bluestein_exec(spec_re, spec_im, false)
+  }
+  let dct_c = self.dct_c
+  let dct_s = self.dct_s
+  let scalek = self.scalek
+  data.unsafe_set(offset, self.scale0 * spec_re.unsafe_get(0))
+  let pair_lim = (n - 1) / 2
+  for k = 1; k <= pair_lim; k = k + 1 {
+    let ck = dct_c.unsafe_get(k)
+    let sk = dct_s.unsafe_get(k)
+    let vr = spec_re.unsafe_get(k)
+    let vi = spec_im.unsafe_get(k)
+    data.unsafe_set(offset + k * stride, scalek * (ck * vr + sk * vi))
+    data.unsafe_set(offset + (n - k) * stride, scalek * (sk * vr - ck * vi))
+  }
+  if (n & 1) == 0 {
+    let mid = n >> 1
+    data.unsafe_set(
+      offset + mid * stride,
+      scalek * (0.5 * @numeric.SQRT_2) * spec_re.unsafe_get(mid),
+    )
+  }
+}
+
+///|
+/// In-place orthonormal inverse DCT-II (DCT-III) on strided slice `data[offset + i * stride]`.
+fn DctPlan1D::idct_in_place(
+  self : DctPlan1D,
+  data : FixedArray[Double],
+  offset : Int,
+  stride : Int,
+) -> Unit raise @numeric.NumericError {
+  let n = self.n
+  if n <= 1 {
+    return
+  }
+  if n == 2 {
+    let y0 = data.unsafe_get(offset)
+    let y1 = data.unsafe_get(offset + stride)
+    let s = 0.5 * @numeric.SQRT_2
+    data.unsafe_set(offset, (y0 + y1) * s)
+    data.unsafe_set(offset + stride, (y0 - y1) * s)
+    return
+  }
+  let spec_re = self.spec_re
+  let spec_im = self.spec_im
+  let dct_c = self.dct_c
+  let dct_s = self.dct_s
+  let iscalek = self.iscalek
+  spec_re.unsafe_set(0, self.iscale0 * data.unsafe_get(offset))
+  spec_im.unsafe_set(0, 0.0)
+  let pair_lim = (n - 1) / 2
+  if self.is_pow2 {
+    for k = 1; k <= pair_lim; k = k + 1 {
+      let ck = dct_c.unsafe_get(k)
+      let sk = dct_s.unsafe_get(k)
+      let yk = data.unsafe_get(offset + k * stride) * iscalek
+      let ynk = data.unsafe_get(offset + (n - k) * stride) * iscalek
+      spec_re.unsafe_set(k, ck * yk + sk * ynk)
+      spec_im.unsafe_set(k, sk * yk - ck * ynk)
+    }
+    let mid = n >> 1
+    spec_re.unsafe_set(
+      mid,
+      iscalek * @numeric.SQRT_2 * data.unsafe_get(offset + mid * stride),
+    )
+    spec_im.unsafe_set(mid, 0.0)
+    let v = self.v_buf
+    irfft_pow2_split(
+      self.plan,
+      self.rfft_c,
+      self.rfft_s,
+      spec_re,
+      spec_im,
+      n,
+      v,
+      self.work_re,
+      self.work_im,
+    )
+    let even_cnt = (n + 1) >> 1
+    let odd_cnt = n >> 1
+    let two_stride = stride << 1
+    for m = 0; m < even_cnt; m = m + 1 {
+      data.unsafe_set(offset + m * two_stride, v.unsafe_get(m))
+    }
+    for m = 0; m < odd_cnt; m = m + 1 {
+      data.unsafe_set(offset + m * two_stride + stride, v.unsafe_get(n - 1 - m))
+    }
+  } else {
+    for k = 1; k <= pair_lim; k = k + 1 {
+      let ck = dct_c.unsafe_get(k)
+      let sk = dct_s.unsafe_get(k)
+      let yk = data.unsafe_get(offset + k * stride) * iscalek
+      let ynk = data.unsafe_get(offset + (n - k) * stride) * iscalek
+      let sr = ck * yk + sk * ynk
+      let si = sk * yk - ck * ynk
+      spec_re.unsafe_set(k, sr)
+      spec_im.unsafe_set(k, si)
+      spec_re.unsafe_set(n - k, sr)
+      spec_im.unsafe_set(n - k, -si)
+    }
+    if (n & 1) == 0 {
+      let mid = n >> 1
+      spec_re.unsafe_set(
+        mid,
+        iscalek * @numeric.SQRT_2 * data.unsafe_get(offset + mid * stride),
+      )
+      spec_im.unsafe_set(mid, 0.0)
+    }
+    self.bluestein_exec(spec_re, spec_im, true)
+    let even_cnt = (n + 1) >> 1
+    let odd_cnt = n >> 1
+    let two_stride = stride << 1
+    for m = 0; m < even_cnt; m = m + 1 {
+      data.unsafe_set(offset + m * two_stride, spec_re.unsafe_get(m))
+    }
+    for m = 0; m < odd_cnt; m = m + 1 {
+      data.unsafe_set(
+        offset + m * two_stride + stride,
+        spec_re.unsafe_get(n - 1 - m),
+      )
+    }
+  }
+}
+
+///|
 /// Exact 2D unweighted least-squares phase unwrapping via DCT-II Poisson solver
 /// (Ghiglia & Romero 1994).
 ///
 /// Solves the discrete Neumann Poisson equation
-/// `Delta_2D phi = div(wrap(grad(psi)))` in O(MN log(MN)) time using `@fft.dct` / `@fft.idct`.
+/// `Delta_2D phi = div(wrap(grad(psi)))` in O(MN log(MN)) time using a flat
+/// contiguous buffer and precomputed 1D DCT plans.
 /// Recovers smooth 2D phase surfaces (ramps, Gaussians, interferograms) wrapped to `[-pi, pi]`
 /// to machine precision (`< 1e-10`), anchored so `unwrapped[0, 0] == wrapped[0, 0]`.
 pub fn unwrap_phase_2d(
@@ -850,50 +1715,40 @@ pub fn unwrap_phase_2d(
   if rows == 1 && cols == 1 {
     return wrapped.copy()
   }
-  // Step 1: Compute discrete divergence rho[i, j] = (dx[i, j] - dx[i-1, j]) + (dy[i, j] - dy[i, j-1])
-  // with zero Neumann boundary fluxes (dx[-1, j] = dx[M-1, j] = dy[i, -1] = dy[i, N-1] = 0).
-  let rho_rows : Array[Array[Double]] = Array::makei(rows, fn(_) {
-    Array::make(cols, 0.0)
-  })
-  // Vertical (row) wrapped differences
+  let w_raw = wrapped.raw_data()
+  let out = @matrix.Matrix::zeros(rows, cols)
+  let data = out.raw_data()
+  // Step 1: Compute discrete divergence rho[i, j] directly into flat output buffer
   for i = 0; i < rows - 1; i = i + 1 {
+    let r0 = i * cols
+    let r1 = r0 + cols
     for j = 0; j < cols; j = j + 1 {
-      let diff = wrap_to_pi(
-        wrapped.unsafe_get(i + 1, j) - wrapped.unsafe_get(i, j),
-      )
-      rho_rows[i][j] += diff
-      rho_rows[i + 1][j] -= diff
+      let diff = wrap_to_pi(w_raw.unsafe_get(r1 + j) - w_raw.unsafe_get(r0 + j))
+      data.unsafe_set(r0 + j, data.unsafe_get(r0 + j) + diff)
+      data.unsafe_set(r1 + j, data.unsafe_get(r1 + j) - diff)
     }
   }
-  // Horizontal (col) wrapped differences
   for i = 0; i < rows; i = i + 1 {
+    let r0 = i * cols
     for j = 0; j < cols - 1; j = j + 1 {
       let diff = wrap_to_pi(
-        wrapped.unsafe_get(i, j + 1) - wrapped.unsafe_get(i, j),
+        w_raw.unsafe_get(r0 + j + 1) - w_raw.unsafe_get(r0 + j),
       )
-      rho_rows[i][j] += diff
-      rho_rows[i][j + 1] -= diff
+      data.unsafe_set(r0 + j, data.unsafe_get(r0 + j) + diff)
+      data.unsafe_set(r0 + j + 1, data.unsafe_get(r0 + j + 1) - diff)
     }
   }
-  // Step 2: Forward 2D DCT-II (rows then columns, orthonormal)
-  let dct_rows : Array[Array[Double]] = Array::makei(rows, fn(i) {
-    @fft.dct(rho_rows[i], ortho=true)
-  })
-  let dct_2d : Array[Array[Double]] = Array::makei(rows, fn(_) {
-    Array::make(cols, 0.0)
-  })
-  let col_buf = Array::make(rows, 0.0)
+  // Step 2: Forward 2D orthonormal DCT-II in-place (rows then columns)
+  let plan_c = DctPlan1D::new(cols)
+  let plan_r = if rows == cols { plan_c } else { DctPlan1D::new(rows) }
+  for i = 0; i < rows; i = i + 1 {
+    plan_c.dct_in_place(data, i * cols, 1)
+  }
   for j = 0; j < cols; j = j + 1 {
-    for i = 0; i < rows; i = i + 1 {
-      col_buf[i] = dct_rows[i][j]
-    }
-    let col_dct = @fft.dct(col_buf, ortho=true)
-    for i = 0; i < rows; i = i + 1 {
-      dct_2d[i][j] = col_dct[i]
-    }
+    plan_r.dct_in_place(data, j, cols)
   }
   // Step 3: Divide by exact Neumann Laplacian eigenvalues
-  // lambda[p, q] = 2*cos(pi*p/M) + 2*cos(pi*q/N) - 4 = -4*(sin^2(pi*p/(2M)) + sin^2(pi*q/(2N)))
+  // lambda[p, q] = -4*(sin^2(pi*p/(2M)) + sin^2(pi*q/(2N)))
   let sin2_r = FixedArray::makei(rows, fn(p) {
     let s = @math.sin(@numeric.PI * p.to_double() / (2 * rows).to_double())
     s * s
@@ -902,41 +1757,28 @@ pub fn unwrap_phase_2d(
     let s = @math.sin(@numeric.PI * q.to_double() / (2 * cols).to_double())
     s * s
   })
-  dct_2d[0][0] = 0.0
+  data.unsafe_set(0, 0.0)
   for p = 0; p < rows; p = p + 1 {
     let sr = sin2_r.unsafe_get(p)
-    for q = 0; q < cols; q = q + 1 {
-      if p == 0 && q == 0 {
-        continue
-      }
+    let r0 = p * cols
+    let q_start = if p == 0 { 1 } else { 0 }
+    for q = q_start; q < cols; q = q + 1 {
       let denom = -4.0 * (sr + sin2_c.unsafe_get(q))
-      dct_2d[p][q] = dct_2d[p][q] / denom
+      data.unsafe_set(r0 + q, data.unsafe_get(r0 + q) / denom)
     }
   }
-  // Step 4: Inverse 2D DCT-II (columns then rows, orthonormal)
-  let idct_cols : Array[Array[Double]] = Array::makei(rows, fn(_) {
-    Array::make(cols, 0.0)
-  })
+  // Step 4: Inverse 2D orthonormal DCT-II in-place (columns then rows)
   for j = 0; j < cols; j = j + 1 {
-    for i = 0; i < rows; i = i + 1 {
-      col_buf[i] = dct_2d[i][j]
-    }
-    let col_rec = @fft.idct(col_buf, ortho=true)
-    for i = 0; i < rows; i = i + 1 {
-      idct_cols[i][j] = col_rec[i]
-    }
+    plan_r.idct_in_place(data, j, cols)
   }
-  let out = @matrix.Matrix::zeros(rows, cols)
-  let phi_rows : Array[Array[Double]] = Array::makei(rows, fn(i) {
-    @fft.idct(idct_cols[i], ortho=true)
-  })
-  // Anchor additive constant to wrapped[0, 0]
-  let offset = wrapped.unsafe_get(0, 0) - phi_rows[0][0]
   for i = 0; i < rows; i = i + 1 {
-    let row_i = phi_rows[i]
-    for j = 0; j < cols; j = j + 1 {
-      out.unsafe_set(i, j, row_i[j] + offset)
-    }
+    plan_c.idct_in_place(data, i * cols, 1)
+  }
+  // Anchor additive constant to wrapped[0, 0]
+  let offset = w_raw.unsafe_get(0) - data.unsafe_get(0)
+  let total = rows * cols
+  for idx = 0; idx < total; idx = idx + 1 {
+    data.unsafe_set(idx, data.unsafe_get(idx) + offset)
   }
   out
 }

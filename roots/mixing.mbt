@@ -15,18 +15,29 @@ pub struct MixingResult {
 }
 
 ///|
-fn vec_dot(a : Array[Double], b : Array[Double]) -> Double {
-  let n = a.length()
-  let mut s = 0.0
-  for i = 0; i < n; i = i + 1 {
+fn vec_dot_fixed(
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  n : Int,
+) -> Double {
+  let mut s0 = 0.0
+  let mut s1 = 0.0
+  let mut s2 = 0.0
+  let mut s3 = 0.0
+  let mut i = 0
+  while i + 3 < n {
+    s0 += a.unsafe_get(i) * b.unsafe_get(i)
+    s1 += a.unsafe_get(i + 1) * b.unsafe_get(i + 1)
+    s2 += a.unsafe_get(i + 2) * b.unsafe_get(i + 2)
+    s3 += a.unsafe_get(i + 3) * b.unsafe_get(i + 3)
+    i += 4
+  }
+  let mut s = s0 + s1 + (s2 + s3)
+  while i < n {
     s += a.unsafe_get(i) * b.unsafe_get(i)
+    i += 1
   }
   s
-}
-
-///|
-fn vec_norm2(a : Array[Double]) -> Double {
-  vec_dot(a, a).sqrt()
 }
 
 ///|
@@ -38,8 +49,14 @@ pub struct AndersonMixer {
   m : Int
   beta : Double
   reg : Double
-  priv x_hist : Array[Array[Double]]
-  priv r_hist : Array[Array[Double]]
+  priv mut count : Int
+  priv mut head : Int
+  priv mut dim : Int
+  priv mut x_hist : FixedArray[FixedArray[Double]]
+  priv mut r_hist : FixedArray[FixedArray[Double]]
+  priv mut dxs : FixedArray[FixedArray[Double]]
+  priv mut drs : FixedArray[FixedArray[Double]]
+  priv mut r_curr : FixedArray[Double]
 }
 
 ///|
@@ -58,14 +75,27 @@ pub fn AndersonMixer::new(
     raise @numeric.InvalidInput("AndersonMixer::new: reg must be finite and >= 0")
   }
   let m_clamped = if m < 0 { 0 } else { m }
-  { m: m_clamped, beta, reg, x_hist: [], r_hist: [] }
+  {
+    m: m_clamped,
+    beta,
+    reg,
+    count: 0,
+    head: 0,
+    dim: -1,
+    x_hist: [],
+    r_hist: [],
+    dxs: [],
+    drs: [],
+    r_curr: [],
+  }
 }
 
 ///|
 /// Clear all stored iteration history.
 pub fn AndersonMixer::reset(self : AndersonMixer) -> Unit {
-  self.x_hist.clear()
-  self.r_hist.clear()
+  self.count = 0
+  self.head = 0
+  self.dim = -1
 }
 
 ///|
@@ -84,24 +114,47 @@ pub fn AndersonMixer::step(
       "AndersonMixer::step: f_out length (\{f_out.length()}) != x_in length (\{n})",
     )
   }
-  if self.x_hist.length() > 0 && self.x_hist.unsafe_get(0).length() != n {
+  if self.count > 0 && self.dim != n {
     raise @numeric.InvalidDimension(
-      "AndersonMixer::step: vector length (\{n}) does not match history dimension (\{self.x_hist.unsafe_get(0).length()}); call reset() first",
+      "AndersonMixer::step: vector length (\{n}) does not match history dimension (\{self.dim}); call reset() first",
     )
   }
-  let r_curr = Array::makei(n, fn(i) { f_out.unsafe_get(i) - x_in.unsafe_get(i) })
-  let k = self.x_hist.length()
+  if n == 0 {
+    self.dim = 0
+    return []
+  }
+  if self.dim != n {
+    self.dim = n
+    if self.r_curr.length() != n {
+      self.r_curr = FixedArray::make(n, 0.0)
+      if self.m > 0 {
+        self.x_hist = FixedArray::makei(self.m, fn(_) { FixedArray::make(n, 0.0) })
+        self.r_hist = FixedArray::makei(self.m, fn(_) { FixedArray::make(n, 0.0) })
+        self.dxs = FixedArray::makei(self.m, fn(_) { FixedArray::make(n, 0.0) })
+        self.drs = FixedArray::makei(self.m, fn(_) { FixedArray::make(n, 0.0) })
+      }
+    }
+  }
+  let r_curr = self.r_curr
+  for i = 0; i < n; i = i + 1 {
+    r_curr.unsafe_set(i, f_out.unsafe_get(i) - x_in.unsafe_get(i))
+  }
+  let k = self.count
   let mut x_next : Array[Double]? = None
   if k > 0 && self.m > 0 {
-    // Form differences dx_j = x_curr - x_hist[j], dr_j = r_curr - r_hist[j]
-    let dxs = Array::makei(k, fn(j) {
-      let xj = self.x_hist.unsafe_get(j)
-      Array::makei(n, fn(i) { x_in.unsafe_get(i) - xj.unsafe_get(i) })
-    })
-    let drs = Array::makei(k, fn(j) {
-      let rj = self.r_hist.unsafe_get(j)
-      Array::makei(n, fn(i) { r_curr.unsafe_get(i) - rj.unsafe_get(i) })
-    })
+    let m = self.m
+    // Form differences dx_j = x_curr - x_hist[slot], dr_j = r_curr - r_hist[slot] into scratch
+    for j = 0; j < k; j = j + 1 {
+      let slot = (self.head + j) % m
+      let xj = self.x_hist.unsafe_get(slot)
+      let rj = self.r_hist.unsafe_get(slot)
+      let dxj = self.dxs.unsafe_get(j)
+      let drj = self.drs.unsafe_get(j)
+      for i = 0; i < n; i = i + 1 {
+        dxj.unsafe_set(i, x_in.unsafe_get(i) - xj.unsafe_get(i))
+        drj.unsafe_set(i, r_curr.unsafe_get(i) - rj.unsafe_get(i))
+      }
+    }
     // Normal equations: (dR^T * dR + reg * scale * I) * gamma = dR^T * r_curr
     let gram = @matrix.Matrix::zeros(k, k) catch {
       _ => abort("unreachable")
@@ -109,10 +162,10 @@ pub fn AndersonMixer::step(
     let rhs = Array::make(k, 0.0)
     let mut max_diag = 0.0
     for i = 0; i < k; i = i + 1 {
-      let dri = drs.unsafe_get(i)
-      rhs.unsafe_set(i, vec_dot(dri, r_curr))
+      let dri = self.drs.unsafe_get(i)
+      rhs.unsafe_set(i, vec_dot_fixed(dri, r_curr, n))
       for j = i; j < k; j = j + 1 {
-        let v = vec_dot(dri, drs.unsafe_get(j))
+        let v = vec_dot_fixed(dri, self.drs.unsafe_get(j), n)
         gram.unsafe_set(i, j, v)
         gram.unsafe_set(j, i, v)
         if i == j && v > max_diag {
@@ -138,18 +191,19 @@ pub fn AndersonMixer::step(
             }
           }
           if valid {
+            let beta = self.beta
             let out = Array::makei(n, fn(i) {
-              x_in.unsafe_get(i) + self.beta * r_curr.unsafe_get(i)
+              x_in.unsafe_get(i) + beta * r_curr.unsafe_get(i)
             })
             for j = 0; j < k; j = j + 1 {
               let gj = gamma.unsafe_get(j)
-              let dxj = dxs.unsafe_get(j)
-              let drj = drs.unsafe_get(j)
+              let dxj = self.dxs.unsafe_get(j)
+              let drj = self.drs.unsafe_get(j)
               for i = 0; i < n; i = i + 1 {
                 out.unsafe_set(
                   i,
                   out.unsafe_get(i) -
-                    gj * (dxj.unsafe_get(i) + self.beta * drj.unsafe_get(i)),
+                    gj * (dxj.unsafe_get(i) + beta * drj.unsafe_get(i)),
                 )
               }
             }
@@ -160,14 +214,23 @@ pub fn AndersonMixer::step(
       }
     }
   }
-  // Store current (x_in, r_curr) in rolling window of size <= m
+  // Store current (x_in, r_curr) in ring buffer of capacity m
   if self.m > 0 {
-    if self.x_hist.length() >= self.m {
-      ignore(self.x_hist.remove(0))
-      ignore(self.r_hist.remove(0))
+    let slot = if self.count < self.m {
+      let s = (self.head + self.count) % self.m
+      self.count += 1
+      s
+    } else {
+      let s = self.head
+      self.head = (self.head + 1) % self.m
+      s
     }
-    self.x_hist.push(x_in.copy())
-    self.r_hist.push(r_curr)
+    let xs = self.x_hist.unsafe_get(slot)
+    let rs = self.r_hist.unsafe_get(slot)
+    for i = 0; i < n; i = i + 1 {
+      xs.unsafe_set(i, x_in.unsafe_get(i))
+      rs.unsafe_set(i, r_curr.unsafe_get(i))
+    }
   }
   match x_next {
     Some(v) => v
@@ -228,10 +291,15 @@ pub struct BroydenMixer {
   w0 : Double
   max_history : Int
   priv mut has_prev : Bool
-  priv mut x_prev : Array[Double]
-  priv mut f_prev : Array[Double]
-  priv df_hat : Array[Array[Double]]
-  priv u_vecs : Array[Array[Double]]
+  priv mut dim : Int
+  priv mut count : Int
+  priv mut head : Int
+  priv mut x_prev : FixedArray[Double]
+  priv mut f_prev : FixedArray[Double]
+  priv mut r_curr : FixedArray[Double]
+  priv mut df_hat : FixedArray[FixedArray[Double]]
+  priv mut u_vecs : FixedArray[FixedArray[Double]]
+  priv gram : FixedArray[Double]
 }
 
 ///|
@@ -254,10 +322,15 @@ pub fn BroydenMixer::new(
     w0,
     max_history: mh,
     has_prev: false,
+    dim: -1,
+    count: 0,
+    head: 0,
     x_prev: [],
     f_prev: [],
+    r_curr: [],
     df_hat: [],
     u_vecs: [],
+    gram: FixedArray::make(mh * mh, 0.0),
   }
 }
 
@@ -265,10 +338,9 @@ pub fn BroydenMixer::new(
 /// Clear all stored Broyden history.
 pub fn BroydenMixer::reset(self : BroydenMixer) -> Unit {
   self.has_prev = false
-  self.x_prev = []
-  self.f_prev = []
-  self.df_hat.clear()
-  self.u_vecs.clear()
+  self.dim = -1
+  self.count = 0
+  self.head = 0
 }
 
 ///|
@@ -287,55 +359,117 @@ pub fn BroydenMixer::step(
       "BroydenMixer::step: f_out length (\{f_out.length()}) != x_in length (\{n})",
     )
   }
-  if self.has_prev && self.x_prev.length() != n {
+  if self.has_prev && self.dim != n {
     raise @numeric.InvalidDimension(
-      "BroydenMixer::step: vector length (\{n}) does not match history dimension (\{self.x_prev.length()}); call reset() first",
+      "BroydenMixer::step: vector length (\{n}) does not match history dimension (\{self.dim}); call reset() first",
     )
   }
-  let r_curr = Array::makei(n, fn(i) { f_out.unsafe_get(i) - x_in.unsafe_get(i) })
+  if n == 0 {
+    self.dim = 0
+    self.has_prev = true
+    return []
+  }
+  if self.dim != n {
+    self.dim = n
+    if self.r_curr.length() != n {
+      self.x_prev = FixedArray::make(n, 0.0)
+      self.f_prev = FixedArray::make(n, 0.0)
+      self.r_curr = FixedArray::make(n, 0.0)
+      if self.max_history > 0 {
+        self.df_hat = FixedArray::makei(self.max_history, fn(_) {
+          FixedArray::make(n, 0.0)
+        })
+        self.u_vecs = FixedArray::makei(self.max_history, fn(_) {
+          FixedArray::make(n, 0.0)
+        })
+      }
+    }
+  }
+  let x_prev = self.x_prev
+  let f_prev = self.f_prev
+  let r_curr = self.r_curr
+  let beta = self.beta
   if !self.has_prev || self.max_history == 0 {
     self.has_prev = true
-    self.x_prev = x_in.copy()
-    self.f_prev = r_curr
-    return Array::makei(n, fn(i) {
-      x_in.unsafe_get(i) + self.beta * r_curr.unsafe_get(i)
-    })
+    let out = Array::make(n, 0.0)
+    for i = 0; i < n; i = i + 1 {
+      let xi = x_in.unsafe_get(i)
+      let ri = f_out.unsafe_get(i) - xi
+      x_prev.unsafe_set(i, xi)
+      f_prev.unsafe_set(i, ri)
+      out.unsafe_set(i, xi + beta * ri)
+    }
+    return out
   }
-  // Compute normalized secant pair from previous step
-  let dx = Array::makei(n, fn(i) { x_in.unsafe_get(i) - self.x_prev.unsafe_get(i) })
-  let df = Array::makei(n, fn(i) { r_curr.unsafe_get(i) - self.f_prev.unsafe_get(i) })
-  let df_norm = vec_norm2(df)
+  // Pass 1: compute r_curr and ||df||^2
+  let mut df_sq = 0.0
+  for i = 0; i < n; i = i + 1 {
+    let xi = x_in.unsafe_get(i)
+    let ri = f_out.unsafe_get(i) - xi
+    r_curr.unsafe_set(i, ri)
+    let dfi = ri - f_prev.unsafe_get(i)
+    df_sq += dfi * dfi
+  }
+  let df_norm = df_sq.sqrt()
+  let mh = self.max_history
   if df_norm > 1.0e-300 {
     let inv_n = 1.0 / df_norm
-    let df_unit = Array::makei(n, fn(i) { df.unsafe_get(i) * inv_n })
-    let u_k = Array::makei(n, fn(i) {
-      self.beta * df_unit.unsafe_get(i) + dx.unsafe_get(i) * inv_n
-    })
-    if self.df_hat.length() >= self.max_history {
-      ignore(self.df_hat.remove(0))
-      ignore(self.u_vecs.remove(0))
+    let slot_new = if self.count < mh {
+      let s = (self.head + self.count) % mh
+      self.count += 1
+      s
+    } else {
+      let s = self.head
+      self.head = (self.head + 1) % mh
+      s
     }
-    self.df_hat.push(df_unit)
-    self.u_vecs.push(u_k)
+    let df_unit = self.df_hat.unsafe_get(slot_new)
+    let u_k = self.u_vecs.unsafe_get(slot_new)
+    // Pass 2: fused dx, df, df_unit, u_k, x_prev, f_prev update
+    for i = 0; i < n; i = i + 1 {
+      let xi = x_in.unsafe_get(i)
+      let ri = r_curr.unsafe_get(i)
+      let df_u = (ri - f_prev.unsafe_get(i)) * inv_n
+      let dx_s = (xi - x_prev.unsafe_get(i)) * inv_n
+      df_unit.unsafe_set(i, df_u)
+      u_k.unsafe_set(i, beta * df_u + dx_s)
+      x_prev.unsafe_set(i, xi)
+      f_prev.unsafe_set(i, ri)
+    }
+    // Incrementally update ONLY row/col slot_new of cached Gram matrix (O(k*n))
+    let gram = self.gram
+    let k = self.count
+    for j = 0; j < k; j = j + 1 {
+      let sj = (self.head + j) % mh
+      let v = vec_dot_fixed(df_unit, self.df_hat.unsafe_get(sj), n)
+      gram.unsafe_set(slot_new * mh + sj, v)
+      gram.unsafe_set(sj * mh + slot_new, v)
+    }
+  } else {
+    for i = 0; i < n; i = i + 1 {
+      x_prev.unsafe_set(i, x_in.unsafe_get(i))
+      f_prev.unsafe_set(i, r_curr.unsafe_get(i))
+    }
   }
-  self.x_prev = x_in.copy()
-  self.f_prev = r_curr
-  let k = self.df_hat.length()
+  let k = self.count
   let out = Array::makei(n, fn(i) {
-    x_in.unsafe_get(i) + self.beta * r_curr.unsafe_get(i)
+    x_in.unsafe_get(i) + beta * r_curr.unsafe_get(i)
   })
   if k == 0 {
     return out
   }
-  // Build (w0^2 * I + A) where A_{ij} = df_hat[i] . df_hat[j], c_i = df_hat[i] . r_curr
+  // Assemble (w0^2 * I + A) from cached Gram matrix and compute c_i = df_hat[i] . r_curr
   let a_mat = @matrix.Matrix::zeros(k, k) catch { _ => abort("unreachable") }
   let c_vec = Array::make(k, 0.0)
   let w0_sq = self.w0 * self.w0
+  let gram = self.gram
   for i = 0; i < k; i = i + 1 {
-    let dfi = self.df_hat.unsafe_get(i)
-    c_vec.unsafe_set(i, vec_dot(dfi, r_curr))
+    let si = (self.head + i) % mh
+    c_vec.unsafe_set(i, vec_dot_fixed(self.df_hat.unsafe_get(si), r_curr, n))
+    let row_off = si * mh
     for j = i; j < k; j = j + 1 {
-      let mut v = vec_dot(dfi, self.df_hat.unsafe_get(j))
+      let sj = (self.head + j) % mh
+      let mut v = gram.unsafe_get(row_off + sj)
       if i == j {
         v += w0_sq
       }
@@ -358,7 +492,8 @@ pub fn BroydenMixer::step(
       if valid {
         for j = 0; j < k; j = j + 1 {
           let gj = gamma.unsafe_get(j)
-          let uj = self.u_vecs.unsafe_get(j)
+          let sj = (self.head + j) % mh
+          let uj = self.u_vecs.unsafe_get(sj)
           for i = 0; i < n; i = i + 1 {
             out.unsafe_set(i, out.unsafe_get(i) - gj * uj.unsafe_get(i))
           }

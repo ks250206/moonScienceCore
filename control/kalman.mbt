@@ -6,18 +6,138 @@
 /// - `UnscentedKalmanFilter` (UKF) with Merwe-scaled sigma points via `@linalg.cholesky`
 
 ///|
-/// Symmetrizes a square matrix `0.5 * (P + P^T)` to suppress floating-point asymmetry.
-fn symmetrize(m : @matrix.Matrix) -> @matrix.Matrix {
-  let n = m.rows()
-  let out = m.copy()
+/// Symmetrizes a square flat row-major buffer `0.5 * (P + P^T)` in-place (zero allocations).
+fn symmetrize_raw_in_place(data : FixedArray[Double], n : Int) -> Unit {
   for i = 0; i < n; i = i + 1 {
+    let ri = i * n
     for j = i + 1; j < n; j = j + 1 {
-      let avg = 0.5 * (m.unsafe_get(i, j) + m.unsafe_get(j, i))
-      out.unsafe_set(i, j, avg)
-      out.unsafe_set(j, i, avg)
+      let avg = 0.5 * (data.unsafe_get(ri + j) + data.unsafe_get(j * n + i))
+      data.unsafe_set(ri + j, avg)
+      data.unsafe_set(j * n + i, avg)
     }
   }
+}
+
+///|
+/// Symmetrizes a square `@matrix.Matrix` in-place (zero allocations).
+fn symmetrize_in_place(m : @matrix.Matrix) -> Unit {
+  symmetrize_raw_in_place(m.raw_data(), m.rows())
+}
+
+///|
+/// Symmetrizes a square matrix `0.5 * (P + P^T)` returning a new matrix.
+fn symmetrize(m : @matrix.Matrix) -> @matrix.Matrix {
+  let out = m.copy()
+  symmetrize_in_place(out)
   out
+}
+
+///|
+/// Transposes a square `n x n` flat row-major buffer in-place.
+fn transpose_square_in_place(data : FixedArray[Double], n : Int) -> Unit {
+  for i = 0; i < n; i = i + 1 {
+    let ri = i * n
+    for j = i + 1; j < n; j = j + 1 {
+      let tmp = data.unsafe_get(ri + j)
+      data.unsafe_set(ri + j, data.unsafe_get(j * n + i))
+      data.unsafe_set(j * n + i, tmp)
+    }
+  }
+}
+
+///|
+/// Transposes an `r x c` flat row-major buffer `src` into `dst` (`c x r`).
+fn transpose_raw_into(
+  src : FixedArray[Double],
+  dst : FixedArray[Double],
+  r : Int,
+  c : Int,
+) -> Unit {
+  for i = 0; i < r; i = i + 1 {
+    let ri = i * c
+    for j = 0; j < c; j = j + 1 {
+      dst.unsafe_set(j * r + i, src.unsafe_get(ri + j))
+    }
+  }
+}
+
+///|
+/// Zero-allocation solver for `K * S = P_xz` (`K`, `P_xz` are `n x m`, `S` is `m x m` symmetric).
+/// Uses a scalar fast path when `m == 1`, in-place Cholesky factorization when `m > 1`,
+/// and automatic LU fallback (`@linalg.solve_matrix`) if `S` is numerically indefinite.
+fn solve_right_gain_raw(
+  pxz : FixedArray[Double],
+  s_raw : FixedArray[Double],
+  n : Int,
+  m : Int,
+  k_out : FixedArray[Double],
+  chol_l : FixedArray[Double],
+  inv_d : FixedArray[Double],
+  tmp_m : FixedArray[Double],
+) -> Unit raise @numeric.NumericError {
+  if m == 1 {
+    let s00 = s_raw.unsafe_get(0)
+    if !@numeric.is_finite(s00) || s00.abs() <= 1.0e-30 {
+      raise @numeric.SingularMatrix("control: singular scalar covariance")
+    }
+    let inv_s = 1.0 / s00
+    for r = 0; r < n; r = r + 1 {
+      k_out.unsafe_set(r, pxz.unsafe_get(r) * inv_s)
+    }
+    return
+  }
+  let mut chol_ok = true
+  for i = 0; i < m; i = i + 1 {
+    let ri = i * m
+    for j = 0; j < i; j = j + 1 {
+      let rj = j * m
+      let mut sum = s_raw.unsafe_get(ri + j)
+      for k = 0; k < j; k = k + 1 {
+        sum -= chol_l.unsafe_get(ri + k) * chol_l.unsafe_get(rj + k)
+      }
+      chol_l.unsafe_set(ri + j, sum * inv_d.unsafe_get(j))
+    }
+    let mut diag = s_raw.unsafe_get(ri + i)
+    for k = 0; k < i; k = k + 1 {
+      let lik = chol_l.unsafe_get(ri + k)
+      diag -= lik * lik
+    }
+    if diag <= 0.0 || !@numeric.is_finite(diag) {
+      chol_ok = false
+      break
+    }
+    let lii = diag.sqrt()
+    chol_l.unsafe_set(ri + i, lii)
+    inv_d.unsafe_set(i, 1.0 / lii)
+  }
+  if chol_ok {
+    for r = 0; r < n; r = r + 1 {
+      let ro = r * m
+      for i = 0; i < m; i = i + 1 {
+        let ri = i * m
+        let mut sum = pxz.unsafe_get(ro + i)
+        for j = 0; j < i; j = j + 1 {
+          sum -= chol_l.unsafe_get(ri + j) * tmp_m.unsafe_get(j)
+        }
+        tmp_m.unsafe_set(i, sum * inv_d.unsafe_get(i))
+      }
+      for i = m - 1; i >= 0; i = i - 1 {
+        let mut sum = tmp_m.unsafe_get(i)
+        for j = i + 1; j < m; j = j + 1 {
+          sum -= chol_l.unsafe_get(j * m + i) * k_out.unsafe_get(ro + j)
+        }
+        k_out.unsafe_set(ro + i, sum * inv_d.unsafe_get(i))
+      }
+    }
+    return
+  }
+  // LU fallback when S is not strictly positive definite
+  let st_mat = @matrix.Matrix::zeros(m, m)
+  transpose_raw_into(s_raw, st_mat.raw_data(), m, m)
+  let pxzt_mat = @matrix.Matrix::zeros(m, n)
+  transpose_raw_into(pxz, pxzt_mat.raw_data(), n, m)
+  let kt = @linalg.solve_matrix(st_mat, pxzt_mat)
+  transpose_raw_into(kt.raw_data(), k_out, m, n)
 }
 
 ///|
@@ -26,8 +146,23 @@ fn solve_right_gain(
   pxz : @matrix.Matrix,
   s : @matrix.Matrix,
 ) -> @matrix.Matrix raise @numeric.NumericError {
-  let kt = @linalg.solve_matrix(s.transpose(), pxz.transpose())
-  kt.transpose()
+  let n = pxz.rows()
+  let m = pxz.cols()
+  let out = @matrix.Matrix::zeros(n, m)
+  let chol_l = FixedArray::make(m * m, 0.0)
+  let inv_d = FixedArray::make(m, 0.0)
+  let tmp_m = FixedArray::make(m, 0.0)
+  solve_right_gain_raw(
+    pxz.raw_data(),
+    s.raw_data(),
+    n,
+    m,
+    out.raw_data(),
+    chol_l,
+    inv_d,
+    tmp_m,
+  )
+  out
 }
 
 ///|
@@ -40,12 +175,25 @@ fn joseph_update(
   r : @matrix.Matrix,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let n = p.rows()
-  let eye = @matrix.Matrix::identity(n)
-  let kh = k.mat_mul(h)
-  let i_kh = eye.sub(kh)
-  let term1 = i_kh.mat_mul(p).mat_mul(i_kh.transpose())
-  let term2 = k.mat_mul(r).mat_mul(k.transpose())
-  symmetrize(term1.add(term2))
+  let m = r.rows()
+  let i_kh = FixedArray::make(n * n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    i_kh.unsafe_set(i * n + i, 1.0)
+  }
+  @matrix.dgemm_raw(n, n, m, -1.0, k.raw_data(), h.raw_data(), 1.0, i_kh)
+  let tmp_nn = FixedArray::make(n * n, 0.0)
+  @matrix.dgemm_raw(n, n, n, 1.0, i_kh, p.raw_data(), 0.0, tmp_nn)
+  transpose_square_in_place(i_kh, n)
+  let out = @matrix.Matrix::zeros(n, n)
+  let out_raw = out.raw_data()
+  @matrix.dgemm_raw(n, n, n, 1.0, tmp_nn, i_kh, 0.0, out_raw)
+  let kr = FixedArray::make(n * m, 0.0)
+  @matrix.dgemm_raw(n, m, m, 1.0, k.raw_data(), r.raw_data(), 0.0, kr)
+  let kt = FixedArray::make(m * n, 0.0)
+  transpose_raw_into(k.raw_data(), kt, n, m)
+  @matrix.dgemm_raw(n, n, m, 1.0, kr, kt, 1.0, out_raw)
+  symmetrize_raw_in_place(out_raw, n)
+  out
 }
 
 ///|
@@ -58,8 +206,23 @@ pub struct KalmanFilter {
   q : @matrix.Matrix
   r : @matrix.Matrix
   b : @matrix.Matrix?
-  mut x : Array[Double]
-  mut p : @matrix.Matrix
+  x : Array[Double]
+  p : @matrix.Matrix
+  priv n : Int
+  priv m : Int
+  priv ft : FixedArray[Double]
+  priv ht : FixedArray[Double]
+  priv tmp_nn1 : FixedArray[Double]
+  priv tmp_nn2 : FixedArray[Double]
+  priv tmp_nm : FixedArray[Double]
+  priv k_mat : FixedArray[Double]
+  priv kt_mat : FixedArray[Double]
+  priv s_mat : FixedArray[Double]
+  priv chol_l : FixedArray[Double]
+  priv inv_d : FixedArray[Double]
+  priv x_buf : FixedArray[Double]
+  priv innov : FixedArray[Double]
+  priv tmp_m : FixedArray[Double]
 }
 
 ///|
@@ -110,36 +273,70 @@ pub fn KalmanFilter::new(
     }
     None => None
   }
+  let f_copy = f.copy()
+  let h_copy = h.copy()
+  let ft = FixedArray::make(n * n, 0.0)
+  transpose_raw_into(f_copy.raw_data(), ft, n, n)
+  let ht = FixedArray::make(n * m, 0.0)
+  transpose_raw_into(h_copy.raw_data(), ht, m, n)
   {
-    f: f.copy(),
-    h: h.copy(),
+    f: f_copy,
+    h: h_copy,
     q: q.copy(),
     r: r.copy(),
     b: b_copy,
     x: x0.copy(),
     p: symmetrize(p0),
+    n,
+    m,
+    ft,
+    ht,
+    tmp_nn1: FixedArray::make(n * n, 0.0),
+    tmp_nn2: FixedArray::make(n * n, 0.0),
+    tmp_nm: FixedArray::make(n * m, 0.0),
+    k_mat: FixedArray::make(n * m, 0.0),
+    kt_mat: FixedArray::make(m * n, 0.0),
+    s_mat: FixedArray::make(m * m, 0.0),
+    chol_l: FixedArray::make(m * m, 0.0),
+    inv_d: FixedArray::make(m, 0.0),
+    x_buf: FixedArray::make(n, 0.0),
+    innov: FixedArray::make(m, 0.0),
+    tmp_m: FixedArray::make(m, 0.0),
   }
 }
 
 ///|
-/// Prediction step: `x = F * x (+ B * u)` and `P = F * P * F^T + Q`.
+/// Prediction step: `x = F * x (+ B * u)` and `P = F * P * F^T + Q` (zero heap allocations).
 pub fn KalmanFilter::predict(
   self : KalmanFilter,
   u? : Array[Double],
 ) -> Unit raise @numeric.NumericError {
-  let x_pred = self.f.mat_vec(self.x)
+  let n = self.n
+  let f_raw = self.f.raw_data()
+  let x = self.x
+  let x_buf = self.x_buf
   match u {
     Some(uv) =>
       match self.b {
         Some(bm) => {
-          if uv.length() != bm.cols() {
+          let b_cols = bm.cols()
+          if uv.length() != b_cols {
             raise @numeric.InvalidDimension(
               "KalmanFilter::predict: control vector length must match B.cols()",
             )
           }
-          let bu = bm.mat_vec(uv)
-          for i = 0; i < x_pred.length(); i = i + 1 {
-            x_pred[i] += bu[i]
+          let b_raw = bm.raw_data()
+          for i = 0; i < n; i = i + 1 {
+            let fi = i * n
+            let bi = i * b_cols
+            let mut s = 0.0
+            for j = 0; j < n; j = j + 1 {
+              s += f_raw.unsafe_get(fi + j) * x.unsafe_get(j)
+            }
+            for j = 0; j < b_cols; j = j + 1 {
+              s += b_raw.unsafe_get(bi + j) * uv.unsafe_get(j)
+            }
+            x_buf.unsafe_set(i, s)
           }
         }
         None =>
@@ -147,36 +344,106 @@ pub fn KalmanFilter::predict(
             "KalmanFilter::predict: control vector u provided without B matrix",
           )
       }
-    None => ()
+    None =>
+      for i = 0; i < n; i = i + 1 {
+        let fi = i * n
+        let mut s = 0.0
+        for j = 0; j < n; j = j + 1 {
+          s += f_raw.unsafe_get(fi + j) * x.unsafe_get(j)
+        }
+        x_buf.unsafe_set(i, s)
+      }
   }
-  let fpft = self.f.mat_mul(self.p).mat_mul(self.f.transpose())
-  self.x = x_pred
-  self.p = symmetrize(fpft.add(self.q))
+  for i = 0; i < n; i = i + 1 {
+    x.unsafe_set(i, x_buf.unsafe_get(i))
+  }
+  let p_raw = self.p.raw_data()
+  let q_raw = self.q.raw_data()
+  transpose_raw_into(f_raw, self.ft, n, n)
+  @matrix.dgemm_raw(n, n, n, 1.0, f_raw, p_raw, 0.0, self.tmp_nn1)
+  let nn = n * n
+  for idx = 0; idx < nn; idx = idx + 1 {
+    p_raw.unsafe_set(idx, q_raw.unsafe_get(idx))
+  }
+  @matrix.dgemm_raw(n, n, n, 1.0, self.tmp_nn1, self.ft, 1.0, p_raw)
+  symmetrize_raw_in_place(p_raw, n)
 }
 
 ///|
-/// Measurement update step using the numerically stable Joseph-form covariance update.
+/// Measurement update step using the numerically stable Joseph-form covariance update
+/// (zero heap allocations in the SPD / scalar fast paths).
 pub fn KalmanFilter::update(
   self : KalmanFilter,
   z : Array[Double],
 ) -> Unit raise @numeric.NumericError {
-  let m = self.h.rows()
+  let n = self.n
+  let m = self.m
   if z.length() != m {
     raise @numeric.InvalidDimension(
       "KalmanFilter::update: measurement length must match H.rows()",
     )
   }
-  let hx = self.h.mat_vec(self.x)
-  let innov = Array::makei(m, fn(i) { z[i] - hx[i] })
-  let ht = self.h.transpose()
-  let pht = self.p.mat_mul(ht)
-  let s = symmetrize(self.h.mat_mul(pht).add(self.r))
-  let k = solve_right_gain(pht, s)
-  let dx = k.mat_vec(innov)
-  for i = 0; i < self.x.length(); i = i + 1 {
-    self.x[i] += dx[i]
+  let h_raw = self.h.raw_data()
+  let r_raw = self.r.raw_data()
+  let p_raw = self.p.raw_data()
+  let x = self.x
+  let innov = self.innov
+  for i = 0; i < m; i = i + 1 {
+    let hi = i * n
+    let mut hx = 0.0
+    for j = 0; j < n; j = j + 1 {
+      hx += h_raw.unsafe_get(hi + j) * x.unsafe_get(j)
+    }
+    innov.unsafe_set(i, z.unsafe_get(i) - hx)
   }
-  self.p = joseph_update(self.p, k, self.h, self.r)
+  // tmp_nm = P * H^T (n x m)
+  transpose_raw_into(h_raw, self.ht, m, n)
+  @matrix.dgemm_raw(n, m, n, 1.0, p_raw, self.ht, 0.0, self.tmp_nm)
+  // s_mat = H * (P * H^T) + R (m x m)
+  let mm = m * m
+  for idx = 0; idx < mm; idx = idx + 1 {
+    self.s_mat.unsafe_set(idx, r_raw.unsafe_get(idx))
+  }
+  @matrix.dgemm_raw(m, m, n, 1.0, h_raw, self.tmp_nm, 1.0, self.s_mat)
+  symmetrize_raw_in_place(self.s_mat, m)
+  // Solve K * S = P * H^T into k_mat
+  solve_right_gain_raw(
+    self.tmp_nm,
+    self.s_mat,
+    n,
+    m,
+    self.k_mat,
+    self.chol_l,
+    self.inv_d,
+    self.tmp_m,
+  )
+  // x += K * innov
+  let k_mat = self.k_mat
+  for i = 0; i < n; i = i + 1 {
+    let ki = i * m
+    let mut dx = 0.0
+    for j = 0; j < m; j = j + 1 {
+      dx += k_mat.unsafe_get(ki + j) * innov.unsafe_get(j)
+    }
+    x.unsafe_set(i, x.unsafe_get(i) + dx)
+  }
+  // In-place Joseph update: P = (I - K*H) * P * (I - K*H)^T + K * R * K^T
+  let nn = n * n
+  let tmp_nn1 = self.tmp_nn1
+  for idx = 0; idx < nn; idx = idx + 1 {
+    tmp_nn1.unsafe_set(idx, 0.0)
+  }
+  for i = 0; i < n; i = i + 1 {
+    tmp_nn1.unsafe_set(i * n + i, 1.0)
+  }
+  @matrix.dgemm_raw(n, n, m, -1.0, k_mat, h_raw, 1.0, tmp_nn1)
+  @matrix.dgemm_raw(n, n, n, 1.0, tmp_nn1, p_raw, 0.0, self.tmp_nn2)
+  transpose_square_in_place(tmp_nn1, n)
+  @matrix.dgemm_raw(n, n, n, 1.0, self.tmp_nn2, tmp_nn1, 0.0, p_raw)
+  @matrix.dgemm_raw(n, m, m, 1.0, k_mat, r_raw, 0.0, self.tmp_nm)
+  transpose_raw_into(k_mat, self.kt_mat, n, m)
+  @matrix.dgemm_raw(n, n, m, 1.0, self.tmp_nm, self.kt_mat, 1.0, p_raw)
+  symmetrize_raw_in_place(p_raw, n)
 }
 
 ///|
@@ -258,24 +525,54 @@ pub fn rts_smoother(
     x_filt[k] = kf.state()
     p_filt[k] = kf.covariance()
   }
-  // Backward RTS pass
+  // Backward RTS pass with hoisted scratch buffers, dgemm_raw, and Cholesky solve
   let n = x0.length()
+  let nn = n * n
   let smoothed_states : Array[Array[Double]] = Array::make(t_len, [])
   let smoothed_covs : Array[@matrix.Matrix] = Array::make(t_len, p0)
   smoothed_states[t_len - 1] = x_filt[t_len - 1].copy()
   smoothed_covs[t_len - 1] = p_filt[t_len - 1].copy()
-  let ft = f.transpose()
+  let ft = kf.ft
+  let pf_ft = FixedArray::make(nn, 0.0)
+  let g_k = FixedArray::make(nn, 0.0)
+  let dp_next = FixedArray::make(nn, 0.0)
+  let tmp_nn = FixedArray::make(nn, 0.0)
+  let chol_l = FixedArray::make(nn, 0.0)
+  let inv_d = FixedArray::make(n, 0.0)
+  let tmp_n = FixedArray::make(n, 0.0)
+  let dx_next = FixedArray::make(n, 0.0)
   for k = t_len - 2; k >= 0; k = k - 1 {
-    let pf_ft = p_filt[k].mat_mul(ft)
-    let g_k = solve_right_gain(pf_ft, p_pred[k + 1])
-    let dx_next = Array::makei(n, fn(i) {
-      smoothed_states[k + 1][i] - x_pred[k + 1][i]
-    })
-    let corr = g_k.mat_vec(dx_next)
-    smoothed_states[k] = Array::makei(n, fn(i) { x_filt[k][i] + corr[i] })
-    let dp_next = smoothed_covs[k + 1].sub(p_pred[k + 1])
-    let p_sm = p_filt[k].add(g_k.mat_mul(dp_next).mat_mul(g_k.transpose()))
-    smoothed_covs[k] = symmetrize(p_sm)
+    let pf_raw = p_filt[k].raw_data()
+    let pp_next_raw = p_pred[k + 1].raw_data()
+    @matrix.dgemm_raw(n, n, n, 1.0, pf_raw, ft, 0.0, pf_ft)
+    solve_right_gain_raw(pf_ft, pp_next_raw, n, n, g_k, chol_l, inv_d, tmp_n)
+    let sm_next = smoothed_states[k + 1]
+    let xp_next = x_pred[k + 1]
+    let xf_k = x_filt[k]
+    for i = 0; i < n; i = i + 1 {
+      dx_next.unsafe_set(i, sm_next.unsafe_get(i) - xp_next.unsafe_get(i))
+    }
+    let sm_x = Array::make(n, 0.0)
+    for i = 0; i < n; i = i + 1 {
+      let ri = i * n
+      let mut corr = 0.0
+      for j = 0; j < n; j = j + 1 {
+        corr += g_k.unsafe_get(ri + j) * dx_next.unsafe_get(j)
+      }
+      sm_x.unsafe_set(i, xf_k.unsafe_get(i) + corr)
+    }
+    smoothed_states[k] = sm_x
+    let sm_cov_next_raw = smoothed_covs[k + 1].raw_data()
+    for idx = 0; idx < nn; idx = idx + 1 {
+      dp_next.unsafe_set(idx, sm_cov_next_raw.unsafe_get(idx) - pp_next_raw.unsafe_get(idx))
+    }
+    @matrix.dgemm_raw(n, n, n, 1.0, g_k, dp_next, 0.0, tmp_nn)
+    transpose_square_in_place(g_k, n)
+    let p_sm = p_filt[k].copy()
+    let p_sm_raw = p_sm.raw_data()
+    @matrix.dgemm_raw(n, n, n, 1.0, tmp_nn, g_k, 1.0, p_sm_raw)
+    symmetrize_raw_in_place(p_sm_raw, n)
+    smoothed_covs[k] = p_sm
   }
   { smoothed_states, smoothed_covs }
 }
@@ -412,12 +709,17 @@ pub fn ExtendedKalmanFilter::covariance(
 /// Unscented Kalman Filter (UKF) using Merwe-scaled sigma points propagated via
 /// Cholesky square-root factorization (`@linalg.cholesky`).
 pub struct UnscentedKalmanFilter {
-  mut x : Array[Double]
-  mut p : @matrix.Matrix
+  x : Array[Double]
+  p : @matrix.Matrix
   n : Int
   lambda : Double
   wm : FixedArray[Double]
   wc : FixedArray[Double]
+  priv n_sig : Int
+  priv scaled_p : @matrix.Matrix
+  priv sigmas : Array[Array[Double]]
+  priv prop_sigmas : Array[Array[Double]]
+  priv dx_buf : FixedArray[Double]
 }
 
 ///|
@@ -461,37 +763,58 @@ pub fn UnscentedKalmanFilter::new(
   let wc = FixedArray::make(n_sig, w_rest)
   wm.unsafe_set(0, lambda / denom)
   wc.unsafe_set(0, lambda / denom + (1.0 - alpha * alpha + beta))
-  { x: x0.copy(), p: symmetrize(p0), n, lambda, wm, wc }
+  let sigmas = Array::makei(n_sig, fn(_) { Array::make(n, 0.0) })
+  let prop_sigmas : Array[Array[Double]] = Array::make(n_sig, [])
+  {
+    x: x0.copy(),
+    p: symmetrize(p0),
+    n,
+    lambda,
+    wm,
+    wc,
+    n_sig,
+    scaled_p: @matrix.Matrix::zeros(n, n),
+    sigmas,
+    prop_sigmas,
+    dx_buf: FixedArray::make(n, 0.0),
+  }
 }
 
 ///|
-/// Generates the `2*n + 1` Merwe-scaled sigma points from `(self.x, self.p)`.
+/// Generates the `2*n + 1` Merwe-scaled sigma points into `self.sigmas` in-place.
 /// Includes a tiny relative diagonal jitter fallback if nonlinear updates leave `P`
 /// barely indefinite at machine roundoff.
-fn UnscentedKalmanFilter::sigma_points(
+fn UnscentedKalmanFilter::fill_sigma_points(
   self : UnscentedKalmanFilter,
-) -> Array[Array[Double]] raise @numeric.NumericError {
+) -> Unit raise @numeric.NumericError {
   let n = self.n
-  let scale = self.n.to_double() + self.lambda
-  let scaled_p = symmetrize(self.p.scale(scale))
-  let mut chol_opt : @linalg.CholeskyResult? = Some(@linalg.cholesky(scaled_p)) catch {
+  let scale = n.to_double() + self.lambda
+  let p_raw = self.p.raw_data()
+  let sp_raw = self.scaled_p.raw_data()
+  let nn = n * n
+  for idx = 0; idx < nn; idx = idx + 1 {
+    sp_raw.unsafe_set(idx, scale * p_raw.unsafe_get(idx))
+  }
+  symmetrize_raw_in_place(sp_raw, n)
+  let mut chol_opt : @linalg.CholeskyResult? = Some(@linalg.cholesky(self.scaled_p)) catch {
     _ => None
   }
   if chol_opt is None {
     let mut max_diag = 1.0
     for i = 0; i < n; i = i + 1 {
-      let d = scaled_p.unsafe_get(i, i).abs()
+      let d = sp_raw.unsafe_get(i * n + i).abs()
       if d > max_diag {
         max_diag = d
       }
     }
     let jitters = [1.0e-12, 1.0e-10, 1.0e-8, 1.0e-6]
     for jit in jitters {
-      let reg = scaled_p.copy()
+      let reg = self.scaled_p.copy()
+      let reg_raw = reg.raw_data()
       let eps = jit * max_diag
       for i = 0; i < n; i = i + 1 {
-        let diag_v = reg.unsafe_get(i, i)
-        reg.unsafe_set(i, i, (if diag_v > 0.0 { diag_v } else { 0.0 }) + eps)
+        let diag_v = reg_raw.unsafe_get(i * n + i)
+        reg_raw.unsafe_set(i * n + i, (if diag_v > 0.0 { diag_v } else { 0.0 }) + eps)
       }
       let attempt : @linalg.CholeskyResult? = Some(@linalg.cholesky(reg)) catch {
         _ => None
@@ -509,22 +832,23 @@ fn UnscentedKalmanFilter::sigma_points(
         "UnscentedKalmanFilter: covariance matrix is not positive definite",
       )
   }
-  let l = chol.l
-  let pts : Array[Array[Double]] = Array::make(2 * n + 1, [])
-  pts[0] = self.x.copy()
-  for col = 0; col < n; col = col + 1 {
-    let p_plus = Array::make(n, 0.0)
-    let p_minus = Array::make(n, 0.0)
-    for row = 0; row < n; row = row + 1 {
-      let delta = l.unsafe_get(row, col)
-      let x_r = self.x[row]
-      p_plus[row] = x_r + delta
-      p_minus[row] = x_r - delta
-    }
-    pts[1 + col] = p_plus
-    pts[1 + n + col] = p_minus
+  let l_raw = chol.l.raw_data()
+  let sigmas = self.sigmas
+  let x = self.x
+  let s0 = sigmas.unsafe_get(0)
+  for r = 0; r < n; r = r + 1 {
+    s0.unsafe_set(r, x.unsafe_get(r))
   }
-  pts
+  for col = 0; col < n; col = col + 1 {
+    let p_plus = sigmas.unsafe_get(1 + col)
+    let p_minus = sigmas.unsafe_get(1 + n + col)
+    for row = 0; row < n; row = row + 1 {
+      let delta = l_raw.unsafe_get(row * n + col)
+      let x_r = x.unsafe_get(row)
+      p_plus.unsafe_set(row, x_r + delta)
+      p_minus.unsafe_set(row, x_r - delta)
+    }
+  }
 }
 
 ///|
@@ -540,44 +864,61 @@ pub fn UnscentedKalmanFilter::predict(
       "UnscentedKalmanFilter::predict: Q must be n x n",
     )
   }
-  let sigmas = self.sigma_points()
-  let n_sig = sigmas.length()
-  let y_sigmas : Array[Array[Double]] = Array::make(n_sig, [])
+  self.fill_sigma_points()
+  let n_sig = self.n_sig
+  let sigmas = self.sigmas
+  let y_sigmas = self.prop_sigmas
   for i = 0; i < n_sig; i = i + 1 {
-    let yi = f_fn(sigmas[i])
+    let yi = f_fn(sigmas.unsafe_get(i).copy())
     if yi.length() != n {
       raise @numeric.InvalidDimension(
         "UnscentedKalmanFilter::predict: f_fn output length must equal state dimension",
       )
     }
-    y_sigmas[i] = yi
+    y_sigmas.unsafe_set(i, yi)
   }
-  // Cancellation-free weighted mean anchored at the propagated central sigma point y0:
-  // sum_i w_m[i] * y_i = y0 + sum_{i=1}^{2n} w_m[i] * (y_i - y0)
-  let y0 = y_sigmas[0]
-  let x_mean = y0.copy()
+  // Cancellation-free weighted mean anchored at propagated central sigma point y0
+  let y0 = y_sigmas.unsafe_get(0)
+  let x = self.x
+  for r = 0; r < n; r = r + 1 {
+    x.unsafe_set(r, y0.unsafe_get(r))
+  }
   for i = 1; i < n_sig; i = i + 1 {
     let w = self.wm.unsafe_get(i)
-    let yi = y_sigmas[i]
+    let yi = y_sigmas.unsafe_get(i)
     for r = 0; r < n; r = r + 1 {
-      x_mean[r] += w * (yi[r] - y0[r])
+      x.unsafe_set(r, x.unsafe_get(r) + w * (yi.unsafe_get(r) - y0.unsafe_get(r)))
     }
   }
-  // Weighted covariance + Q
-  let p_new = q.copy()
+  // Weighted covariance + Q: compute upper triangle c >= r and mirror symmetrically
+  let p_raw = self.p.raw_data()
+  let q_raw = q.raw_data()
+  let nn = n * n
+  for idx = 0; idx < nn; idx = idx + 1 {
+    p_raw.unsafe_set(idx, q_raw.unsafe_get(idx))
+  }
+  symmetrize_raw_in_place(p_raw, n)
+  let dx = self.dx_buf
   for i = 0; i < n_sig; i = i + 1 {
     let w = self.wc.unsafe_get(i)
-    let yi = y_sigmas[i]
+    let yi = y_sigmas.unsafe_get(i)
     for r = 0; r < n; r = r + 1 {
-      let dr = yi[r] - x_mean[r]
-      for c = 0; c < n; c = c + 1 {
-        let dc = yi[c] - x_mean[c]
-        p_new.unsafe_set(r, c, p_new.unsafe_get(r, c) + w * dr * dc)
+      dx.unsafe_set(r, yi.unsafe_get(r) - x.unsafe_get(r))
+    }
+    for r = 0; r < n; r = r + 1 {
+      let wdr = w * dx.unsafe_get(r)
+      let row_off = r * n
+      for c = r; c < n; c = c + 1 {
+        p_raw.unsafe_set(row_off + c, p_raw.unsafe_get(row_off + c) + wdr * dx.unsafe_get(c))
       }
     }
   }
-  self.x = x_mean
-  self.p = symmetrize(p_new)
+  for r = 0; r < n; r = r + 1 {
+    let row_off = r * n
+    for c = r + 1; c < n; c = c + 1 {
+      p_raw.unsafe_set(c * n + r, p_raw.unsafe_get(row_off + c))
+    }
+  }
 }
 
 ///|
@@ -601,59 +942,98 @@ pub fn UnscentedKalmanFilter::update(
       "UnscentedKalmanFilter::update: R must be m x m",
     )
   }
-  let sigmas = self.sigma_points()
-  let n_sig = sigmas.length()
-  let z_sigmas : Array[Array[Double]] = Array::make(n_sig, [])
+  self.fill_sigma_points()
+  let n_sig = self.n_sig
+  let sigmas = self.sigmas
+  let z_sigmas = self.prop_sigmas
   for i = 0; i < n_sig; i = i + 1 {
-    let zi = h_fn(sigmas[i])
+    let zi = h_fn(sigmas.unsafe_get(i).copy())
     if zi.length() != m {
       raise @numeric.InvalidDimension(
         "UnscentedKalmanFilter::update: h_fn output length must match z length",
       )
     }
-    z_sigmas[i] = zi
+    z_sigmas.unsafe_set(i, zi)
   }
   // Cancellation-free predicted measurement mean anchored at z0
-  let z0 = z_sigmas[0]
-  let z_mean = z0.copy()
+  let z0 = z_sigmas.unsafe_get(0)
+  let z_mean = FixedArray::makei(m, fn(i) { z0.unsafe_get(i) })
   for i = 1; i < n_sig; i = i + 1 {
     let w = self.wm.unsafe_get(i)
-    let zi = z_sigmas[i]
+    let zi = z_sigmas.unsafe_get(i)
     for row = 0; row < m; row = row + 1 {
-      z_mean[row] += w * (zi[row] - z0[row])
+      z_mean.unsafe_set(
+        row,
+        z_mean.unsafe_get(row) + w * (zi.unsafe_get(row) - z0.unsafe_get(row)),
+      )
     }
   }
-  // Innovation covariance S and cross-covariance P_xz
-  let s_mat = r.copy()
-  let pxz = @matrix.Matrix::zeros(n, m)
+  // Innovation covariance S (upper triangle + mirror) and cross-covariance P_xz
+  let r_raw = r.raw_data()
+  let s_raw = FixedArray::makei(m * m, fn(i) { r_raw.unsafe_get(i) })
+  symmetrize_raw_in_place(s_raw, m)
+  let pxz_raw = FixedArray::make(n * m, 0.0)
+  let dx = self.dx_buf
+  let dz = FixedArray::make(m, 0.0)
+  let x = self.x
   for i = 0; i < n_sig; i = i + 1 {
     let w = self.wc.unsafe_get(i)
-    let xi = sigmas[i]
-    let zi = z_sigmas[i]
+    let xi = sigmas.unsafe_get(i)
+    let zi = z_sigmas.unsafe_get(i)
     for row = 0; row < m; row = row + 1 {
-      let dzr = zi[row] - z_mean[row]
-      for col = 0; col < m; col = col + 1 {
-        let dzc = zi[col] - z_mean[col]
-        s_mat.unsafe_set(row, col, s_mat.unsafe_get(row, col) + w * dzr * dzc)
+      dz.unsafe_set(row, zi.unsafe_get(row) - z_mean.unsafe_get(row))
+    }
+    for row = 0; row < n; row = row + 1 {
+      dx.unsafe_set(row, xi.unsafe_get(row) - x.unsafe_get(row))
+    }
+    for row = 0; row < m; row = row + 1 {
+      let wdzr = w * dz.unsafe_get(row)
+      let s_off = row * m
+      for col = row; col < m; col = col + 1 {
+        s_raw.unsafe_set(s_off + col, s_raw.unsafe_get(s_off + col) + wdzr * dz.unsafe_get(col))
       }
     }
     for row = 0; row < n; row = row + 1 {
-      let dxr = xi[row] - self.x[row]
+      let wdxr = w * dx.unsafe_get(row)
+      let p_off = row * m
       for col = 0; col < m; col = col + 1 {
-        let dzc = zi[col] - z_mean[col]
-        pxz.unsafe_set(row, col, pxz.unsafe_get(row, col) + w * dxr * dzc)
+        pxz_raw.unsafe_set(
+          p_off + col,
+          pxz_raw.unsafe_get(p_off + col) + wdxr * dz.unsafe_get(col),
+        )
       }
     }
   }
-  let s_sym = symmetrize(s_mat)
-  let k = solve_right_gain(pxz, s_sym)
-  let innov = Array::makei(m, fn(i) { z[i] - z_mean[i] })
-  let dx = k.mat_vec(innov)
-  for i = 0; i < n; i = i + 1 {
-    self.x[i] += dx[i]
+  for row = 0; row < m; row = row + 1 {
+    let s_off = row * m
+    for col = row + 1; col < m; col = col + 1 {
+      s_raw.unsafe_set(col * m + row, s_raw.unsafe_get(s_off + col))
+    }
   }
-  let kskt = k.mat_mul(s_sym).mat_mul(k.transpose())
-  self.p = symmetrize(self.p.sub(kskt))
+  let k_raw = FixedArray::make(n * m, 0.0)
+  let chol_l = FixedArray::make(m * m, 0.0)
+  let inv_d = FixedArray::make(m, 0.0)
+  let tmp_m = FixedArray::make(m, 0.0)
+  solve_right_gain_raw(pxz_raw, s_raw, n, m, k_raw, chol_l, inv_d, tmp_m)
+  for i = 0; i < m; i = i + 1 {
+    dz.unsafe_set(i, z.unsafe_get(i) - z_mean.unsafe_get(i))
+  }
+  for i = 0; i < n; i = i + 1 {
+    let ki = i * m
+    let mut sum = 0.0
+    for j = 0; j < m; j = j + 1 {
+      sum += k_raw.unsafe_get(ki + j) * dz.unsafe_get(j)
+    }
+    x.unsafe_set(i, x.unsafe_get(i) + sum)
+  }
+  // P = P - K * S * K^T in-place
+  let ks_raw = FixedArray::make(n * m, 0.0)
+  @matrix.dgemm_raw(n, m, m, 1.0, k_raw, s_raw, 0.0, ks_raw)
+  let kt_raw = FixedArray::make(m * n, 0.0)
+  transpose_raw_into(k_raw, kt_raw, n, m)
+  let p_raw = self.p.raw_data()
+  @matrix.dgemm_raw(n, n, m, -1.0, ks_raw, kt_raw, 1.0, p_raw)
+  symmetrize_raw_in_place(p_raw, n)
 }
 
 ///|

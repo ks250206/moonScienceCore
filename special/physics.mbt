@@ -173,40 +173,72 @@ pub fn spherical_harmonic(
   let am = m.abs()
   let x = @math.cos(theta)
   let s = @math.sin(theta).abs()
-  let mut pmm = 1.0 / (4.0 * @numeric.PI).sqrt()
-  for k = 1; k <= am; k = k + 1 {
-    let fk = k.to_double()
-    pmm = -pmm * ((2.0 * fk + 1.0) / (2.0 * fk)).sqrt() * s
-  }
-  let mag = if l == am {
-    pmm
-  } else {
-    let mut pmmp1 = x * (2 * am + 3).to_double().sqrt() * pmm
-    if l == am + 1 {
-      pmmp1
-    } else {
-      let fam = am.to_double()
-      let mut pll = 0.0
-      for ll = am + 2; ll <= l; ll = ll + 1 {
-        let fll = ll.to_double()
-        let denom = (fll - fam) * (fll + fam)
-        let a = ((2.0 * fll - 1.0) * (2.0 * fll + 1.0) / denom).sqrt()
-        let b = ((2.0 * fll + 1.0) * (fll - fam - 1.0) * (fll + fam - 1.0) /
-          ((2.0 * fll - 3.0) * denom)).sqrt()
-        pll = a * x * pmmp1 - b * pmm
-        pmm = pmmp1
-        pmmp1 = pll
+  let mag = if l <= 40 {
+    // Fast unnormalized unphased P_l^|m|(x) recurrence (zero sqrt in inner loop)
+    let mut pmm = 1.0
+    if am > 0 {
+      let mut odd = 1.0
+      for _k = 1; _k <= am; _k = _k + 1 {
+        pmm *= odd * s
+        odd += 2.0
       }
-      pll
     }
+    let p_val = if l == am {
+      pmm
+    } else {
+      let mut pmmp1 = x * (2 * am + 1).to_double() * pmm
+      if l == am + 1 {
+        pmmp1
+      } else {
+        let mut pll = 0.0
+        for ll = am + 2; ll <= l; ll = ll + 1 {
+          pll = ((2 * ll - 1).to_double() * x * pmmp1 -
+            (ll + am - 1).to_double() * pmm) /
+            (ll - am).to_double()
+          pmm = pmmp1
+          pmmp1 = pll
+        }
+        pll
+      }
+    }
+    let norm = ((2 * l + 1).to_double() *
+      fact_table.unsafe_get(l - am) /
+      (4.0 * @numeric.PI * fact_table.unsafe_get(l + am))).sqrt()
+    let val = norm * p_val
+    // Condon-Shortley phase (-1)^m for m > 0; cancelled for m < 0
+    if m > 0 && (am & 1) == 1 { -val } else { val }
+  } else {
+    let mut pmm = 1.0 / (4.0 * @numeric.PI).sqrt()
+    for k = 1; k <= am; k = k + 1 {
+      let fk = k.to_double()
+      pmm = -pmm * ((2.0 * fk + 1.0) / (2.0 * fk)).sqrt() * s
+    }
+    let raw_mag = if l == am {
+      pmm
+    } else {
+      let mut pmmp1 = x * (2 * am + 3).to_double().sqrt() * pmm
+      if l == am + 1 {
+        pmmp1
+      } else {
+        let fam = am.to_double()
+        let mut pll = 0.0
+        for ll = am + 2; ll <= l; ll = ll + 1 {
+          let fll = ll.to_double()
+          let denom = (fll - fam) * (fll + fam)
+          let a = ((2.0 * fll - 1.0) * (2.0 * fll + 1.0) / denom).sqrt()
+          let b = ((2.0 * fll + 1.0) * (fll - fam - 1.0) * (fll + fam - 1.0) /
+            ((2.0 * fll - 3.0) * denom)).sqrt()
+          pll = a * x * pmmp1 - b * pmm
+          pmm = pmmp1
+          pmmp1 = pll
+        }
+        pll
+      }
+    }
+    if m < 0 && am % 2 == 1 { -raw_mag } else { raw_mag }
   }
   let angle = m.to_double() * phi
-  let raw = @complex.Complex::new(mag * @math.cos(angle), mag * @math.sin(angle))
-  if m < 0 && am % 2 == 1 {
-    -raw
-  } else {
-    raw
-  }
+  @complex.Complex::new(mag * @math.cos(angle), mag * @math.sin(angle))
 }
 
 ///|

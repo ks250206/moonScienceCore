@@ -23,15 +23,15 @@ pub fn poly_eval(coeffs : Array[Double], x : Double) -> Double {
   if n == 0 {
     return 0.0
   }
-  let mut acc = coeffs[n - 1]
+  let mut acc = coeffs.unsafe_get(n - 1)
   for k = n - 2; k >= 0; k = k - 1 {
-    acc = acc * x + coeffs[k]
+    acc = acc * x + coeffs.unsafe_get(k)
   }
   acc
 }
 
 ///|
-/// Evaluates polynomial `p(z)` at a complex argument `z` via Horner's method.
+/// Evaluates polynomial `p(z)` at a complex argument `z` via unboxed Horner's method.
 pub fn poly_eval_complex(
   coeffs : Array[Double],
   z : @complex.Complex,
@@ -40,11 +40,17 @@ pub fn poly_eval_complex(
   if n == 0 {
     return @complex.Complex::zero()
   }
-  let mut acc = @complex.Complex::from_real(coeffs[n - 1])
+  let zr = z.re
+  let zi = z.im
+  let mut ar = coeffs.unsafe_get(n - 1)
+  let mut ai = 0.0
   for k = n - 2; k >= 0; k = k - 1 {
-    acc = acc * z + @complex.Complex::from_real(coeffs[k])
+    let nr = ar * zr - ai * zi + coeffs.unsafe_get(k)
+    let ni = ar * zi + ai * zr
+    ar = nr
+    ai = ni
   }
-  acc
+  @complex.Complex::new(ar, ai)
 }
 
 ///|
@@ -211,21 +217,22 @@ pub fn poly_roots(
   if d <= 0 {
     return roots
   }
-  let p = Array::makei(d + 1, fn(i) { c[i + zero_mult] })
-  let lead = p[d]
+  let p = FixedArray::makei(d + 1, fn(i) { c.unsafe_get(i + zero_mult) })
+  let lead = p.unsafe_get(d)
   if lead == 0.0 {
     return roots
   }
+  let inv_lead = 1.0 / lead
   for i = 0; i <= d; i = i + 1 {
-    p[i] = p[i] / lead
+    p.unsafe_set(i, p.unsafe_get(i) * inv_lead)
   }
   if d == 1 {
-    roots.push(@complex.Complex::from_real(-p[0]))
+    roots.push(@complex.Complex::from_real(-p.unsafe_get(0)))
     return roots
   }
   if d == 2 {
-    let b = p[1]
-    let c0 = p[0]
+    let b = p.unsafe_get(1)
+    let c0 = p.unsafe_get(0)
     let disc = b * b - 4.0 * c0
     if disc >= 0.0 {
       let sd = disc.sqrt()
@@ -244,7 +251,7 @@ pub fn poly_roots(
   let hull_k : Array[Int] = []
   let hull_y : Array[Double] = []
   for k = 0; k <= d; k = k + 1 {
-    let ak = p[k].abs()
+    let ak = p.unsafe_get(k).abs()
     if ak > 0.0 {
       let yk = @math.ln(ak)
       while hull_k.length() >= 2 {
@@ -279,32 +286,34 @@ pub fn poly_roots(
     let mf = m.to_double()
     for j = 0; j < m; j = j + 1 {
       let ang = two_pi * j.to_double() / mf + phase
-      zr[idx] = radius * @math.cos(ang)
-      zi[idx] = radius * @math.sin(ang)
+      zr.unsafe_set(idx, radius * @math.cos(ang))
+      zi.unsafe_set(idx, radius * @math.sin(ang))
       idx += 1
     }
   }
   // Fallback if hull did not fill all d entries
   while idx < d {
     let ang = two_pi * idx.to_double() / d.to_double() + 0.1234567
-    zr[idx] = @math.cos(ang)
-    zi[idx] = @math.sin(ang)
+    zr.unsafe_set(idx, @math.cos(ang))
+    zi.unsafe_set(idx, @math.sin(ang))
     idx += 1
   }
   // Polish all roots simultaneously with Aberth-Ehrlich cubic iterations
   // using fused (p(z), p'(z)) Horner evaluation and 1/z reversal for |z| > 1.
   let df = d.to_double()
   let mut converged = false
+  let pd = p.unsafe_get(d)
+  let p0 = p.unsafe_get(0)
   for _iter = 0; _iter < 200; _iter = _iter + 1 {
     let mut max_step_sq = 0.0
     for i = 0; i < d; i = i + 1 {
-      let x = zr[i]
-      let y = zi[i]
+      let x = zr.unsafe_get(i)
+      let y = zi.unsafe_get(i)
       let r2 = x * x + y * y
       let mut ratio_r = 0.0
       let mut ratio_i = 0.0
       if r2 <= 1.0 {
-        let mut pr = p[d]
+        let mut pr = pd
         let mut pi = 0.0
         let mut dpr = 0.0
         let mut dpi = 0.0
@@ -313,7 +322,7 @@ pub fn poly_roots(
           let ndpi = dpr * y + dpi * x + pi
           dpr = ndpr
           dpi = ndpi
-          let npr = pr * x - pi * y + p[k]
+          let npr = pr * x - pi * y + p.unsafe_get(k)
           let npi = pr * y + pi * x
           pr = npr
           pi = npi
@@ -326,13 +335,15 @@ pub fn poly_roots(
         if dp2 <= 1.0e-60 {
           continue
         }
-        ratio_r = (pr * dpr + pi * dpi) / dp2
-        ratio_i = (pi * dpr - pr * dpi) / dp2
+        let inv_dp2 = 1.0 / dp2
+        ratio_r = (pr * dpr + pi * dpi) * inv_dp2
+        ratio_i = (pi * dpr - pr * dpi) * inv_dp2
       } else {
         // Reversed polynomial q(w) = sum p[d - k] w^k where w = 1/z
-        let wr = x / r2
-        let wi = -y / r2
-        let mut qr = p[0]
+        let inv_r2 = 1.0 / r2
+        let wr = x * inv_r2
+        let wi = -y * inv_r2
+        let mut qr = p0
         let mut qi = 0.0
         let mut dqr = 0.0
         let mut dqi = 0.0
@@ -341,7 +352,7 @@ pub fn poly_roots(
           let ndqi = dqr * wi + dqi * wr + qi
           dqr = ndqr
           dqi = ndqi
-          let nqr = qr * wr - qi * wi + p[k]
+          let nqr = qr * wr - qi * wi + p.unsafe_get(k)
           let nqi = qr * wi + qi * wr
           qr = nqr
           qi = nqi
@@ -362,19 +373,21 @@ pub fn poly_roots(
         // num = z * q(w)
         let nr = x * qr - y * qi
         let ni = x * qi + y * qr
-        ratio_r = (nr * dr + ni * di) / d2
-        ratio_i = (ni * dr - nr * di) / d2
+        let inv_d2 = 1.0 / d2
+        ratio_r = (nr * dr + ni * di) * inv_d2
+        ratio_i = (ni * dr - nr * di) * inv_d2
       }
       let mut sum_r = 0.0
       let mut sum_i = 0.0
       for j = 0; j < d; j = j + 1 {
         if j != i {
-          let dx = x - zr[j]
-          let dy = y - zi[j]
+          let dx = x - zr.unsafe_get(j)
+          let dy = y - zi.unsafe_get(j)
           let d2 = dx * dx + dy * dy
           if d2 > 1.0e-60 {
-            sum_r += dx / d2
-            sum_i -= dy / d2
+            let inv_d2 = 1.0 / d2
+            sum_r += dx * inv_d2
+            sum_i -= dy * inv_d2
           }
         }
       }
@@ -383,15 +396,16 @@ pub fn poly_roots(
       let denom_i = -(ratio_r * sum_i + ratio_i * sum_r)
       let denom2 = denom_r * denom_r + denom_i * denom_i
       let (step_r, step_i) = if denom2 > 1.0e-60 {
+        let inv_denom2 = 1.0 / denom2
         (
-          (ratio_r * denom_r + ratio_i * denom_i) / denom2,
-          (ratio_i * denom_r - ratio_r * denom_i) / denom2,
+          (ratio_r * denom_r + ratio_i * denom_i) * inv_denom2,
+          (ratio_i * denom_r - ratio_r * denom_i) * inv_denom2,
         )
       } else {
         (ratio_r, ratio_i)
       }
-      zr[i] = x - step_r
-      zi[i] = y - step_i
+      zr.unsafe_set(i, x - step_r)
+      zi.unsafe_set(i, y - step_i)
       let scale2 = if r2 > 1.0 { r2 } else { 1.0 }
       let step_rel_sq = (step_r * step_r + step_i * step_i) / scale2
       if step_rel_sq > max_step_sq {
@@ -410,17 +424,17 @@ pub fn poly_roots(
       comp.unsafe_set(i, i - 1, 1.0)
     }
     for i = 0; i < d; i = i + 1 {
-      comp.unsafe_set(i, d - 1, -p[i])
+      comp.unsafe_set(i, d - 1, -p.unsafe_get(i))
     }
     let eig = @linalg.eig_values(comp)
     for i = 0; i < d; i = i + 1 {
-      zr[i] = eig[i].re
-      zi[i] = eig[i].im
+      zr.unsafe_set(i, eig[i].re)
+      zi.unsafe_set(i, eig[i].im)
     }
   }
   for i = 0; i < d; i = i + 1 {
-    let re = zr[i]
-    let im = zi[i]
+    let re = zr.unsafe_get(i)
+    let im = zi.unsafe_get(i)
     let clean_im = if im.abs() < 1.0e-13 * @cmp.maximum(1.0, re.abs()) {
       0.0
     } else {

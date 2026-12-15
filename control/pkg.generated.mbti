@@ -60,8 +60,9 @@ pub struct KalmanFilter {
   q : @matrix.Matrix
   r : @matrix.Matrix
   b : @matrix.Matrix?
-  mut x : Array[Double]
-  mut p : @matrix.Matrix
+  x : Array[Double]
+  p : @matrix.Matrix
+  // private fields
 }
 pub fn KalmanFilter::covariance(Self) -> @matrix.Matrix
 pub fn KalmanFilter::new(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix, Array[Double], @matrix.Matrix, b? : @matrix.Matrix) -> Self raise @numeric.NumericError
@@ -102,12 +103,13 @@ pub struct StateSpace {
 pub fn StateSpace::new(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> Self raise @numeric.NumericError
 
 pub struct UnscentedKalmanFilter {
-  mut x : Array[Double]
-  mut p : @matrix.Matrix
+  x : Array[Double]
+  p : @matrix.Matrix
   n : Int32
   lambda : Double
   wm : FixedArray[Double]
   wc : FixedArray[Double]
+  // private fields
 }
 pub fn UnscentedKalmanFilter::covariance(Self) -> @matrix.Matrix
 pub fn UnscentedKalmanFilter::new(Array[Double], @matrix.Matrix, alpha? : Double, beta? : Double, kappa? : Double) -> Self raise @numeric.NumericError

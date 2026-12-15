@@ -236,16 +236,48 @@ pub fn nmf(
   let mut err = v_norm
   let mut iters = 0
   let eps = 1.0e-15
+  // Hoisted scratch buffers for zero-allocation HALS iterations
+  let wt_buf = FixedArray::make(k * m, 0.0)
+  let a_buf = FixedArray::make(k * n, 0.0)
+  let b_buf = FixedArray::make(k * k, 0.0)
+  let ht_buf = FixedArray::make(n * k, 0.0)
+  let c_buf = FixedArray::make(m * k, 0.0)
+  let d_buf = FixedArray::make(k * k, 0.0)
+  let mut wh_opt : FixedArray[Double]? = None
+  // Helper: compute exact ||V - W*H||_F using lazily-allocated wh_buf
+  let exact_residual = fn() -> Double raise @numeric.NumericError {
+    let wh_buf = match wh_opt {
+      Some(buf) => buf
+      None => {
+        let buf = FixedArray::make(total_v, 0.0)
+        wh_opt = Some(buf)
+        buf
+      }
+    }
+    @matrix.dgemm_raw(m, n, k, 1.0, w_data, h_data, 0.0, wh_buf)
+    let mut diff_sq = 0.0
+    for idx = 0; idx < total_v; idx = idx + 1 {
+      let dv = v_raw.unsafe_get(idx) - wh_buf.unsafe_get(idx)
+      diff_sq += dv * dv
+    }
+    diff_sq.sqrt()
+  }
+  // Initialize W^T and B = W^T * W once before iteration 1
+  for r = 0; r < m; r = r + 1 {
+    let rk = r * k
+    for j = 0; j < k; j = j + 1 {
+      wt_buf.unsafe_set(j * m + r, w_data.unsafe_get(rk + j))
+    }
+  }
+  @matrix.dgemm_raw(k, k, m, 1.0, wt_buf, w_data, 0.0, b_buf)
+  let mk = m * k
+  let kk = k * k
   for it = 1; it <= max_iter; it = it + 1 {
     iters = it
-    // Update H (k x n) via HALS using A = W^T * V (k x n) and B = W^T * W (k x k)
-    let wt = w.transpose()
-    let a = wt.mat_mul(v)
-    let b = wt.mat_mul(w)
-    let a_raw = a.raw_data()
-    let b_raw = b.raw_data()
+    // Update H (k x n) via HALS using A = W^T * V (k x n) and carried B = W^T * W (k x k)
+    @matrix.dgemm_raw(k, n, m, 1.0, wt_buf, v_raw, 0.0, a_buf)
     for j = 0; j < k; j = j + 1 {
-      let denom = b_raw.unsafe_get(j * k + j)
+      let denom = b_buf.unsafe_get(j * k + j)
       if denom > eps {
         let inv_denom = 1.0 / denom
         let j_n = j * n
@@ -254,22 +286,26 @@ pub fn nmf(
           let mut dot = 0.0
           for l = 0; l < k; l = l + 1 {
             if l != j {
-              dot += b_raw.unsafe_get(j_k + l) * h_data.unsafe_get(l * n + c)
+              dot += b_buf.unsafe_get(j_k + l) * h_data.unsafe_get(l * n + c)
             }
           }
-          let val = (a_raw.unsafe_get(j_n + c) - dot) * inv_denom
+          let val = (a_buf.unsafe_get(j_n + c) - dot) * inv_denom
           h_data.unsafe_set(j_n + c, if val > 0.0 { val } else { 0.0 })
         }
       }
     }
     // Update W (m x k) via HALS using C = V * H^T (m x k) and D = H * H^T (k x k)
-    let ht = h.transpose()
-    let c_mat = v.mat_mul(ht)
-    let d_mat = h.mat_mul(ht)
-    let c_raw = c_mat.raw_data()
-    let d_raw = d_mat.raw_data()
     for j = 0; j < k; j = j + 1 {
-      let denom = d_raw.unsafe_get(j * k + j)
+      let jn = j * n
+      for c = 0; c < n; c = c + 1 {
+        ht_buf.unsafe_set(c * k + j, h_data.unsafe_get(jn + c))
+      }
+    }
+    @matrix.dgemm_raw(m, k, n, 1.0, v_raw, ht_buf, 0.0, c_buf)
+    @matrix.dgemm_raw(k, k, n, 1.0, h_data, ht_buf, 0.0, d_buf)
+    for j = 0; j < k; j = j + 1 {
+      let j_k = j * k
+      let denom = d_buf.unsafe_get(j_k + j)
       if denom > eps {
         let inv_denom = 1.0 / denom
         for r = 0; r < m; r = r + 1 {
@@ -277,28 +313,41 @@ pub fn nmf(
           let mut dot = 0.0
           for l = 0; l < k; l = l + 1 {
             if l != j {
-              dot += w_data.unsafe_get(r_k + l) * d_raw.unsafe_get(l * k + j)
+              // D is symmetric: D[l, j] == D[j, l] for sequential row-wise reads
+              dot += w_data.unsafe_get(r_k + l) * d_buf.unsafe_get(j_k + l)
             }
           }
-          let val = (c_raw.unsafe_get(r_k + j) - dot) * inv_denom
+          let val = (c_buf.unsafe_get(r_k + j) - dot) * inv_denom
           w_data.unsafe_set(r_k + j, if val > 0.0 { val } else { 0.0 })
         }
       }
     }
-    // Check reconstruction error ||V - W * H||_F
-    let wh = w.mat_mul(h)
-    let wh_raw = wh.raw_data()
-    let mut diff_sq = 0.0
-    for idx = 0; idx < total_v; idx = idx + 1 {
-      let d = v_raw.unsafe_get(idx) - wh_raw.unsafe_get(idx)
-      diff_sq += d * d
+    // Refresh W^T and B = W^T * W for both O(mk + k^2) residual identity and next iteration
+    for r = 0; r < m; r = r + 1 {
+      let rk = r * k
+      for j = 0; j < k; j = j + 1 {
+        wt_buf.unsafe_set(j * m + r, w_data.unsafe_get(rk + j))
+      }
     }
-    err = diff_sq.sqrt()
+    @matrix.dgemm_raw(k, k, m, 1.0, wt_buf, w_data, 0.0, b_buf)
+    // Exact algebraic identity: ||V - WH||_F^2 = ||V||_F^2 - 2*tr(W^T C) + tr(B D)
+    let mut tr_wc = 0.0
+    for idx = 0; idx < mk; idx = idx + 1 {
+      tr_wc += w_data.unsafe_get(idx) * c_buf.unsafe_get(idx)
+    }
+    let mut tr_bd = 0.0
+    for idx = 0; idx < kk; idx = idx + 1 {
+      tr_bd += b_buf.unsafe_get(idx) * d_buf.unsafe_get(idx)
+    }
+    let raw_sq = v_sq - 2.0 * tr_wc + tr_bd
+    err = if raw_sq <= 1.0e-10 * v_sq { exact_residual() } else { raw_sq.sqrt() }
     if it > 1 && (prev_err - err).abs() <= tol * @cmp.maximum(1.0, v_norm) {
       break
     }
     prev_err = err
   }
+  // Exact final reconstruction error on exit
+  err = exact_residual()
   { w, h, reconstruction_err: err, iterations: iters }
 }
 
@@ -327,7 +376,8 @@ fn sym_decorrelate(w : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericE
   let vecs = eig.eigenvectors
   let v_raw = vecs.raw_data()
   // Build E * diag(1/sqrt(lambda))
-  let scaled = FixedArray::make(k * k, 0.0)
+  let scaled_mat = @matrix.Matrix::zeros(k, k)
+  let scaled = scaled_mat.raw_data()
   for r = 0; r < k; r = r + 1 {
     let r_k = r * k
     for c = 0; c < k; c = c + 1 {
@@ -336,7 +386,7 @@ fn sym_decorrelate(w : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericE
       scaled.unsafe_set(r_k + c, v_raw.unsafe_get(r_k + c) * inv_s)
     }
   }
-  let inv_sqrt = @matrix.Matrix::from_fixed(k, k, scaled).mat_mul(vecs.transpose())
+  let inv_sqrt = scaled_mat.mat_mul(vecs.transpose())
   inv_sqrt.mat_mul(w)
 }
 
@@ -366,7 +416,7 @@ pub fn fast_ica(
   if max_iter < 1 || tol <= 0.0 {
     raise @numeric.OutOfRange("stats::fast_ica: requires max_iter >= 1 and tol > 0")
   }
-  // 1. Center columns
+  // 1. Center columns directly into Matrix::zeros buffer
   let x_raw = x.raw_data()
   let col_mean = Array::make(n_features, 0.0)
   for i = 0; i < n_samples; i = i + 1 {
@@ -379,22 +429,24 @@ pub fn fast_ica(
   for j = 0; j < n_features; j = j + 1 {
     col_mean.unsafe_set(j, col_mean.unsafe_get(j) * inv_n)
   }
-  let xc_data = FixedArray::make(n_samples * n_features, 0.0)
+  let xc = @matrix.Matrix::zeros(n_samples, n_features)
+  let xc_data = xc.raw_data()
   for i = 0; i < n_samples; i = i + 1 {
     let off = i * n_features
     for j = 0; j < n_features; j = j + 1 {
       xc_data.unsafe_set(off + j, x_raw.unsafe_get(off + j) - col_mean.unsafe_get(j))
     }
   }
-  let xc = @matrix.Matrix::from_fixed(n_samples, n_features, xc_data)
   // 2. SVD whitening: Xc = U * diag(s) * Vt
   let dec = @linalg.svd(xc)
   let k = n_components
   let sqrt_n = n_samples.to_double().sqrt()
   let vt_raw = dec.vt.raw_data()
   let vt_cols = dec.vt.cols()
-  let k_mat_data = FixedArray::make(k * n_features, 0.0)
-  let k_pinv_data = FixedArray::make(n_features * k, 0.0)
+  let whitening = @matrix.Matrix::zeros(k, n_features)
+  let dewhitening = @matrix.Matrix::zeros(n_features, k)
+  let k_mat_data = whitening.raw_data()
+  let k_pinv_data = dewhitening.raw_data()
   for i = 0; i < k; i = i + 1 {
     let si = dec.s.unsafe_get(i)
     if si <= 1.0e-12 {
@@ -412,51 +464,62 @@ pub fn fast_ica(
       k_pinv_data.unsafe_set(j * k + i, scale_p * v_ij)
     }
   }
-  let whitening = @matrix.Matrix::from_fixed(k, n_features, k_mat_data)
-  let dewhitening = @matrix.Matrix::from_fixed(n_features, k, k_pinv_data)
-  // X1 = K * Xc^T (k x n_samples), cov(X1) = I_k
-  let x1 = whitening.mat_mul(xc.transpose())
-  let x1t = x1.transpose()
+  // Direct whitened signal from SVD left singular vectors: X1[i, t] = sqrt(n) * U[t, i]
+  let u_raw = dec.u.raw_data()
+  let u_cols = dec.u.cols()
+  let x1_raw = FixedArray::make(k * n_samples, 0.0)
+  let x1t_raw = FixedArray::make(n_samples * k, 0.0)
+  for t = 0; t < n_samples; t = t + 1 {
+    let u_off = t * u_cols
+    let x1t_off = t * k
+    for i = 0; i < k; i = i + 1 {
+      let val = sqrt_n * u_raw.unsafe_get(u_off + i)
+      x1_raw.unsafe_set(i * n_samples + t, val)
+      x1t_raw.unsafe_set(x1t_off + i, val)
+    }
+  }
   // 3. Initialize orthogonal W (k x k)
   let rng = @random.Rng::new(seed)
-  let w0_data = FixedArray::make(k * k, 0.0)
+  let w0 = @matrix.Matrix::zeros(k, k)
+  let w0_data = w0.raw_data()
   for idx = 0; idx < k * k; idx = idx + 1 {
     w0_data.unsafe_set(idx, rng.normal())
   }
-  let mut w = sym_decorrelate(@matrix.Matrix::from_fixed(k, k, w0_data))
+  let mut w = sym_decorrelate(w0)
   let mut iters = 0
+  // Hoisted iteration workspaces
+  let wx_buf = FixedArray::make(k * n_samples, 0.0)
+  let gp_mean = FixedArray::make(k, 0.0)
+  let gx1t_buf = FixedArray::make(k * k, 0.0)
+  let w_next_mat = @matrix.Matrix::zeros(k, k)
+  let w_next_buf = w_next_mat.raw_data()
   // 4. Symmetric FastICA iterations with logcosh g(u) = tanh(u), g'(u) = 1 - tanh(u)^2
   for it = 1; it <= max_iter; it = it + 1 {
     iters = it
-    let wx = w.mat_mul(x1)
-    let wx_raw = wx.raw_data()
-    let g_data = FixedArray::make(k * n_samples, 0.0)
-    let gp_mean = FixedArray::make(k, 0.0)
+    let w_raw = w.raw_data()
+    @matrix.dgemm_raw(k, n_samples, k, 1.0, w_raw, x1_raw, 0.0, wx_buf)
     for i = 0; i < k; i = i + 1 {
       let off = i * n_samples
       let mut gp_sum = 0.0
       for t = 0; t < n_samples; t = t + 1 {
-        let th = @math.tanh(wx_raw.unsafe_get(off + t))
-        g_data.unsafe_set(off + t, th)
+        let th = @math.tanh(wx_buf.unsafe_get(off + t))
+        wx_buf.unsafe_set(off + t, th)
         gp_sum += 1.0 - th * th
       }
       gp_mean.unsafe_set(i, gp_sum * inv_n)
     }
-    let gx1t = @matrix.Matrix::from_fixed(k, n_samples, g_data).mat_mul(x1t)
-    let gx_raw = gx1t.raw_data()
-    let w_raw = w.raw_data()
-    let w_next_data = FixedArray::make(k * k, 0.0)
+    @matrix.dgemm_raw(k, k, n_samples, inv_n, wx_buf, x1t_raw, 0.0, gx1t_buf)
     for i = 0; i < k; i = i + 1 {
       let gp = gp_mean.unsafe_get(i)
       let off = i * k
       for j = 0; j < k; j = j + 1 {
-        w_next_data.unsafe_set(
+        w_next_buf.unsafe_set(
           off + j,
-          gx_raw.unsafe_get(off + j) * inv_n - gp * w_raw.unsafe_get(off + j),
+          gx1t_buf.unsafe_get(off + j) - gp * w_raw.unsafe_get(off + j),
         )
       }
     }
-    let w_new = sym_decorrelate(@matrix.Matrix::from_fixed(k, k, w_next_data))
+    let w_new = sym_decorrelate(w_next_mat)
     // Convergence criterion: max_i | |diag(W_new * W^T)[i]| - 1 |
     let w_new_raw = w_new.raw_data()
     let mut lim = 0.0
@@ -477,8 +540,10 @@ pub fn fast_ica(
     }
   }
   let unmixing = w.mat_mul(whitening)
-  let sources = xc.mat_mul(unmixing.transpose())
-  let mixing = dewhitening.mat_mul(w.transpose())
+  let wt = w.transpose()
+  let sources = @matrix.Matrix::zeros(n_samples, k)
+  @matrix.dgemm_raw(n_samples, k, k, 1.0, x1t_raw, wt.raw_data(), 0.0, sources.raw_data())
+  let mixing = dewhitening.mat_mul(wt)
   { sources, mixing, unmixing, mean: col_mean, iterations: iters }
 }
 
@@ -608,7 +673,27 @@ pub fn logistic_regression_fit(
   if n_classes == 2 {
     let n_params = if fit_intercept { d + 1 } else { d }
     let x0 = Array::make(n_params, 0.0)
-    let f = fn(params : Array[Double]) -> Double {
+    let y_dbl = FixedArray::makei(n, fn(i) { y.unsafe_get(i).to_double() })
+    let last_params = FixedArray::make(n_params, 0.0)
+    let cached_diff = FixedArray::make(n, 0.0)
+    let mut cache_valid = false
+    let mut cached_loss = 0.0
+    let grad_a = Array::make(n_params, 0.0)
+    let grad_b = Array::make(n_params, 0.0)
+    let mut use_grad_a = true
+    let eval_and_cache = fn(params : Array[Double]) -> Double {
+      if cache_valid {
+        let mut same = true
+        for p = 0; p < n_params; p = p + 1 {
+          if params.unsafe_get(p) != last_params.unsafe_get(p) {
+            same = false
+            break
+          }
+        }
+        if same {
+          return cached_loss
+        }
+      }
       let b = if fit_intercept { params.unsafe_get(d) } else { 0.0 }
       let mut loss = 0.0
       for i = 0; i < n; i = i + 1 {
@@ -617,28 +702,48 @@ pub fn logistic_regression_fit(
         for j = 0; j < d; j = j + 1 {
           z += x_raw.unsafe_get(off + j) * params.unsafe_get(j)
         }
-        let yi = y.unsafe_get(i).to_double()
-        loss += softplus(z) - yi * z
+        let yi = y_dbl.unsafe_get(i)
+        let (sp, sig) = if z > 35.0 {
+          (z, 1.0)
+        } else if z < -35.0 {
+          let e = @math.exp(z)
+          (e, e / (1.0 + e))
+        } else if z >= 0.0 {
+          let e = @math.exp(-z)
+          (z + @math.ln(1.0 + e), 1.0 / (1.0 + e))
+        } else {
+          let e = @math.exp(z)
+          (@math.ln(1.0 + e), e / (1.0 + e))
+        }
+        loss += sp - yi * z
+        cached_diff.unsafe_set(i, sig - yi)
       }
       let mut reg = 0.0
       for j = 0; j < d; j = j + 1 {
         let wj = params.unsafe_get(j)
         reg += wj * wj
       }
-      loss * inv_n + 0.5 * reg_scale * reg
+      let total_loss = loss * inv_n + 0.5 * reg_scale * reg
+      for p = 0; p < n_params; p = p + 1 {
+        last_params.unsafe_set(p, params.unsafe_get(p))
+      }
+      cache_valid = true
+      cached_loss = total_loss
+      total_loss
     }
+    let f = fn(params : Array[Double]) -> Double { eval_and_cache(params) }
     let g = fn(params : Array[Double]) -> Array[Double] {
-      let b = if fit_intercept { params.unsafe_get(d) } else { 0.0 }
-      let grad = Array::make(n_params, 0.0)
+      ignore(eval_and_cache(params))
+      let grad = if use_grad_a { grad_a } else { grad_b }
+      use_grad_a = !use_grad_a
+      for p = 0; p < n_params; p = p + 1 {
+        grad.unsafe_set(p, 0.0)
+      }
       let mut db = 0.0
       for i = 0; i < n; i = i + 1 {
-        let off = i * d
-        let mut z = b
-        for j = 0; j < d; j = j + 1 {
-          z += x_raw.unsafe_get(off + j) * params.unsafe_get(j)
-        }
-        let diff = sigmoid(z) - y.unsafe_get(i).to_double()
+        let diff = cached_diff.unsafe_get(i)
         db += diff
+        let off = i * d
         for j = 0; j < d; j = j + 1 {
           grad.unsafe_set(j, grad.unsafe_get(j) + diff * x_raw.unsafe_get(off + j))
         }
@@ -662,13 +767,14 @@ pub fn logistic_regression_fit(
       gtol=tol,
       max_iter~,
     )
-    let w_data = FixedArray::make(d, 0.0)
+    let w_mat = @matrix.Matrix::zeros(1, d)
+    let w_data = w_mat.raw_data()
     for j = 0; j < d; j = j + 1 {
       w_data.unsafe_set(j, res.x.unsafe_get(j))
     }
     let b_val = if fit_intercept { res.x.unsafe_get(d) } else { 0.0 }
     {
-      weights: @matrix.Matrix::from_fixed(1, d, w_data),
+      weights: w_mat,
       intercepts: [b_val],
       n_classes: 2,
       n_features: d,
@@ -680,98 +786,203 @@ pub fn logistic_regression_fit(
     let stride = if fit_intercept { d + 1 } else { d }
     let n_params = n_classes * stride
     let x0 = Array::make(n_params, 0.0)
-    let f = fn(params : Array[Double]) -> Double {
-      let logits = FixedArray::make(n_classes, 0.0)
+    let use_gemm = n.to_int64() * d.to_int64() * n_classes.to_int64() >= 2048L
+    let last_params = FixedArray::make(n_params, 0.0)
+    let cached_diff = FixedArray::make(n * n_classes, 0.0)
+    let mut cache_valid = false
+    let mut cached_loss = 0.0
+    let grad_a = Array::make(n_params, 0.0)
+    let grad_b = Array::make(n_params, 0.0)
+    let mut use_grad_a = true
+    let logits = FixedArray::make(n_classes, 0.0)
+    let probs = FixedArray::make(n_classes, 0.0)
+    let w_t_buf = if use_gemm { FixedArray::make(d * n_classes, 0.0) } else { [] }
+    let diff_t_buf = if use_gemm { FixedArray::make(n_classes * n, 0.0) } else { [] }
+    let g_w_buf = if use_gemm { FixedArray::make(n_classes * d, 0.0) } else { [] }
+    let eval_and_cache = fn(params : Array[Double]) -> Double {
+      if cache_valid {
+        let mut same = true
+        for p = 0; p < n_params; p = p + 1 {
+          if params.unsafe_get(p) != last_params.unsafe_get(p) {
+            same = false
+            break
+          }
+        }
+        if same {
+          return cached_loss
+        }
+      }
       let mut loss = 0.0
-      for i = 0; i < n; i = i + 1 {
-        let x_off = i * d
-        let mut max_z = -1.0 / 0.0
+      if use_gemm {
         for c = 0; c < n_classes; c = c + 1 {
           let p_off = c * stride
-          let mut z = if fit_intercept {
-            params.unsafe_get(p_off + d)
-          } else {
-            0.0
-          }
           for j = 0; j < d; j = j + 1 {
-            z += x_raw.unsafe_get(x_off + j) * params.unsafe_get(p_off + j)
-          }
-          logits.unsafe_set(c, z)
-          if z > max_z {
-            max_z = z
+            w_t_buf.unsafe_set(j * n_classes + c, params.unsafe_get(p_off + j))
           }
         }
-        let mut sum_exp = 0.0
-        for c = 0; c < n_classes; c = c + 1 {
-          sum_exp += @math.exp(logits.unsafe_get(c) - max_z)
+        try {
+          @matrix.dgemm_raw(n, n_classes, d, 1.0, x_raw, w_t_buf, 0.0, cached_diff)
+        } catch {
+          _ => abort("stats::logistic_regression_fit: dgemm_raw dimension mismatch")
         }
-        let lse = max_z + @math.ln(sum_exp)
-        loss += lse - logits.unsafe_get(y.unsafe_get(i))
+        for i = 0; i < n; i = i + 1 {
+          let row_off = i * n_classes
+          let mut max_z = -1.0 / 0.0
+          if fit_intercept {
+            for c = 0; c < n_classes; c = c + 1 {
+              let z = cached_diff.unsafe_get(row_off + c) + params.unsafe_get(c * stride + d)
+              cached_diff.unsafe_set(row_off + c, z)
+              if z > max_z {
+                max_z = z
+              }
+            }
+          } else {
+            for c = 0; c < n_classes; c = c + 1 {
+              let z = cached_diff.unsafe_get(row_off + c)
+              if z > max_z {
+                max_z = z
+              }
+            }
+          }
+          let yi = y.unsafe_get(i)
+          let z_yi = cached_diff.unsafe_get(row_off + yi)
+          let mut sum_exp = 0.0
+          for c = 0; c < n_classes; c = c + 1 {
+            let e = @math.exp(cached_diff.unsafe_get(row_off + c) - max_z)
+            cached_diff.unsafe_set(row_off + c, e)
+            sum_exp += e
+          }
+          loss += max_z + @math.ln(sum_exp) - z_yi
+          let inv_s = 1.0 / sum_exp
+          for c = 0; c < n_classes; c = c + 1 {
+            let p_c = cached_diff.unsafe_get(row_off + c) * inv_s
+            cached_diff.unsafe_set(
+              row_off + c,
+              if c == yi { p_c - 1.0 } else { p_c },
+            )
+          }
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          let x_off = i * d
+          let mut max_z = -1.0 / 0.0
+          for c = 0; c < n_classes; c = c + 1 {
+            let p_off = c * stride
+            let mut z = if fit_intercept {
+              params.unsafe_get(p_off + d)
+            } else {
+              0.0
+            }
+            for j = 0; j < d; j = j + 1 {
+              z += x_raw.unsafe_get(x_off + j) * params.unsafe_get(p_off + j)
+            }
+            logits.unsafe_set(c, z)
+            if z > max_z {
+              max_z = z
+            }
+          }
+          let mut sum_exp = 0.0
+          for c = 0; c < n_classes; c = c + 1 {
+            let e = @math.exp(logits.unsafe_get(c) - max_z)
+            probs.unsafe_set(c, e)
+            sum_exp += e
+          }
+          let yi = y.unsafe_get(i)
+          loss += max_z + @math.ln(sum_exp) - logits.unsafe_get(yi)
+          let inv_s = 1.0 / sum_exp
+          let row_off = i * n_classes
+          for c = 0; c < n_classes; c = c + 1 {
+            let p_c = probs.unsafe_get(c) * inv_s
+            cached_diff.unsafe_set(
+              row_off + c,
+              if c == yi { p_c - 1.0 } else { p_c },
+            )
+          }
+        }
       }
       let mut reg = 0.0
       for c = 0; c < n_classes; c = c + 1 {
         let p_off = c * stride
         for j = 0; j < d; j = j + 1 {
-          let w = params.unsafe_get(p_off + j)
-          reg += w * w
+          let wv = params.unsafe_get(p_off + j)
+          reg += wv * wv
         }
       }
-      loss * inv_n + 0.5 * reg_scale * reg
+      let total_loss = loss * inv_n + 0.5 * reg_scale * reg
+      for p = 0; p < n_params; p = p + 1 {
+        last_params.unsafe_set(p, params.unsafe_get(p))
+      }
+      cache_valid = true
+      cached_loss = total_loss
+      total_loss
     }
+    let f = fn(params : Array[Double]) -> Double { eval_and_cache(params) }
     let g = fn(params : Array[Double]) -> Array[Double] {
-      let grad = Array::make(n_params, 0.0)
-      let logits = FixedArray::make(n_classes, 0.0)
-      let probs = FixedArray::make(n_classes, 0.0)
-      for i = 0; i < n; i = i + 1 {
-        let x_off = i * d
-        let mut max_z = -1.0 / 0.0
-        for c = 0; c < n_classes; c = c + 1 {
-          let p_off = c * stride
-          let mut z = if fit_intercept {
-            params.unsafe_get(p_off + d)
-          } else {
-            0.0
-          }
-          for j = 0; j < d; j = j + 1 {
-            z += x_raw.unsafe_get(x_off + j) * params.unsafe_get(p_off + j)
-          }
-          logits.unsafe_set(c, z)
-          if z > max_z {
-            max_z = z
+      ignore(eval_and_cache(params))
+      let grad = if use_grad_a { grad_a } else { grad_b }
+      use_grad_a = !use_grad_a
+      if use_gemm {
+        for i = 0; i < n; i = i + 1 {
+          let r_off = i * n_classes
+          for c = 0; c < n_classes; c = c + 1 {
+            diff_t_buf.unsafe_set(c * n + i, cached_diff.unsafe_get(r_off + c))
           }
         }
-        let mut sum_exp = 0.0
-        for c = 0; c < n_classes; c = c + 1 {
-          let e = @math.exp(logits.unsafe_get(c) - max_z)
-          probs.unsafe_set(c, e)
-          sum_exp += e
+        try {
+          @matrix.dgemm_raw(n_classes, d, n, inv_n, diff_t_buf, x_raw, 0.0, g_w_buf)
+        } catch {
+          _ => abort("stats::logistic_regression_fit: dgemm_raw dimension mismatch")
         }
-        let inv_s = 1.0 / sum_exp
-        let yi = y.unsafe_get(i)
         for c = 0; c < n_classes; c = c + 1 {
           let p_off = c * stride
-          let diff = probs.unsafe_get(c) * inv_s - (if c == yi { 1.0 } else { 0.0 })
+          let g_off = c * d
           for j = 0; j < d; j = j + 1 {
             grad.unsafe_set(
               p_off + j,
-              grad.unsafe_get(p_off + j) + diff * x_raw.unsafe_get(x_off + j),
+              g_w_buf.unsafe_get(g_off + j) + reg_scale * params.unsafe_get(p_off + j),
             )
           }
           if fit_intercept {
-            grad.unsafe_set(p_off + d, grad.unsafe_get(p_off + d) + diff)
+            let mut db = 0.0
+            let dt_off = c * n
+            for i = 0; i < n; i = i + 1 {
+              db += diff_t_buf.unsafe_get(dt_off + i)
+            }
+            grad.unsafe_set(p_off + d, db * inv_n)
           }
         }
-      }
-      for c = 0; c < n_classes; c = c + 1 {
-        let p_off = c * stride
-        for j = 0; j < d; j = j + 1 {
-          grad.unsafe_set(
-            p_off + j,
-            grad.unsafe_get(p_off + j) * inv_n + reg_scale * params.unsafe_get(p_off + j),
-          )
+      } else {
+        for p = 0; p < n_params; p = p + 1 {
+          grad.unsafe_set(p, 0.0)
         }
-        if fit_intercept {
-          grad.unsafe_set(p_off + d, grad.unsafe_get(p_off + d) * inv_n)
+        for i = 0; i < n; i = i + 1 {
+          let x_off = i * d
+          let r_off = i * n_classes
+          for c = 0; c < n_classes; c = c + 1 {
+            let p_off = c * stride
+            let diff = cached_diff.unsafe_get(r_off + c)
+            for j = 0; j < d; j = j + 1 {
+              grad.unsafe_set(
+                p_off + j,
+                grad.unsafe_get(p_off + j) + diff * x_raw.unsafe_get(x_off + j),
+              )
+            }
+            if fit_intercept {
+              grad.unsafe_set(p_off + d, grad.unsafe_get(p_off + d) + diff)
+            }
+          }
+        }
+        for c = 0; c < n_classes; c = c + 1 {
+          let p_off = c * stride
+          for j = 0; j < d; j = j + 1 {
+            grad.unsafe_set(
+              p_off + j,
+              grad.unsafe_get(p_off + j) * inv_n + reg_scale * params.unsafe_get(p_off + j),
+            )
+          }
+          if fit_intercept {
+            grad.unsafe_set(p_off + d, grad.unsafe_get(p_off + d) * inv_n)
+          }
         }
       }
       grad
@@ -784,7 +995,8 @@ pub fn logistic_regression_fit(
       gtol=tol,
       max_iter~,
     )
-    let w_data = FixedArray::make(n_classes * d, 0.0)
+    let w_mat = @matrix.Matrix::zeros(n_classes, d)
+    let w_data = w_mat.raw_data()
     let intercepts = Array::make(n_classes, 0.0)
     for c = 0; c < n_classes; c = c + 1 {
       let p_off = c * stride
@@ -797,7 +1009,7 @@ pub fn logistic_regression_fit(
       }
     }
     {
-      weights: @matrix.Matrix::from_fixed(n_classes, d, w_data),
+      weights: w_mat,
       intercepts,
       n_classes,
       n_features: d,
@@ -824,7 +1036,8 @@ pub fn LogisticModel::predict_proba(
   let x_raw = x.raw_data()
   let w_raw = self.weights.raw_data()
   let c_num = self.n_classes
-  let out = FixedArray::make(n * c_num, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, c_num)
+  let out = out_mat.raw_data()
   if c_num == 2 && self.weights.rows() == 1 {
     let b = self.intercepts.unsafe_get(0)
     for i = 0; i < n; i = i + 1 {
@@ -838,25 +1051,34 @@ pub fn LogisticModel::predict_proba(
       out.unsafe_set(i * 2 + 1, p1)
     }
   } else {
-    let logits = Array::make(c_num, 0.0)
     for i = 0; i < n; i = i + 1 {
       let x_off = i * d
+      let o_off = i * c_num
+      let mut max_z = -1.0 / 0.0
       for c = 0; c < c_num; c = c + 1 {
         let w_off = c * d
         let mut z = self.intercepts.unsafe_get(c)
         for j = 0; j < d; j = j + 1 {
           z += x_raw.unsafe_get(x_off + j) * w_raw.unsafe_get(w_off + j)
         }
-        logits.unsafe_set(c, z)
+        out.unsafe_set(o_off + c, z)
+        if z > max_z {
+          max_z = z
+        }
       }
-      let probs = softmax(logits)
-      let o_off = i * c_num
+      let mut sum_exp = 0.0
       for c = 0; c < c_num; c = c + 1 {
-        out.unsafe_set(o_off + c, probs.unsafe_get(c))
+        let e = @math.exp(out.unsafe_get(o_off + c) - max_z)
+        out.unsafe_set(o_off + c, e)
+        sum_exp += e
+      }
+      let inv_s = 1.0 / sum_exp
+      for c = 0; c < c_num; c = c + 1 {
+        out.unsafe_set(o_off + c, out.unsafe_get(o_off + c) * inv_s)
       }
     }
   }
-  @matrix.Matrix::from_fixed(n, c_num, out)
+  out_mat
 }
 
 ///|
@@ -899,6 +1121,59 @@ pub struct StandardScaler {
 }
 
 ///|
+/// Range-bounded 3-way Hoare Quickselect on `a[left_in..right_in]` for index `k`.
+fn quickselect_range(
+  a : FixedArray[Double],
+  left_in : Int,
+  right_in : Int,
+  k : Int,
+) -> Double {
+  let mut left = left_in
+  let mut right = right_in
+  while left < right {
+    let mid = left + ((right - left) >> 1)
+    let al = a.unsafe_get(left)
+    let am = a.unsafe_get(mid)
+    let ar = a.unsafe_get(right)
+    let pivot = if al <= am {
+      if am <= ar { am } else if al <= ar { ar } else { al }
+    } else if al <= ar {
+      al
+    } else if am <= ar {
+      ar
+    } else {
+      am
+    }
+    let mut lt = left
+    let mut i = left
+    let mut gt = right
+    while i <= gt {
+      let v = a.unsafe_get(i)
+      if v < pivot {
+        a.unsafe_set(i, a.unsafe_get(lt))
+        a.unsafe_set(lt, v)
+        lt += 1
+        i += 1
+      } else if v > pivot {
+        a.unsafe_set(i, a.unsafe_get(gt))
+        a.unsafe_set(gt, v)
+        gt -= 1
+      } else {
+        i += 1
+      }
+    }
+    if k < lt {
+      right = lt - 1
+    } else if k > gt {
+      left = gt + 1
+    } else {
+      return pivot
+    }
+  }
+  a.unsafe_get(k)
+}
+
+///|
 pub fn StandardScaler::fit(
   x : @matrix.Matrix,
 ) -> StandardScaler raise @numeric.NumericError {
@@ -909,21 +1184,28 @@ pub fn StandardScaler::fit(
   }
   let raw = x.raw_data()
   let m = Array::make(d, 0.0)
-  let s = Array::make(d, 1.0)
+  let s = Array::make(d, 0.0)
   let inv_n = 1.0 / n.to_double()
+  // Row-major pass 1: means
+  for i = 0; i < n; i = i + 1 {
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
+      m.unsafe_set(j, m.unsafe_get(j) + raw.unsafe_get(off + j))
+    }
+  }
   for j = 0; j < d; j = j + 1 {
-    let mut sum = 0.0
-    for i = 0; i < n; i = i + 1 {
-      sum += raw.unsafe_get(i * d + j)
+    m.unsafe_set(j, m.unsafe_get(j) * inv_n)
+  }
+  // Row-major pass 2: variances
+  for i = 0; i < n; i = i + 1 {
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
+      let diff = raw.unsafe_get(off + j) - m.unsafe_get(j)
+      s.unsafe_set(j, s.unsafe_get(j) + diff * diff)
     }
-    let mu = sum * inv_n
-    m.unsafe_set(j, mu)
-    let mut sq = 0.0
-    for i = 0; i < n; i = i + 1 {
-      let diff = raw.unsafe_get(i * d + j) - mu
-      sq += diff * diff
-    }
-    let sd = (sq * inv_n).sqrt()
+  }
+  for j = 0; j < d; j = j + 1 {
+    let sd = (s.unsafe_get(j) * inv_n).sqrt()
     s.unsafe_set(j, if sd > 0.0 { sd } else { 1.0 })
   }
   { mean: m, scale: s }
@@ -940,18 +1222,19 @@ pub fn StandardScaler::transform(
     raise @numeric.InvalidDimension("StandardScaler::transform: feature count mismatch")
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
+  let inv_s = FixedArray::makei(d, fn(j) { 1.0 / self.scale.unsafe_get(j) })
   for i = 0; i < n; i = i + 1 {
     let off = i * d
     for j = 0; j < d; j = j + 1 {
       out.unsafe_set(
         off + j,
-        (raw.unsafe_get(off + j) - self.mean.unsafe_get(j)) /
-        self.scale.unsafe_get(j),
+        (raw.unsafe_get(off + j) - self.mean.unsafe_get(j)) * inv_s.unsafe_get(j),
       )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 ///|
@@ -967,7 +1250,8 @@ pub fn StandardScaler::inverse_transform(
     )
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
   for i = 0; i < n; i = i + 1 {
     let off = i * d
     for j = 0; j < d; j = j + 1 {
@@ -978,7 +1262,7 @@ pub fn StandardScaler::inverse_transform(
       )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 ///|
@@ -1008,18 +1292,20 @@ pub fn MinMaxScaler::fit(
     )
   }
   let raw = x.raw_data()
-  let dmin = Array::make(d, 0.0)
-  let dmax = Array::make(d, 0.0)
-  for j = 0; j < d; j = j + 1 {
-    let mut lo = raw.unsafe_get(j)
-    let mut hi = lo
-    for i = 1; i < n; i = i + 1 {
-      let v = raw.unsafe_get(i * d + j)
-      if v < lo { lo = v }
-      if v > hi { hi = v }
+  let dmin = Array::makei(d, fn(j) { raw.unsafe_get(j) })
+  let dmax = Array::makei(d, fn(j) { raw.unsafe_get(j) })
+  // Row-major scan
+  for i = 1; i < n; i = i + 1 {
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
+      let v = raw.unsafe_get(off + j)
+      if v < dmin.unsafe_get(j) {
+        dmin.unsafe_set(j, v)
+      }
+      if v > dmax.unsafe_get(j) {
+        dmax.unsafe_set(j, v)
+      }
     }
-    dmin.unsafe_set(j, lo)
-    dmax.unsafe_set(j, hi)
   }
   { data_min: dmin, data_max: dmax, feature_min, feature_max }
 }
@@ -1035,20 +1321,25 @@ pub fn MinMaxScaler::transform(
     raise @numeric.InvalidDimension("MinMaxScaler::transform: feature count mismatch")
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
   let fspan = self.feature_max - self.feature_min
-  for j = 0; j < d; j = j + 1 {
-    let lo = self.data_min.unsafe_get(j)
-    let span = self.data_max.unsafe_get(j) - lo
-    let scale = if span > 0.0 { fspan / span } else { 0.0 }
-    for i = 0; i < n; i = i + 1 {
+  let scales = FixedArray::makei(d, fn(j) {
+    let span = self.data_max.unsafe_get(j) - self.data_min.unsafe_get(j)
+    if span > 0.0 { fspan / span } else { 0.0 }
+  })
+  let fmin = self.feature_min
+  for i = 0; i < n; i = i + 1 {
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
       out.unsafe_set(
-        i * d + j,
-        (raw.unsafe_get(i * d + j) - lo) * scale + self.feature_min,
+        off + j,
+        (raw.unsafe_get(off + j) - self.data_min.unsafe_get(j)) *
+        scales.unsafe_get(j) + fmin,
       )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 ///|
@@ -1064,17 +1355,24 @@ pub fn MinMaxScaler::inverse_transform(
     )
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
   let inv_fspan = 1.0 / (self.feature_max - self.feature_min)
-  for j = 0; j < d; j = j + 1 {
-    let lo = self.data_min.unsafe_get(j)
-    let span = self.data_max.unsafe_get(j) - lo
-    for i = 0; i < n; i = i + 1 {
-      let u = (raw.unsafe_get(i * d + j) - self.feature_min) * inv_fspan
-      out.unsafe_set(i * d + j, lo + u * span)
+  let spans = FixedArray::makei(d, fn(j) {
+    (self.data_max.unsafe_get(j) - self.data_min.unsafe_get(j)) * inv_fspan
+  })
+  let fmin = self.feature_min
+  for i = 0; i < n; i = i + 1 {
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
+      out.unsafe_set(
+        off + j,
+        self.data_min.unsafe_get(j) +
+        (raw.unsafe_get(off + j) - fmin) * spans.unsafe_get(j),
+      )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 ///|
@@ -1094,12 +1392,69 @@ pub fn RobustScaler::fit(
   if n == 0 || d == 0 {
     raise @numeric.InvalidDimension("RobustScaler::fit: input must be non-empty")
   }
+  let raw = x.raw_data()
   let center = Array::make(d, 0.0)
   let scale = Array::make(d, 1.0)
+  if n == 1 {
+    for j = 0; j < d; j = j + 1 {
+      center.unsafe_set(j, raw.unsafe_get(j))
+      scale.unsafe_set(j, 1.0)
+    }
+    return { center, scale }
+  }
+  let col_buf = FixedArray::make(n, 0.0)
+  let nm1 = (n - 1).to_double()
+  let pos50 = 0.5 * nm1
+  let lo50 = @math.floor(pos50).to_int()
+  let frac50 = pos50 - lo50.to_double()
+  let pos25 = 0.25 * nm1
+  let lo25 = @math.floor(pos25).to_int()
+  let frac25 = pos25 - lo25.to_double()
+  let pos75 = 0.75 * nm1
+  let lo75 = @math.floor(pos75).to_int()
+  let frac75 = pos75 - lo75.to_double()
   for j = 0; j < d; j = j + 1 {
-    let col = x.get_col(j)
-    let med = quantile(col, 0.5)
-    let iqr = quantile(col, 0.75) - quantile(col, 0.25)
+    for i = 0; i < n; i = i + 1 {
+      col_buf.unsafe_set(i, raw.unsafe_get(i * d + j))
+    }
+    // 1. Median at lo50 partitions [0..lo50-1] <= col_buf[lo50] <= [lo50+1..n-1]
+    let v_lo50 = quickselect_range(col_buf, 0, n - 1, lo50)
+    let med = if frac50 == 0.0 || lo50 + 1 >= n {
+      v_lo50
+    } else {
+      let mut v_hi = col_buf.unsafe_get(lo50 + 1)
+      for i = lo50 + 2; i < n; i = i + 1 {
+        let v = col_buf.unsafe_get(i)
+        if v < v_hi { v_hi = v }
+      }
+      v_lo50 + frac50 * (v_hi - v_lo50)
+    }
+    // 2. Q25 inside [0..lo50]
+    let v_lo25 = quickselect_range(col_buf, 0, lo50, lo25)
+    let q25 = if frac25 == 0.0 || lo25 + 1 >= n {
+      v_lo25
+    } else {
+      let r_lim = if lo25 < lo50 { lo50 + 1 } else { n }
+      let mut v_hi = col_buf.unsafe_get(lo25 + 1)
+      for i = lo25 + 2; i < r_lim; i = i + 1 {
+        let v = col_buf.unsafe_get(i)
+        if v < v_hi { v_hi = v }
+      }
+      v_lo25 + frac25 * (v_hi - v_lo25)
+    }
+    // 3. Q75 inside [lo50..n-1]
+    let v_lo75 = quickselect_range(col_buf, lo50, n - 1, lo75)
+    let q75 = if frac75 == 0.0 || lo75 + 1 >= n {
+      v_lo75
+    } else {
+      let mut v_hi = col_buf.unsafe_get(lo75 + 1)
+      for i = lo75 + 2; i < n; i = i + 1 {
+        let v = col_buf.unsafe_get(i)
+        if v < v_hi { v_hi = v }
+      }
+      v_lo75 + frac75 * (v_hi - v_lo75)
+    }
+    let iqr = q75 - q25
     center.unsafe_set(j, med)
     scale.unsafe_set(j, if iqr > 0.0 { iqr } else { 1.0 })
   }
@@ -1117,18 +1472,19 @@ pub fn RobustScaler::transform(
     raise @numeric.InvalidDimension("RobustScaler::transform: feature count mismatch")
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
+  let inv_s = FixedArray::makei(d, fn(j) { 1.0 / self.scale.unsafe_get(j) })
   for i = 0; i < n; i = i + 1 {
     let off = i * d
     for j = 0; j < d; j = j + 1 {
       out.unsafe_set(
         off + j,
-        (raw.unsafe_get(off + j) - self.center.unsafe_get(j)) /
-        self.scale.unsafe_get(j),
+        (raw.unsafe_get(off + j) - self.center.unsafe_get(j)) * inv_s.unsafe_get(j),
       )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 ///|
@@ -1144,7 +1500,8 @@ pub fn RobustScaler::inverse_transform(
     )
   }
   let raw = x.raw_data()
-  let out = FixedArray::make(n * d, 0.0)
+  let out_mat = @matrix.Matrix::zeros(n, d)
+  let out = out_mat.raw_data()
   for i = 0; i < n; i = i + 1 {
     let off = i * d
     for j = 0; j < d; j = j + 1 {
@@ -1155,7 +1512,7 @@ pub fn RobustScaler::inverse_transform(
       )
     }
   }
-  @matrix.Matrix::from_fixed(n, d, out)
+  out_mat
 }
 
 // ============================================================================
@@ -1590,16 +1947,19 @@ pub fn wishart_logpdf(
     log_det_x += 2.0 * @math.ln(lx_raw.unsafe_get(i * p + i))
     log_det_s += 2.0 * @math.ln(ls_raw.unsafe_get(i * p + i))
   }
-  // tr(scale^{-1} * x) = ||L_s^{-1} * L_x||_F^2 via forward substitution column by column
+  // tr(scale^{-1} * x) = ||L_s^{-1} * L_x||_F^2 via in-place forward substitution starting at row = col
+  let inv_ls_diag = FixedArray::makei(p, fn(i) { 1.0 / ls_raw.unsafe_get(i * p + i) })
+  let y_buf = FixedArray::make(p, 0.0)
   let mut trace_s_inv_x = 0.0
-  let col_b = FixedArray::make(p, 0.0)
   for col = 0; col < p; col = col + 1 {
-    for row = 0; row < p; row = row + 1 {
-      col_b.unsafe_set(row, if row >= col { lx_raw.unsafe_get(row * p + col) } else { 0.0 })
-    }
-    let y = forward_solve_lower(ls, col_b)
-    for row = 0; row < p; row = row + 1 {
-      let yv = y.unsafe_get(row)
+    for row = col; row < p; row = row + 1 {
+      let r_off = row * p
+      let mut s = lx_raw.unsafe_get(r_off + col)
+      for j = col; j < row; j = j + 1 {
+        s -= ls_raw.unsafe_get(r_off + j) * y_buf.unsafe_get(j)
+      }
+      let yv = s * inv_ls_diag.unsafe_get(row)
+      y_buf.unsafe_set(row, yv)
       trace_s_inv_x += yv * yv
     }
   }

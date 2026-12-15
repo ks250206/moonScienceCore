@@ -258,25 +258,37 @@ pub fn cma_es(
         (1.0 - cc) * pc.unsafe_get(i) + h_sig * cc_factor * y_w.unsafe_get(i),
       )
     }
-    // Rank-1 + Rank-mu covariance update
+    // Rank-1 + Rank-mu covariance update (k-outer rank-mu for sequential ys_flat reads)
     let c1_adj = c1 * (1.0 - h_sig) * cc * (2.0 - cc)
     let keep_c = 1.0 - c1 - cmu + c1_adj
     for i = 0; i < n; i = i + 1 {
-      let pci = pc.unsafe_get(i)
+      let c1_pci = c1 * pc.unsafe_get(i)
       let crow = i * n
       for j = i; j < n; j = j + 1 {
-        let mut rmu = 0.0
-        for k = 0; k < mu; k = k + 1 {
-          let koff = order[k] * n
-          rmu += weights[k] *
-            ys_flat.unsafe_get(koff + i) *
-            ys_flat.unsafe_get(koff + j)
+        cov_raw.unsafe_set(
+          crow + j,
+          keep_c * cov_raw.unsafe_get(crow + j) + c1_pci * pc.unsafe_get(j),
+        )
+      }
+    }
+    for k = 0; k < mu; k = k + 1 {
+      let koff = order[k] * n
+      let cmu_wk = cmu * weights[k]
+      for i = 0; i < n; i = i + 1 {
+        let w_yki = cmu_wk * ys_flat.unsafe_get(koff + i)
+        let crow = i * n
+        for j = i; j < n; j = j + 1 {
+          cov_raw.unsafe_set(
+            crow + j,
+            cov_raw.unsafe_get(crow + j) + w_yki * ys_flat.unsafe_get(koff + j),
+          )
         }
-        let val = keep_c * cov_raw.unsafe_get(crow + j) +
-          c1 * pci * pc.unsafe_get(j) +
-          cmu * rmu
-        cov_raw.unsafe_set(crow + j, val)
-        cov_raw.unsafe_set(j * n + i, val)
+      }
+    }
+    for i = 0; i < n; i = i + 1 {
+      let crow = i * n
+      for j = i + 1; j < n; j = j + 1 {
+        cov_raw.unsafe_set(j * n + i, cov_raw.unsafe_get(crow + j))
       }
     }
     // Step-size adaptation

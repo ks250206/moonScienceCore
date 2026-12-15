@@ -322,3 +322,59 @@ test "sosfiltfilt raises on input shorter than or equal to padlen" {
   assert_eq(ok.length(), 16)
   assert_true(@numeric.approx_eq(ok[8], 1.0, atol=1.0e-12))
 }
+
+///|
+test "unwrap_phase_2d non-power-of-2 odd/even dims and HampelFilter edge cases" {
+  // Odd x even non-power-of-2 phase unwrapping (15 x 18) exercises Bluestein DctPlan1D
+  let rows = 15
+  let cols = 18
+  let true_phi = @matrix.Matrix::from_fn(rows, cols, fn(i, j) {
+    0.7 * i.to_double() - 0.55 * j.to_double() +
+    2.5 * @math.exp(-0.04 * ((i - 7).to_double() * (i - 7).to_double() +
+      (j - 9).to_double() * (j - 9).to_double()))
+  })
+  let wrapped = @matrix.Matrix::from_fn(rows, cols, fn(i, j) {
+    let a = true_phi.unsafe_get(i, j)
+    let tau = @numeric.TAU
+    let pi = @numeric.PI
+    a - tau * ((a + pi) / tau).floor()
+  })
+  let unwrapped = @signal.unwrap_phase_2d(wrapped)
+  let off = true_phi.unsafe_get(0, 0) - unwrapped.unsafe_get(0, 0)
+  for i = 0; i < rows; i = i + 1 {
+    for j = 0; j < cols; j = j + 1 {
+      assert_true((unwrapped.unsafe_get(i, j) + off - true_phi.unsafe_get(i, j)).abs() < 1.0e-10)
+    }
+  }
+  // HampelFilter even window (6), MAD == 0 (constant + single spike), and reset()
+  let hf = @signal.HampelFilter::new(6, n_sigma=3.0)
+  for _i = 0; _i < 6; _i = _i + 1 {
+    let (_, sp) = hf.step(5.0)
+    assert_true(!sp)
+  }
+  let (v_sp, is_sp) = hf.step(12.0)
+  assert_true(is_sp)
+  assert_true(@numeric.approx_eq(v_sp, 5.0, atol=1.0e-12))
+  hf.reset()
+  let (v0, sp0) = hf.step(100.0)
+  assert_true(!sp0)
+  assert_true(@numeric.approx_eq(v0, 100.0, atol=1.0e-12))
+}
+
+///|
+test "HampelFilter recovers cleanly after transient NaN" {
+  let hf = @signal.HampelFilter::new(3, n_sigma=3.0)
+  let seq = [1.0, 0.0 / 0.0, 4.0, 6.0, 6.0]
+  let mut last = hf.step(seq[0])
+  for i = 1; i < seq.length(); i = i + 1 {
+    last = hf.step(seq[i])
+  }
+  // Window is now [4.0, 6.0, 6.0] -> exact median is 6.0, MAD is 0.0 (not a spike)
+  let (val5, spike5) = last
+  assert_true(!spike5)
+  assert_true((val5 - 6.0).abs() < 1.0e-12)
+  // Next spike 100.0 against [6.0, 6.0, 100.0] must be replaced by median 6.0
+  let (val6, spike6) = hf.step(100.0)
+  assert_true(spike6)
+  assert_true((val6 - 6.0).abs() < 1.0e-12)
+}

@@ -445,3 +445,27 @@ test "LQR, DLQR, and LQE stabilize unstable plants and satisfy Riccati equations
     assert_true(eigs_obs[i].re < -0.1)
   }
 }
+
+///|
+test "KalmanFilter respects in-place mutation of F and H" {
+  let f = @matrix.Matrix::identity(2)
+  let h = @matrix.Matrix::from_rows([[1.0, 0.0]])
+  let q = @matrix.Matrix::identity(2).scale(0.01)
+  let r = @matrix.Matrix::from_rows([[0.1]])
+  let p0 = @matrix.Matrix::identity(2)
+  let kf = @control.KalmanFilter::new(f, h, q, r, [1.0, 2.0], p0)
+  // Mutate F in-place to add dt = 0.5 coupling and verify F*P*F^T uses fresh F^T
+  kf.f.unsafe_set(0, 1, 0.5)
+  kf.predict()
+  let p1 = kf.covariance()
+  // Expected P = F*I*F^T + Q = [[1.25, 0.5], [0.5, 1.0]] + 0.01*I
+  assert_true((p1.get(0, 0) - 1.26).abs() < 1.0e-12)
+  assert_true((p1.get(0, 1) - 0.5).abs() < 1.0e-12)
+  assert_true((p1.get(1, 0) - 0.5).abs() < 1.0e-12)
+  // Mutate H in-place to observe state[1] instead of state[0]
+  kf.h.unsafe_set(0, 0, 0.0)
+  kf.h.unsafe_set(0, 1, 1.0)
+  kf.update([10.0])
+  let x_after = kf.state()
+  assert_true(x_after[1] > 5.0)
+}

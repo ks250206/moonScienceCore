@@ -588,10 +588,13 @@ pub fn Tensor::softmax(
           sum_buf.unsafe_set(j, sum_buf.unsafe_get(j) + e)
         }
       }
+      for j = 0; j < inner; j = j + 1 {
+        sum_buf.unsafe_set(j, 1.0 / sum_buf.unsafe_get(j))
+      }
       for a = 0; a < ax_len; a = a + 1 {
         let off = base_outer + a * inner
         for j = 0; j < inner; j = j + 1 {
-          out.unsafe_set(off + j, out.unsafe_get(off + j) / sum_buf.unsafe_get(j))
+          out.unsafe_set(off + j, out.unsafe_get(off + j) * sum_buf.unsafe_get(j))
         }
       }
     }
@@ -850,11 +853,23 @@ pub fn cross_entropy_loss(
       )
     }
   }
-  let log_probs = logits.log_softmax(1)
-  let lp = log_probs.data
+  let src = logits.data
   let mut total = 0.0
   for b = 0; b < batch; b = b + 1 {
-    total -= lp.unsafe_get(b * n_classes + targets.unsafe_get(b))
+    let row = b * n_classes
+    let mut m = src.unsafe_get(row)
+    for c = 1; c < n_classes; c = c + 1 {
+      let v = src.unsafe_get(row + c)
+      if v > m || v.is_nan() {
+        m = v
+      }
+    }
+    let mut s = 0.0
+    for c = 0; c < n_classes; c = c + 1 {
+      s += @math.exp(src.unsafe_get(row + c) - m)
+    }
+    let lse = m + @math.ln(s)
+    total += lse - src.unsafe_get(row + targets.unsafe_get(b))
   }
   total / batch.to_double()
 }
@@ -944,52 +959,186 @@ pub fn conv1d(
   let ck = c_in * k
   let in_batch_stride = c_in * l_in
   let out_batch_stride = c_out * l_out
+  let bias_data : FixedArray[Double]? = match bias {
+    Some(b) => Some(b.data)
+    None => None
+  }
   if ck > 0 {
-    let col = FixedArray::make(ck * l_out, 0.0)
-    let out_n = if n_batch == 1 { out } else { FixedArray::make(out_batch_stride, 0.0) }
     let in_data = input.data
     let w_data = weight.data
+    // Fast path: 1x1 convolution (k == 1, stride == 1, padding == 0) skips im2col entirely
+    if k == 1 && stride == 1 && padding == 0 {
+      if n_batch == 1 {
+        @matrix.dgemm_raw(c_out, l_out, c_in, 1.0, w_data, in_data, 0.0, out)
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_off = oc * l_out
+              for o = 0; o < l_out; o = o + 1 {
+                out.unsafe_set(oc_off + o, out.unsafe_get(oc_off + o) + bv)
+              }
+            }
+          None => ()
+        }
+      } else {
+        let use_native = @accel.is_enabled() &&
+          c_out.to_int64() * l_out.to_int64() * c_in.to_int64() >= 2048L
+        if use_native {
+          let in_n_buf = FixedArray::make(in_batch_stride, 0.0)
+          let out_n = FixedArray::make(out_batch_stride, 0.0)
+          for n = 0; n < n_batch; n = n + 1 {
+            let in_n = n * in_batch_stride
+            for i = 0; i < in_batch_stride; i = i + 1 {
+              in_n_buf.unsafe_set(i, in_data.unsafe_get(in_n + i))
+            }
+            @matrix.dgemm_raw(c_out, l_out, c_in, 1.0, w_data, in_n_buf, 0.0, out_n)
+            let dst_off = n * out_batch_stride
+            match bias_data {
+              Some(bd) =>
+                for oc = 0; oc < c_out; oc = oc + 1 {
+                  let bv = bd.unsafe_get(oc)
+                  let oc_rel = oc * l_out
+                  let oc_dst = dst_off + oc_rel
+                  for o = 0; o < l_out; o = o + 1 {
+                    out.unsafe_set(oc_dst + o, out_n.unsafe_get(oc_rel + o) + bv)
+                  }
+                }
+              None =>
+                for i = 0; i < out_batch_stride; i = i + 1 {
+                  out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+                }
+            }
+          }
+        } else {
+          for n = 0; n < n_batch; n = n + 1 {
+            let dst_off = n * out_batch_stride
+            @matrix.dgemm_pure_offset(
+              c_out,
+              l_out,
+              c_in,
+              1.0,
+              w_data,
+              0,
+              in_data,
+              n * in_batch_stride,
+              0.0,
+              out,
+              dst_off,
+            )
+            match bias_data {
+              Some(bd) =>
+                for oc = 0; oc < c_out; oc = oc + 1 {
+                  let bv = bd.unsafe_get(oc)
+                  let oc_dst = dst_off + oc * l_out
+                  for o = 0; o < l_out; o = o + 1 {
+                    out.unsafe_set(oc_dst + o, out.unsafe_get(oc_dst + o) + bv)
+                  }
+                }
+              None => ()
+            }
+          }
+        }
+      }
+      return { shape: out_shape, strides: out_strides, data: out }
+    }
+    // General im2col + GEMM with precomputed clamped [o_start, o_end) (branchless inner loop)
+    let o_starts = FixedArray::make(k, 0)
+    let o_ends = FixedArray::make(k, 0)
+    for ki = 0; ki < k; ki = ki + 1 {
+      let lo_num = padding - ki
+      let mut os = if lo_num <= 0 { 0 } else { (lo_num + stride - 1) / stride }
+      if os > l_out {
+        os = l_out
+      }
+      let hi_num = l_in + padding - ki
+      let mut oe = if hi_num <= 0 { 0 } else { (hi_num + stride - 1) / stride }
+      if oe > l_out {
+        oe = l_out
+      }
+      if oe < os {
+        oe = os
+      }
+      o_starts.unsafe_set(ki, os)
+      o_ends.unsafe_set(ki, oe)
+    }
+    let col = FixedArray::make(ck * l_out, 0.0)
+    let out_n = if n_batch == 1 { out } else { FixedArray::make(out_batch_stride, 0.0) }
     for n = 0; n < n_batch; n = n + 1 {
       let in_n = n * in_batch_stride
       for c = 0; c < c_in; c = c + 1 {
         let in_nc = in_n + c * l_in
         for ki = 0; ki < k; ki = ki + 1 {
           let row_off = (c * k + ki) * l_out
-          for o = 0; o < l_out; o = o + 1 {
-            let idx = o * stride - padding + ki
-            let v = if idx >= 0 && idx < l_in {
-              in_data.unsafe_get(in_nc + idx)
-            } else {
-              0.0
+          let os = o_starts.unsafe_get(ki)
+          let oe = o_ends.unsafe_get(ki)
+          for o = 0; o < os; o = o + 1 {
+            col.unsafe_set(row_off + o, 0.0)
+          }
+          let mut idx = os * stride - padding + ki
+          if stride == 1 {
+            for o = os; o < oe; o = o + 1 {
+              col.unsafe_set(row_off + o, in_data.unsafe_get(in_nc + idx))
+              idx += 1
             }
-            col.unsafe_set(row_off + o, v)
+          } else {
+            for o = os; o < oe; o = o + 1 {
+              col.unsafe_set(row_off + o, in_data.unsafe_get(in_nc + idx))
+              idx += stride
+            }
+          }
+          for o = oe; o < l_out; o = o + 1 {
+            col.unsafe_set(row_off + o, 0.0)
           }
         }
       }
       @matrix.dgemm_raw(c_out, l_out, ck, 1.0, w_data, col, 0.0, out_n)
-      if n_batch > 1 {
+      if n_batch == 1 {
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_off = oc * l_out
+              for o = 0; o < l_out; o = o + 1 {
+                out.unsafe_set(oc_off + o, out.unsafe_get(oc_off + o) + bv)
+              }
+            }
+          None => ()
+        }
+      } else {
         let dst_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_rel = oc * l_out
+              let oc_dst = dst_off + oc_rel
+              for o = 0; o < l_out; o = o + 1 {
+                out.unsafe_set(oc_dst + o, out_n.unsafe_get(oc_rel + o) + bv)
+              }
+            }
+          None =>
+            for i = 0; i < out_batch_stride; i = i + 1 {
+              out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+            }
         }
       }
     }
-  }
-  match bias {
-    Some(b) => {
-      let bd = b.data
-      for n = 0; n < n_batch; n = n + 1 {
-        let n_off = n * out_batch_stride
-        for oc = 0; oc < c_out; oc = oc + 1 {
-          let bv = bd.unsafe_get(oc)
-          let oc_off = n_off + oc * l_out
-          for o = 0; o < l_out; o = o + 1 {
-            out.unsafe_set(oc_off + o, out.unsafe_get(oc_off + o) + bv)
+  } else {
+    match bias_data {
+      Some(bd) =>
+        for n = 0; n < n_batch; n = n + 1 {
+          let n_off = n * out_batch_stride
+          for oc = 0; oc < c_out; oc = oc + 1 {
+            let bv = bd.unsafe_get(oc)
+            let oc_off = n_off + oc * l_out
+            for o = 0; o < l_out; o = o + 1 {
+              out.unsafe_set(oc_off + o, bv)
+            }
           }
         }
-      }
+      None => ()
     }
-    None => ()
   }
   { shape: out_shape, strides: out_strides, data: out }
 }
@@ -1065,66 +1214,232 @@ pub fn conv2d(
   let ckk = c_in * k_area
   let in_batch_stride = c_in * hw_in
   let out_batch_stride = c_out * hw_out
+  let bias_data : FixedArray[Double]? = match bias {
+    Some(b) => Some(b.data)
+    None => None
+  }
   if ckk > 0 {
-    let col = FixedArray::make(ckk * hw_out, 0.0)
-    let out_n = if n_batch == 1 { out } else { FixedArray::make(out_batch_stride, 0.0) }
     let in_data = input.data
     let w_data = weight.data
+    // Fast path: 1x1 convolution (kh == 1, kw == 1, stride == 1, padding == 0) skips im2col
+    if kh == 1 && kw == 1 && stride == 1 && padding == 0 {
+      if n_batch == 1 {
+        @matrix.dgemm_raw(c_out, hw_out, c_in, 1.0, w_data, in_data, 0.0, out)
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_off = oc * hw_out
+              for p = 0; p < hw_out; p = p + 1 {
+                out.unsafe_set(oc_off + p, out.unsafe_get(oc_off + p) + bv)
+              }
+            }
+          None => ()
+        }
+      } else {
+        let use_native = @accel.is_enabled() &&
+          c_out.to_int64() * hw_out.to_int64() * c_in.to_int64() >= 2048L
+        if use_native {
+          let in_n_buf = FixedArray::make(in_batch_stride, 0.0)
+          let out_n = FixedArray::make(out_batch_stride, 0.0)
+          for n = 0; n < n_batch; n = n + 1 {
+            let in_n = n * in_batch_stride
+            for i = 0; i < in_batch_stride; i = i + 1 {
+              in_n_buf.unsafe_set(i, in_data.unsafe_get(in_n + i))
+            }
+            @matrix.dgemm_raw(c_out, hw_out, c_in, 1.0, w_data, in_n_buf, 0.0, out_n)
+            let dst_off = n * out_batch_stride
+            match bias_data {
+              Some(bd) =>
+                for oc = 0; oc < c_out; oc = oc + 1 {
+                  let bv = bd.unsafe_get(oc)
+                  let oc_rel = oc * hw_out
+                  let oc_dst = dst_off + oc_rel
+                  for p = 0; p < hw_out; p = p + 1 {
+                    out.unsafe_set(oc_dst + p, out_n.unsafe_get(oc_rel + p) + bv)
+                  }
+                }
+              None =>
+                for i = 0; i < out_batch_stride; i = i + 1 {
+                  out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+                }
+            }
+          }
+        } else {
+          for n = 0; n < n_batch; n = n + 1 {
+            let dst_off = n * out_batch_stride
+            @matrix.dgemm_pure_offset(
+              c_out,
+              hw_out,
+              c_in,
+              1.0,
+              w_data,
+              0,
+              in_data,
+              n * in_batch_stride,
+              0.0,
+              out,
+              dst_off,
+            )
+            match bias_data {
+              Some(bd) =>
+                for oc = 0; oc < c_out; oc = oc + 1 {
+                  let bv = bd.unsafe_get(oc)
+                  let oc_dst = dst_off + oc * hw_out
+                  for p = 0; p < hw_out; p = p + 1 {
+                    out.unsafe_set(oc_dst + p, out.unsafe_get(oc_dst + p) + bv)
+                  }
+                }
+              None => ()
+            }
+          }
+        }
+      }
+      return { shape: out_shape, strides: out_strides, data: out }
+    }
+    // Precompute clamped [oh_start, oh_end) per r and [ow_start, ow_end) per s
+    let oh_starts = FixedArray::make(kh, 0)
+    let oh_ends = FixedArray::make(kh, 0)
+    for r = 0; r < kh; r = r + 1 {
+      let lo_num = padding - r
+      let mut os = if lo_num <= 0 { 0 } else { (lo_num + stride - 1) / stride }
+      if os > h_out {
+        os = h_out
+      }
+      let hi_num = h_in + padding - r
+      let mut oe = if hi_num <= 0 { 0 } else { (hi_num + stride - 1) / stride }
+      if oe > h_out {
+        oe = h_out
+      }
+      if oe < os {
+        oe = os
+      }
+      oh_starts.unsafe_set(r, os)
+      oh_ends.unsafe_set(r, oe)
+    }
+    let ow_starts = FixedArray::make(kw, 0)
+    let ow_ends = FixedArray::make(kw, 0)
+    for s = 0; s < kw; s = s + 1 {
+      let lo_num = padding - s
+      let mut os = if lo_num <= 0 { 0 } else { (lo_num + stride - 1) / stride }
+      if os > w_out {
+        os = w_out
+      }
+      let hi_num = w_in + padding - s
+      let mut oe = if hi_num <= 0 { 0 } else { (hi_num + stride - 1) / stride }
+      if oe > w_out {
+        oe = w_out
+      }
+      if oe < os {
+        oe = os
+      }
+      ow_starts.unsafe_set(s, os)
+      ow_ends.unsafe_set(s, oe)
+    }
+    let col = FixedArray::make(ckk * hw_out, 0.0)
+    let out_n = if n_batch == 1 { out } else { FixedArray::make(out_batch_stride, 0.0) }
     for n = 0; n < n_batch; n = n + 1 {
       let in_n = n * in_batch_stride
       for c = 0; c < c_in; c = c + 1 {
         let in_nc = in_n + c * hw_in
         let c_row_base = c * k_area
         for r = 0; r < kh; r = r + 1 {
+          let ohs = oh_starts.unsafe_get(r)
+          let ohe = oh_ends.unsafe_get(r)
           for s = 0; s < kw; s = s + 1 {
             let row_off = (c_row_base + r * kw + s) * hw_out
-            for oh = 0; oh < h_out; oh = oh + 1 {
-              let ih = oh * stride - padding + r
+            let ows = ow_starts.unsafe_get(s)
+            let owe = ow_ends.unsafe_get(s)
+            let iw_start = ows * stride - padding + s
+            // Top padded rows
+            for oh = 0; oh < ohs; oh = oh + 1 {
               let oh_off = row_off + oh * w_out
-              if ih >= 0 && ih < h_in {
-                let in_row = in_nc + ih * w_in
-                for ow = 0; ow < w_out; ow = ow + 1 {
-                  let iw = ow * stride - padding + s
-                  let v = if iw >= 0 && iw < w_in {
-                    in_data.unsafe_get(in_row + iw)
-                  } else {
-                    0.0
-                  }
-                  col.unsafe_set(oh_off + ow, v)
+              for ow = 0; ow < w_out; ow = ow + 1 {
+                col.unsafe_set(oh_off + ow, 0.0)
+              }
+            }
+            // Valid rows with branchless [0..ows), [ows..owe), [owe..w_out)
+            let mut ih = ohs * stride - padding + r
+            for oh = ohs; oh < ohe; oh = oh + 1 {
+              let oh_off = row_off + oh * w_out
+              let in_row = in_nc + ih * w_in
+              for ow = 0; ow < ows; ow = ow + 1 {
+                col.unsafe_set(oh_off + ow, 0.0)
+              }
+              let mut iw = iw_start
+              if stride == 1 {
+                for ow = ows; ow < owe; ow = ow + 1 {
+                  col.unsafe_set(oh_off + ow, in_data.unsafe_get(in_row + iw))
+                  iw += 1
                 }
               } else {
-                for ow = 0; ow < w_out; ow = ow + 1 {
-                  col.unsafe_set(oh_off + ow, 0.0)
+                for ow = ows; ow < owe; ow = ow + 1 {
+                  col.unsafe_set(oh_off + ow, in_data.unsafe_get(in_row + iw))
+                  iw += stride
                 }
+              }
+              for ow = owe; ow < w_out; ow = ow + 1 {
+                col.unsafe_set(oh_off + ow, 0.0)
+              }
+              ih += stride
+            }
+            // Bottom padded rows
+            for oh = ohe; oh < h_out; oh = oh + 1 {
+              let oh_off = row_off + oh * w_out
+              for ow = 0; ow < w_out; ow = ow + 1 {
+                col.unsafe_set(oh_off + ow, 0.0)
               }
             }
           }
         }
       }
       @matrix.dgemm_raw(c_out, hw_out, ckk, 1.0, w_data, col, 0.0, out_n)
-      if n_batch > 1 {
+      if n_batch == 1 {
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_off = oc * hw_out
+              for p = 0; p < hw_out; p = p + 1 {
+                out.unsafe_set(oc_off + p, out.unsafe_get(oc_off + p) + bv)
+              }
+            }
+          None => ()
+        }
+      } else {
         let dst_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+        match bias_data {
+          Some(bd) =>
+            for oc = 0; oc < c_out; oc = oc + 1 {
+              let bv = bd.unsafe_get(oc)
+              let oc_rel = oc * hw_out
+              let oc_dst = dst_off + oc_rel
+              for p = 0; p < hw_out; p = p + 1 {
+                out.unsafe_set(oc_dst + p, out_n.unsafe_get(oc_rel + p) + bv)
+              }
+            }
+          None =>
+            for i = 0; i < out_batch_stride; i = i + 1 {
+              out.unsafe_set(dst_off + i, out_n.unsafe_get(i))
+            }
         }
       }
     }
-  }
-  match bias {
-    Some(b) => {
-      let bd = b.data
-      for n = 0; n < n_batch; n = n + 1 {
-        let n_off = n * out_batch_stride
-        for oc = 0; oc < c_out; oc = oc + 1 {
-          let bv = bd.unsafe_get(oc)
-          let oc_off = n_off + oc * hw_out
-          for p = 0; p < hw_out; p = p + 1 {
-            out.unsafe_set(oc_off + p, out.unsafe_get(oc_off + p) + bv)
+  } else {
+    match bias_data {
+      Some(bd) =>
+        for n = 0; n < n_batch; n = n + 1 {
+          let n_off = n * out_batch_stride
+          for oc = 0; oc < c_out; oc = oc + 1 {
+            let bv = bd.unsafe_get(oc)
+            let oc_off = n_off + oc * hw_out
+            for p = 0; p < hw_out; p = p + 1 {
+              out.unsafe_set(oc_off + p, bv)
+            }
           }
         }
-      }
+      None => ()
     }
-    None => ()
   }
   { shape: out_shape, strides: out_strides, data: out }
 }

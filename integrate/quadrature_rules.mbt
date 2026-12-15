@@ -19,24 +19,97 @@ pub struct LebedevPoint {
 }
 
 ///|
-/// Generalized Gauss-Laguerre nodes and weights of order `n >= 1` for the weight
-/// `w(x) = x^alpha * exp(-x)` on `[0, +inf)` (`alpha > -1`).
-/// Computed via the Golub-Welsch symmetric tridiagonal Jacobi matrix eigendecomposition.
-pub fn gauss_laguerre_nodes(
+priv struct QuadRuleCache {
+  nodes : FixedArray[Double]
+  weights : FixedArray[Double]
+}
+
+///|
+priv struct LebedevSoa {
+  xs : FixedArray[Double]
+  ys : FixedArray[Double]
+  zs : FixedArray[Double]
+  ws : FixedArray[Double]
+}
+
+///|
+let gh_cache : FixedArray[QuadRuleCache?] = FixedArray::make(5, None)
+
+///|
+let glag_cache : FixedArray[QuadRuleCache?] = FixedArray::make(3, None)
+
+///|
+let cc_cache : FixedArray[QuadRuleCache?] = FixedArray::make(3, None)
+
+///|
+let lebedev_soa_cache : FixedArray[LebedevSoa?] = FixedArray::make(11, None)
+
+///|
+fn gh_slot(n : Int) -> Int {
+  match n {
+    8 => 0
+    16 => 1
+    24 => 2
+    32 => 3
+    64 => 4
+    _ => -1
+  }
+}
+
+///|
+fn glag_slot(n : Int) -> Int {
+  match n {
+    8 => 0
+    16 => 1
+    32 => 2
+    _ => -1
+  }
+}
+
+///|
+fn cc_slot(n : Int) -> Int {
+  match n {
+    17 => 0
+    33 => 1
+    65 => 2
+    _ => -1
+  }
+}
+
+///|
+fn lebedev_slot(order : Int) -> Int {
+  match order {
+    6 => 0
+    14 => 1
+    26 => 2
+    38 => 3
+    50 => 4
+    74 => 5
+    86 => 6
+    110 => 7
+    146 => 8
+    170 => 9
+    194 => 10
+    _ => -1
+  }
+}
+
+///|
+fn fixed_to_array(a : FixedArray[Double]) -> Array[Double] {
+  Array::makei(a.length(), fn(i) { a.unsafe_get(i) })
+}
+
+///|
+fn compute_gauss_laguerre_fixed(
   n : Int,
-  alpha? : Double = 0.0,
-) -> (Array[Double], Array[Double]) raise @numeric.NumericError {
-  if n < 1 {
-    raise @numeric.InvalidInput("gauss_laguerre_nodes: n must be >= 1")
-  }
-  if alpha <= -1.0 || !@numeric.is_finite(alpha) {
-    raise @numeric.OutOfRange(
-      "gauss_laguerre_nodes: alpha must be finite and > -1",
-    )
-  }
+  alpha : Double,
+) -> QuadRuleCache raise @numeric.NumericError {
   let mu0 = @special.gamma(alpha + 1.0)
   if n == 1 {
-    return ([1.0 + alpha], [mu0])
+    return {
+      nodes: FixedArray::make(1, 1.0 + alpha),
+      weights: FixedArray::make(1, mu0),
+    }
   }
   let jac = @matrix.Matrix::zeros(n, n)
   for k = 0; k < n; k = k + 1 {
@@ -50,13 +123,57 @@ pub fn gauss_laguerre_nodes(
     }
   }
   let eig = @linalg.eigh(jac)
-  let nodes = eig.eigenvalues
+  let ev = eig.eigenvalues
   let vecs = eig.eigenvectors
-  let weights = Array::makei(n, fn(i) {
+  let nodes = FixedArray::make(n, 0.0)
+  let weights = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    nodes.unsafe_set(i, ev.unsafe_get(i))
     let v0 = vecs.unsafe_get(0, i)
-    mu0 * v0 * v0
-  })
-  (nodes, weights)
+    weights.unsafe_set(i, mu0 * v0 * v0)
+  }
+  { nodes, weights }
+}
+
+///|
+fn get_gauss_laguerre_rule(
+  n : Int,
+  alpha : Double,
+) -> QuadRuleCache raise @numeric.NumericError {
+  if n < 1 {
+    raise @numeric.InvalidInput("gauss_laguerre_nodes: n must be >= 1")
+  }
+  if alpha <= -1.0 || !@numeric.is_finite(alpha) {
+    raise @numeric.OutOfRange(
+      "gauss_laguerre_nodes: alpha must be finite and > -1",
+    )
+  }
+  if alpha == 0.0 {
+    let slot = glag_slot(n)
+    if slot >= 0 {
+      match glag_cache.unsafe_get(slot) {
+        Some(rule) => return rule
+        None => {
+          let rule = compute_gauss_laguerre_fixed(n, 0.0)
+          glag_cache.unsafe_set(slot, Some(rule))
+          return rule
+        }
+      }
+    }
+  }
+  compute_gauss_laguerre_fixed(n, alpha)
+}
+
+///|
+/// Generalized Gauss-Laguerre nodes and weights of order `n >= 1` for the weight
+/// `w(x) = x^alpha * exp(-x)` on `[0, +inf)` (`alpha > -1`).
+/// Computed via the Golub-Welsch symmetric tridiagonal Jacobi matrix eigendecomposition.
+pub fn gauss_laguerre_nodes(
+  n : Int,
+  alpha? : Double = 0.0,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError {
+  let rule = get_gauss_laguerre_rule(n, alpha)
+  (fixed_to_array(rule.nodes), fixed_to_array(rule.weights))
 }
 
 ///|
@@ -66,7 +183,9 @@ pub fn gauss_laguerre(
   n : Int,
   alpha? : Double = 0.0,
 ) -> Double raise @numeric.NumericError {
-  let (nodes, weights) = gauss_laguerre_nodes(n, alpha~)
+  let rule = get_gauss_laguerre_rule(n, alpha)
+  let nodes = rule.nodes
+  let weights = rule.weights
   let mut sum = 0.0
   for i = 0; i < n; i = i + 1 {
     sum += weights.unsafe_get(i) * f(nodes.unsafe_get(i))
@@ -75,17 +194,15 @@ pub fn gauss_laguerre(
 }
 
 ///|
-/// Gauss-Hermite nodes and weights of order `n >= 1` for the weight `w(x) = exp(-x^2)` on `(-inf, +inf)`.
-/// Computed via the Golub-Welsch symmetric tridiagonal Jacobi matrix eigendecomposition.
-pub fn gauss_hermite_nodes(
+fn compute_gauss_hermite_fixed(
   n : Int,
-) -> (Array[Double], Array[Double]) raise @numeric.NumericError {
-  if n < 1 {
-    raise @numeric.InvalidInput("gauss_hermite_nodes: n must be >= 1")
-  }
+) -> QuadRuleCache raise @numeric.NumericError {
   let mu0 = @numeric.SQRT_PI
   if n == 1 {
-    return ([0.0], [mu0])
+    return {
+      nodes: FixedArray::make(1, 0.0),
+      weights: FixedArray::make(1, mu0),
+    }
   }
   let jac = @matrix.Matrix::zeros(n, n)
   for k = 0; k + 1 < n; k = k + 1 {
@@ -94,12 +211,15 @@ pub fn gauss_hermite_nodes(
     jac.unsafe_set(k + 1, k, b)
   }
   let eig = @linalg.eigh(jac)
-  let nodes = eig.eigenvalues
+  let ev = eig.eigenvalues
   let vecs = eig.eigenvectors
-  let weights = Array::makei(n, fn(i) {
+  let nodes = FixedArray::make(n, 0.0)
+  let weights = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    nodes.unsafe_set(i, ev.unsafe_get(i))
     let v0 = vecs.unsafe_get(0, i)
-    mu0 * v0 * v0
-  })
+    weights.unsafe_set(i, mu0 * v0 * v0)
+  }
   // Enforce exact anti-symmetry of nodes and symmetry of weights
   let half = n / 2
   for i = 0; i < half; i = i + 1 {
@@ -114,7 +234,38 @@ pub fn gauss_hermite_nodes(
   if (n & 1) == 1 {
     nodes.unsafe_set(half, 0.0)
   }
-  (nodes, weights)
+  { nodes, weights }
+}
+
+///|
+fn get_gauss_hermite_rule(
+  n : Int,
+) -> QuadRuleCache raise @numeric.NumericError {
+  if n < 1 {
+    raise @numeric.InvalidInput("gauss_hermite_nodes: n must be >= 1")
+  }
+  let slot = gh_slot(n)
+  if slot >= 0 {
+    match gh_cache.unsafe_get(slot) {
+      Some(rule) => return rule
+      None => {
+        let rule = compute_gauss_hermite_fixed(n)
+        gh_cache.unsafe_set(slot, Some(rule))
+        return rule
+      }
+    }
+  }
+  compute_gauss_hermite_fixed(n)
+}
+
+///|
+/// Gauss-Hermite nodes and weights of order `n >= 1` for the weight `w(x) = exp(-x^2)` on `(-inf, +inf)`.
+/// Computed via the Golub-Welsch symmetric tridiagonal Jacobi matrix eigendecomposition.
+pub fn gauss_hermite_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError {
+  let rule = get_gauss_hermite_rule(n)
+  (fixed_to_array(rule.nodes), fixed_to_array(rule.weights))
 }
 
 ///|
@@ -123,7 +274,9 @@ pub fn gauss_hermite(
   f : (Double) -> Double,
   n : Int,
 ) -> Double raise @numeric.NumericError {
-  let (nodes, weights) = gauss_hermite_nodes(n)
+  let rule = get_gauss_hermite_rule(n)
+  let nodes = rule.nodes
+  let weights = rule.weights
   let mut sum = 0.0
   for i = 0; i < n; i = i + 1 {
     sum += weights.unsafe_get(i) * f(nodes.unsafe_get(i))
@@ -132,38 +285,82 @@ pub fn gauss_hermite(
 }
 
 ///|
+fn compute_clenshaw_curtis_fixed(n : Int) -> QuadRuleCache {
+  if n == 1 {
+    return {
+      nodes: FixedArray::make(1, 0.0),
+      weights: FixedArray::make(1, 2.0),
+    }
+  }
+  let m = n - 1
+  let mf = m.to_double()
+  let nodes = FixedArray::make(n, 0.0)
+  let weights = FixedArray::make(n, 0.0)
+  let half_m = m / 2
+  let inv_mf = 1.0 / mf
+  let pi_over_m = @numeric.PI * inv_mf
+  // Exploit exact symmetry x_{m-k} = -x_k, w_{m-k} = w_k and 3-term Chebyshev recurrence
+  for k = 0; k <= half_m; k = k + 1 {
+    let theta = k.to_double() * pi_over_m
+    let c1 = @math.cos(theta)
+    let c2 = 2.0 * c1 * c1 - 1.0
+    let two_c2 = 2.0 * c2
+    nodes.unsafe_set(k, -c1)
+    nodes.unsafe_set(m - k, c1)
+    let mut s = 0.0
+    let mut c_prev = 1.0
+    let mut c_curr = c2
+    for j = 1; j <= half_m; j = j + 1 {
+      let bj = if 2 * j == m { 1.0 } else { 2.0 }
+      let fj = j.to_double()
+      s += bj * c_curr / (4.0 * fj * fj - 1.0)
+      let c_next = two_c2 * c_curr - c_prev
+      c_prev = c_curr
+      c_curr = c_next
+    }
+    let ck = if k == 0 { 1.0 } else { 2.0 }
+    let wk = ck * (1.0 - s) * inv_mf
+    weights.unsafe_set(k, wk)
+    weights.unsafe_set(m - k, wk)
+  }
+  // Exact endpoints and center
+  nodes.unsafe_set(0, -1.0)
+  nodes.unsafe_set(m, 1.0)
+  if (m & 1) == 0 {
+    nodes.unsafe_set(half_m, 0.0)
+  }
+  { nodes, weights }
+}
+
+///|
+fn get_clenshaw_curtis_rule(
+  n : Int,
+) -> QuadRuleCache raise @numeric.NumericError {
+  if n < 1 {
+    raise @numeric.InvalidInput("clenshaw_curtis_nodes: n must be >= 1")
+  }
+  let slot = cc_slot(n)
+  if slot >= 0 {
+    match cc_cache.unsafe_get(slot) {
+      Some(rule) => return rule
+      None => {
+        let rule = compute_clenshaw_curtis_fixed(n)
+        cc_cache.unsafe_set(slot, Some(rule))
+        return rule
+      }
+    }
+  }
+  compute_clenshaw_curtis_fixed(n)
+}
+
+///|
 /// Clenshaw-Curtis quadrature nodes and weights of order `n >= 1` on `[-1, 1]`.
 /// Nodes are the Chebyshev extrema `x_k = -cos(k * pi / (n - 1))` ordered ascending from `-1` to `+1`.
 pub fn clenshaw_curtis_nodes(
   n : Int,
 ) -> (Array[Double], Array[Double]) raise @numeric.NumericError {
-  if n < 1 {
-    raise @numeric.InvalidInput("clenshaw_curtis_nodes: n must be >= 1")
-  }
-  if n == 1 {
-    return ([0.0], [2.0])
-  }
-  let m = n - 1
-  let mf = m.to_double()
-  let nodes = Array::make(n, 0.0)
-  let weights = Array::make(n, 0.0)
-  let half_m = m / 2
-  for k = 0; k < n; k = k + 1 {
-    let theta = k.to_double() * @numeric.PI / mf
-    nodes.unsafe_set(k, -@math.cos(theta))
-    let mut s = 0.0
-    for j = 1; j <= half_m; j = j + 1 {
-      let bj = if 2 * j == m { 1.0 } else { 2.0 }
-      let fj = j.to_double()
-      s += bj * @math.cos(2.0 * fj * theta) / (4.0 * fj * fj - 1.0)
-    }
-    let ck = if k == 0 || k == m { 1.0 } else { 2.0 }
-    weights.unsafe_set(k, ck * (1.0 - s) / mf)
-  }
-  // Exact endpoints
-  nodes.unsafe_set(0, -1.0)
-  nodes.unsafe_set(m, 1.0)
-  (nodes, weights)
+  let rule = get_clenshaw_curtis_rule(n)
+  (fixed_to_array(rule.nodes), fixed_to_array(rule.weights))
 }
 
 ///|
@@ -174,7 +371,9 @@ pub fn clenshaw_curtis(
   b : Double,
   n : Int,
 ) -> Double raise @numeric.NumericError {
-  let (nodes, weights) = clenshaw_curtis_nodes(n)
+  let rule = get_clenshaw_curtis_rule(n)
+  let nodes = rule.nodes
+  let weights = rule.weights
   let mid = 0.5 * (a + b)
   let half = 0.5 * (b - a)
   let mut sum = 0.0
@@ -318,10 +517,10 @@ fn push_orbit_d(
 ///   `86` (L=15), `110` (L=17), `146` (L=19), `170` (L=21), `194` (L=23).
 ///
 /// Weights sum to `4 * pi` so `sum(p.weight * f(p.x, p.y, p.z)) = int_{S^2} f dOmega`.
-pub fn lebedev_grid(
+fn build_lebedev_points(
   order : Int,
 ) -> Array[LebedevPoint] raise @numeric.NumericError {
-  let pts : Array[LebedevPoint] = []
+  let pts : Array[LebedevPoint] = Array(capacity=order)
   match order {
     6 => {
       // L = 3: A1(6)
@@ -470,17 +669,76 @@ pub fn lebedev_grid(
 }
 
 ///|
+fn get_lebedev_soa(order : Int) -> LebedevSoa raise @numeric.NumericError {
+  let slot = lebedev_slot(order)
+  if slot < 0 {
+    raise @numeric.InvalidInput(
+      "lebedev_grid: unsupported order \{order}; supported orders are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194",
+    )
+  }
+  match lebedev_soa_cache.unsafe_get(slot) {
+    Some(soa) => soa
+    None => {
+      let pts = build_lebedev_points(order)
+      let n = pts.length()
+      let xs = FixedArray::make(n, 0.0)
+      let ys = FixedArray::make(n, 0.0)
+      let zs = FixedArray::make(n, 0.0)
+      let ws = FixedArray::make(n, 0.0)
+      for i = 0; i < n; i = i + 1 {
+        let p = pts.unsafe_get(i)
+        xs.unsafe_set(i, p.x)
+        ys.unsafe_set(i, p.y)
+        zs.unsafe_set(i, p.z)
+        ws.unsafe_set(i, p.weight)
+      }
+      let soa : LebedevSoa = { xs, ys, zs, ws }
+      lebedev_soa_cache.unsafe_set(slot, Some(soa))
+      soa
+    }
+  }
+}
+
+///|
+/// Returns an exact octahedral-symmetric Lebedev spherical quadrature grid on the unit sphere `S^2`.
+///
+/// Supported point counts `order` (with exact spherical harmonic degree `L`):
+/// - `6` (L=3), `14` (L=5), `26` (L=7), `38` (L=9), `50` (L=11), `74` (L=13),
+///   `86` (L=15), `110` (L=17), `146` (L=19), `170` (L=21), `194` (L=23).
+///
+/// Weights sum to `4 * pi` so `sum(p.weight * f(p.x, p.y, p.z)) = int_{S^2} f dOmega`.
+pub fn lebedev_grid(
+  order : Int,
+) -> Array[LebedevPoint] raise @numeric.NumericError {
+  let soa = get_lebedev_soa(order)
+  let n = soa.xs.length()
+  Array::makei(n, fn(i) {
+    {
+      x: soa.xs.unsafe_get(i),
+      y: soa.ys.unsafe_get(i),
+      z: soa.zs.unsafe_get(i),
+      weight: soa.ws.unsafe_get(i),
+    }
+  })
+}
+
+///|
 /// Integrates a scalar function `f(x, y, z)` over the unit sphere `S^2` using a Lebedev grid
 /// of the specified `order` (default `110`, exact up to spherical harmonic degree `L = 17`).
 pub fn integrate_sphere_lebedev(
   f : (Double, Double, Double) -> Double,
   order? : Int = 110,
 ) -> Double raise @numeric.NumericError {
-  let grid = lebedev_grid(order)
+  let soa = get_lebedev_soa(order)
+  let xs = soa.xs
+  let ys = soa.ys
+  let zs = soa.zs
+  let ws = soa.ws
+  let n = xs.length()
   let mut sum = 0.0
-  for i = 0; i < grid.length(); i = i + 1 {
-    let p = grid.unsafe_get(i)
-    sum += p.weight * f(p.x, p.y, p.z)
+  for i = 0; i < n; i = i + 1 {
+    sum += ws.unsafe_get(i) *
+      f(xs.unsafe_get(i), ys.unsafe_get(i), zs.unsafe_get(i))
   }
   sum
 }

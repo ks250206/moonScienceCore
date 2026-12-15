@@ -46,3 +46,14 @@ test "stats: Spearman, Multiple OLS, Mann-Whitney U, KS 2-sample, F-CDF, and KDE
     assert_true((dens[gi] - exact * norm).abs() < 1.0e-13)
   }
 }
+
+///|
+test "kde_1d propagates NaN safely without corrupting grid bounds" {
+  let d1 = @stats.kde_1d([0.0, 0.0 / 0.0, 1.0], [0.0, 0.5, 1.0], bandwidth=0.5)
+  assert_eq(d1.length(), 3)
+  assert_true(d1[0] != d1[0])
+  let d2 = @stats.kde_1d([0.0, 1.0, 2.0], [0.0, 0.0 / 0.0, 2.0], bandwidth=0.5)
+  assert_true(@numeric.is_finite(d2[0]))
+  assert_true(d2[1] != d2[1])
+  assert_true(@numeric.is_finite(d2[2]))
+}

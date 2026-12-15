@@ -264,7 +264,8 @@ fn lu_factor_raw(
 
 ///|
 /// Row-major multi-RHS triangular solve `L * U * X = P * B` on a packed `lu_raw` buffer.
-/// Solves all `k` columns simultaneously in unit-stride row-major sweeps with zero per-column allocations.
+/// Uses Level-3 blocked TRSM (`nb = 32`) via `@matrix.dgemm_raw` when `n >= 64 && k >= 16`,
+/// and unit-stride row-major 4-way unrolled sweeps for smaller sizes.
 fn lu_solve_multi_raw(
   lu_raw : FixedArray[Double],
   perm : Array[Int],
@@ -272,6 +273,123 @@ fn lu_solve_multi_raw(
   x_raw : FixedArray[Double],
   k : Int,
 ) -> Unit raise @numeric.NumericError {
+  if n >= 64 && k >= 16 {
+    let nb = 32
+    let blk_a = FixedArray::make(n * nb, 0.0)
+    let blk_x = FixedArray::make(nb * k, 0.0)
+    let upd = FixedArray::make(n * k, 0.0)
+    // Blocked forward substitution: L * Y = X_permuted (L has unit diagonal)
+    let mut k0 = 0
+    while k0 < n {
+      let k_end = if k0 + nb < n { k0 + nb } else { n }
+      let kb = k_end - k0
+      for i = k0 + 1; i < k_end; i = i + 1 {
+        let ri_lu = i * n
+        let ri_x = i * k
+        for p = k0; p < i; p = p + 1 {
+          let lip = lu_raw.unsafe_get(ri_lu + p)
+          if lip != 0.0 {
+            let rp_x = p * k
+            let mut j = 0
+            while j + 3 < k {
+              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+              x_raw.unsafe_set(ri_x + j + 1, x_raw.unsafe_get(ri_x + j + 1) - lip * x_raw.unsafe_get(rp_x + j + 1))
+              x_raw.unsafe_set(ri_x + j + 2, x_raw.unsafe_get(ri_x + j + 2) - lip * x_raw.unsafe_get(rp_x + j + 2))
+              x_raw.unsafe_set(ri_x + j + 3, x_raw.unsafe_get(ri_x + j + 3) - lip * x_raw.unsafe_get(rp_x + j + 3))
+              j += 4
+            }
+            while j < k {
+              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+              j += 1
+            }
+          }
+        }
+      }
+      if k_end < n {
+        let rem = n - k_end
+        for i = 0; i < rem; i = i + 1 {
+          let src = (k_end + i) * n + k0
+          let dst = i * kb
+          for p = 0; p < kb; p = p + 1 {
+            blk_a.unsafe_set(dst + p, lu_raw.unsafe_get(src + p))
+          }
+        }
+        let x_src_base = k0 * k
+        let x_cnt = kb * k
+        for idx = 0; idx < x_cnt; idx = idx + 1 {
+          blk_x.unsafe_set(idx, x_raw.unsafe_get(x_src_base + idx))
+        }
+        @matrix.dgemm_raw(rem, k, kb, 1.0, blk_a, blk_x, 0.0, upd)
+        let x_dst_base = k_end * k
+        let u_cnt = rem * k
+        for idx = 0; idx < u_cnt; idx = idx + 1 {
+          x_raw.unsafe_set(
+            x_dst_base + idx,
+            x_raw.unsafe_get(x_dst_base + idx) - upd.unsafe_get(idx),
+          )
+        }
+      }
+      k0 += nb
+    }
+    // Blocked backward substitution: U * X = Y
+    let mut b_end = n
+    while b_end > 0 {
+      let b0 = if b_end - nb > 0 { b_end - nb } else { 0 }
+      let kb = b_end - b0
+      for i = b_end - 1; i >= b0; i = i - 1 {
+        let ri_lu = i * n
+        let ri_x = i * k
+        for p = i + 1; p < b_end; p = p + 1 {
+          let uip = lu_raw.unsafe_get(ri_lu + p)
+          if uip != 0.0 {
+            let rp_x = p * k
+            let mut j = 0
+            while j + 3 < k {
+              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
+              x_raw.unsafe_set(ri_x + j + 1, x_raw.unsafe_get(ri_x + j + 1) - uip * x_raw.unsafe_get(rp_x + j + 1))
+              x_raw.unsafe_set(ri_x + j + 2, x_raw.unsafe_get(ri_x + j + 2) - uip * x_raw.unsafe_get(rp_x + j + 2))
+              x_raw.unsafe_set(ri_x + j + 3, x_raw.unsafe_get(ri_x + j + 3) - uip * x_raw.unsafe_get(rp_x + j + 3))
+              j += 4
+            }
+            while j < k {
+              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
+              j += 1
+            }
+          }
+        }
+        let diag = lu_raw.unsafe_get(ri_lu + i)
+        if diag.abs() <= 1.0e-300 {
+          raise @numeric.SingularMatrix("lu_solve_multi: zero diagonal in U")
+        }
+        let inv_d = 1.0 / diag
+        for j = 0; j < k; j = j + 1 {
+          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) * inv_d)
+        }
+      }
+      if b0 > 0 {
+        for i = 0; i < b0; i = i + 1 {
+          let src = i * n + b0
+          let dst = i * kb
+          for p = 0; p < kb; p = p + 1 {
+            blk_a.unsafe_set(dst + p, lu_raw.unsafe_get(src + p))
+          }
+        }
+        let x_src_base = b0 * k
+        let x_cnt = kb * k
+        for idx = 0; idx < x_cnt; idx = idx + 1 {
+          blk_x.unsafe_set(idx, x_raw.unsafe_get(x_src_base + idx))
+        }
+        @matrix.dgemm_raw(b0, k, kb, 1.0, blk_a, blk_x, 0.0, upd)
+        let u_cnt = b0 * k
+        for idx = 0; idx < u_cnt; idx = idx + 1 {
+          x_raw.unsafe_set(idx, x_raw.unsafe_get(idx) - upd.unsafe_get(idx))
+        }
+      }
+      b_end = b0
+    }
+    ignore(perm)
+    return
+  }
   // Forward substitution: L * Y = X_permuted (L has unit diagonal)
   for i = 1; i < n; i = i + 1 {
     let ri_lu = i * n
@@ -761,7 +879,8 @@ pub fn cholesky_solve(
 
 ///|
 /// Reduced Householder QR decomposition `A = Q * R` for `m x n` matrix.
-/// Uses row-major loop-inverted Householder QR in `O(m * min(m, n))` memory.
+/// Uses Level-3 Compact-WY blocked Householder QR (`nb = 32`) via `@matrix.dgemm_raw`
+/// when `m >= 64 && n >= 64`, and row-major unblocked Householder QR for smaller sizes.
 pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
@@ -771,6 +890,227 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
   let vs : Array[FixedArray[Double]] = Array::make(k_min, FixedArray::make(0, 0.0))
   let betas = FixedArray::make(k_min, 0.0)
   let w = FixedArray::make(if n > k_min { n } else { k_min }, 0.0)
+  if m >= 64 && n >= 64 {
+    let nb = 32
+    let max_cols = if n > k_min { n } else { k_min }
+    let y_buf = FixedArray::make(m * nb, 0.0)
+    let yt_buf = FixedArray::make(nb * m, 0.0)
+    let t_buf = FixedArray::make(nb * nb, 0.0)
+    let tt_buf = FixedArray::make(nb * nb, 0.0)
+    let a_sub = FixedArray::make(m * max_cols, 0.0)
+    let w1 = FixedArray::make(nb * max_cols, 0.0)
+    let w2 = FixedArray::make(nb * max_cols, 0.0)
+    let upd = FixedArray::make(m * max_cols, 0.0)
+    let z_tmp = FixedArray::make(nb, 0.0)
+    // Forward blocked Compact-WY factorization
+    let mut k0 = 0
+    while k0 < k_min {
+      let k_end = if k0 + nb < k_min { k0 + nb } else { k_min }
+      let kb = k_end - k0
+      let len = m - k0
+      // 1. Panel Householder factorization on columns [k0..k_end)
+      for k = k0; k < k_end; k = k + 1 {
+        let mut norm_sq = 0.0
+        for i = k; i < m; i = i + 1 {
+          let v = r_raw.unsafe_get(i * n + k)
+          norm_sq += v * v
+        }
+        let norm = norm_sq.sqrt()
+        if norm == 0.0 {
+          continue
+        }
+        let x0 = r_raw.unsafe_get(k * n + k)
+        let sign = if x0 >= 0.0 { 1.0 } else { -1.0 }
+        let u0 = x0 + sign * norm
+        let v_len = m - k
+        let v = FixedArray::make(v_len, 0.0)
+        v.unsafe_set(0, 1.0)
+        let mut v_norm_sq = 1.0
+        for i = 1; i < v_len; i = i + 1 {
+          let vi = r_raw.unsafe_get((k + i) * n + k) / u0
+          v.unsafe_set(i, vi)
+          v_norm_sq += vi * vi
+        }
+        let beta = 2.0 / v_norm_sq
+        vs[k] = v
+        betas.unsafe_set(k, beta)
+        // Apply reflector only to panel columns [k..k_end)
+        for j = k; j < k_end; j = j + 1 {
+          w.unsafe_set(j, 0.0)
+        }
+        for i = 0; i < v_len; i = i + 1 {
+          let vi = v.unsafe_get(i)
+          let ri = (k + i) * n
+          for j = k; j < k_end; j = j + 1 {
+            w.unsafe_set(j, w.unsafe_get(j) + vi * r_raw.unsafe_get(ri + j))
+          }
+        }
+        for j = k; j < k_end; j = j + 1 {
+          w.unsafe_set(j, w.unsafe_get(j) * beta)
+        }
+        for i = 0; i < v_len; i = i + 1 {
+          let vi = v.unsafe_get(i)
+          let ri = (k + i) * n
+          for j = k; j < k_end; j = j + 1 {
+            r_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j))
+          }
+        }
+      }
+      // 2. Trailing update R[k0:m, k_end:n] <- (I - Y * T^T * Y^T) * R[k0:m, k_end:n]
+      if k_end < n {
+        let rem_n = n - k_end
+        // Build Y (len x kb) and Y^T (kb x len)
+        let y_cnt = len * kb
+        for idx = 0; idx < y_cnt; idx = idx + 1 {
+          y_buf.unsafe_set(idx, 0.0)
+          yt_buf.unsafe_set(idx, 0.0)
+        }
+        let t_cnt = kb * kb
+        for idx = 0; idx < t_cnt; idx = idx + 1 {
+          t_buf.unsafe_set(idx, 0.0)
+        }
+        for j = 0; j < kb; j = j + 1 {
+          let beta_j = betas.unsafe_get(k0 + j)
+          if beta_j == 0.0 {
+            continue
+          }
+          let vj = vs[k0 + j]
+          let v_len = m - (k0 + j)
+          for i = 0; i < v_len; i = i + 1 {
+            let val = vj.unsafe_get(i)
+            y_buf.unsafe_set((j + i) * kb + j, val)
+            yt_buf.unsafe_set(j * len + (j + i), val)
+          }
+          // z[0..j-1] = -beta_j * Y[:, 0..j-1]^T * v_j
+          for r = 0; r < j; r = r + 1 {
+            let mut dot = 0.0
+            let yr_off = r * len + j
+            for i = 0; i < v_len; i = i + 1 {
+              dot += yt_buf.unsafe_get(yr_off + i) * vj.unsafe_get(i)
+            }
+            z_tmp.unsafe_set(r, -beta_j * dot)
+          }
+          // T[0..j-1, j] = T[0..j-1, 0..j-1] * z[0..j-1]
+          for r = 0; r < j; r = r + 1 {
+            let mut s = 0.0
+            let tr_off = r * kb
+            for c = r; c < j; c = c + 1 {
+              s += t_buf.unsafe_get(tr_off + c) * z_tmp.unsafe_get(c)
+            }
+            t_buf.unsafe_set(tr_off + j, s)
+          }
+          t_buf.unsafe_set(j * kb + j, beta_j)
+        }
+        // Transpose T -> T^T
+        for r = 0; r < kb; r = r + 1 {
+          for c = 0; c < kb; c = c + 1 {
+            tt_buf.unsafe_set(c * kb + r, t_buf.unsafe_get(r * kb + c))
+          }
+        }
+        // Pack R[k0:m, k_end:n] into a_sub (len x rem_n)
+        for i = 0; i < len; i = i + 1 {
+          let src = (k0 + i) * n + k_end
+          let dst = i * rem_n
+          for j = 0; j < rem_n; j = j + 1 {
+            a_sub.unsafe_set(dst + j, r_raw.unsafe_get(src + j))
+          }
+        }
+        @matrix.dgemm_raw(kb, rem_n, len, 1.0, yt_buf, a_sub, 0.0, w1)
+        @matrix.dgemm_raw(kb, rem_n, kb, 1.0, tt_buf, w1, 0.0, w2)
+        @matrix.dgemm_raw(len, rem_n, kb, 1.0, y_buf, w2, 0.0, upd)
+        for i = 0; i < len; i = i + 1 {
+          let dst = (k0 + i) * n + k_end
+          let src = i * rem_n
+          for j = 0; j < rem_n; j = j + 1 {
+            r_raw.unsafe_set(dst + j, r_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+          }
+        }
+      }
+      k0 += nb
+    }
+    // Backward Compact-WY accumulation of thin Q (m x k_min)
+    let q = @matrix.Matrix::zeros(m, k_min)
+    let q_raw = q.raw_data()
+    for k = 0; k < k_min; k = k + 1 {
+      q_raw.unsafe_set(k * k_min + k, 1.0)
+    }
+    let mut b_end = k_min
+    while b_end > 0 {
+      let b0 = if b_end - nb > 0 { b_end - nb } else { 0 }
+      let kb = b_end - b0
+      let len = m - b0
+      let rem_q = k_min - b0
+      // Build Y (len x kb), Y^T (kb x len), and T (kb x kb)
+      let y_cnt = len * kb
+      for idx = 0; idx < y_cnt; idx = idx + 1 {
+        y_buf.unsafe_set(idx, 0.0)
+        yt_buf.unsafe_set(idx, 0.0)
+      }
+      let t_cnt = kb * kb
+      for idx = 0; idx < t_cnt; idx = idx + 1 {
+        t_buf.unsafe_set(idx, 0.0)
+      }
+      for j = 0; j < kb; j = j + 1 {
+        let beta_j = betas.unsafe_get(b0 + j)
+        if beta_j == 0.0 {
+          continue
+        }
+        let vj = vs[b0 + j]
+        let v_len = m - (b0 + j)
+        for i = 0; i < v_len; i = i + 1 {
+          let val = vj.unsafe_get(i)
+          y_buf.unsafe_set((j + i) * kb + j, val)
+          yt_buf.unsafe_set(j * len + (j + i), val)
+        }
+        for r = 0; r < j; r = r + 1 {
+          let mut dot = 0.0
+          let yr_off = r * len + j
+          for i = 0; i < v_len; i = i + 1 {
+            dot += yt_buf.unsafe_get(yr_off + i) * vj.unsafe_get(i)
+          }
+          z_tmp.unsafe_set(r, -beta_j * dot)
+        }
+        for r = 0; r < j; r = r + 1 {
+          let mut s = 0.0
+          let tr_off = r * kb
+          for c = r; c < j; c = c + 1 {
+            s += t_buf.unsafe_get(tr_off + c) * z_tmp.unsafe_get(c)
+          }
+          t_buf.unsafe_set(tr_off + j, s)
+        }
+        t_buf.unsafe_set(j * kb + j, beta_j)
+      }
+      // Pack Q[b0:m, b0:k_min] into a_sub (len x rem_q)
+      for i = 0; i < len; i = i + 1 {
+        let src = (b0 + i) * k_min + b0
+        let dst = i * rem_q
+        for j = 0; j < rem_q; j = j + 1 {
+          a_sub.unsafe_set(dst + j, q_raw.unsafe_get(src + j))
+        }
+      }
+      // Q_sub <- Q_sub - Y * (T * (Y^T * Q_sub))
+      @matrix.dgemm_raw(kb, rem_q, len, 1.0, yt_buf, a_sub, 0.0, w1)
+      @matrix.dgemm_raw(kb, rem_q, kb, 1.0, t_buf, w1, 0.0, w2)
+      @matrix.dgemm_raw(len, rem_q, kb, 1.0, y_buf, w2, 0.0, upd)
+      for i = 0; i < len; i = i + 1 {
+        let dst = (b0 + i) * k_min + b0
+        let src = i * rem_q
+        for j = 0; j < rem_q; j = j + 1 {
+          q_raw.unsafe_set(dst + j, q_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+        }
+      }
+      b_end = b0
+    }
+    let r = @matrix.Matrix::zeros(k_min, n)
+    let r_out_raw = r.raw_data()
+    for i = 0; i < k_min; i = i + 1 {
+      let ri = i * n
+      for j = i; j < n; j = j + 1 {
+        r_out_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j))
+      }
+    }
+    return { q, r }
+  }
   for k = 0; k < k_min; k = k + 1 {
     let mut norm_sq = 0.0
     for i = k; i < m; i = i + 1 {
