@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/io`
 
-`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）と、`@tensor.Tensor`・`@matrix.Matrix`・`@matrix.ComplexMatrix` を `numpy.save` / `numpy.load` と 100% バイト互換に読み書きする **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）を提供します。
+`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）、汎用科学 XY・多列 ASCII データパーサ（`parse_xy_columns`, `parse_numeric_columns`）、および `@tensor.Tensor`・`@matrix.Matrix`・`@matrix.ComplexMatrix` を `numpy.save` / `numpy.load` と 100% バイト互換に読み書きする **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）を提供します。
 
 ## 対応ターゲット・対応 OS
 
@@ -25,6 +25,13 @@ import { Aside } from '@astrojs/starlight/components';
 - **単一パススキャナ:** 中間行配列を作らずインデックス走査で処理。`\n` / `\r\n`、空行、先頭空白付きコメント行を自動スキップします。
 - **RFC-4180 クォート対応:** 二重引用符内の区切り文字や改行を正しく認識し、ヘッダ文字列中の `""` エスケープを復元します。
 - **数値パーサ:** 有効桁 15 桁以下・指数 `[-22, 22]` に対して単一丸め IEEE-754 高速パスを適用し、高精度や極端な指数では `@string.parse_double` へフォールバックします。`nan`/`NaN`/`NAN`、`inf`/`Inf`/`INF`、`+inf`/`+Inf`/`+INF`、`-inf`/`-Inf`/`-INF` にも対応します。
+
+### 汎用科学 XY・多列 ASCII パーサ
+
+- **区切り文字の自動判定と連続空白の縮約:** `\r\n`・`\n`・`\r` の改行コードに対応し、カンマ（`,`）・セミコロン（`;`）・タブ（`\t`）・任意空白を自動処理します。`,` や `;` の明示的区切り文字では途中の空セルが保持されます（行末の単一末尾区切り文字は無視）。一方、行内に `,` も `;` も含まれない場合は連続する空白・タブが 1 つの区切りとして縮約されるため、TSV の空フィールド（`\t\t`）は空列として保持されません（空セルの厳密な保持が必要な場合は `parse_csv_matrix` / `parse_csv_table` に `delimiter='\t'` を指定してください）。
+- **測定装置ファイル耐性と数値のみのメタデータ行:** 先頭 UTF-8 BOM、空行、`#` / `!` / `;` / `//` で始まるコメント行、および非数値ヘッダ／フッタ行（`NaN`・`±Inf` を含む行も対象）を自動的にスキップします。`parse_numeric_columns` は有効な全数値行の中から**最頻（modal）列数**を選択する（同率時は大きい列数を優先）ため、3 列データの先頭や末尾に置かれた `"2 3"` のような列数の異なる数値メタデータ行を自動的に除外します。`parse_xy_columns` では `x_col` と `y_col` の両方が有限数値として解釈できる数値メタデータ行もデータ行として採用されます。
+- **数値表記:** 標準的な IEEE-754 小数点表記（`.`）および `e`/`E` 指数表記に対応します。Fortran の `D`/`d` 指数表記（例: `1.0D-3`）や欧州式小数カンマ（例: `1,23`）には対応していません。
+- **行順序の厳密保持:** ファイル内のデータ行順序をそのまま保持し、暗黙のソートは一切行いません。
 
 ### NumPy `.npy` バイナリ仕様
 
@@ -93,7 +100,7 @@ pub(all) suberror NumericError {
 
 | バリアント | `io` での発生条件 |
 | :--- | :--- |
-| `InvalidInput(String)` | `parse_csv_matrix` / `parse_csv_table` での浮動小数点パース失敗や数値行不在、`decode_npy_*` でのマジックバイト不正（`\x93NUMPY` 不一致）・未対応バージョン・ヘッダ／ペイロード途中終了・ヘッダ 16 MiB 超過・`descr` / `shape` 欠損・未対応 dtype。 |
+| `InvalidInput(String)` | `parse_csv_matrix` / `parse_csv_table` での浮動小数点パース失敗や数値行不在、`parse_xy_columns` / `parse_numeric_columns` での負の列インデックス・`min_cols < 1`・有効な有限数値行の不在、`decode_npy_*` でのマジックバイト不正（`\x93NUMPY` 不一致）・未対応バージョン・ヘッダ／ペイロード途中終了・ヘッダ 16 MiB 超過・`descr` / `shape` 欠損・未対応 dtype。 |
 | `InvalidDimension(String)` | `parse_csv_matrix` の行間列数不一致、`parse_csv_table` のヘッダ列数との不一致、`format_csv_matrix` の `headers.length() != m.cols()`、`decode_npy_*` の負次元・要素数 $2^{28}$ 超過、および `decode_npy_matrix` / `decode_npy_complex_matrix` での非 2 次元・非正次元。 |
 
 ---
@@ -194,6 +201,56 @@ pub fn format_csv_matrix(
 ```moonbit
 let m = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
 let out = @io.format_csv_matrix(m, headers=["a", "b"])
+```
+
+---
+
+### 科学 XY・多列 ASCII パーサ
+
+#### `parse_xy_columns`
+
+```moonbit
+pub fn parse_xy_columns(
+  text : String,
+  x_col? : Int = 0,
+  y_col? : Int = 1,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+汎用科学 ASCII テキスト（CSV・TSV・セミコロン区切り・空白区切り）から 2 本の有限数値列 `(x, y)` を抽出します。`\r\n`・`\n`・`\r` の改行に対応し、空行、`#` / `!` / `;` / `//` で始まるコメント行、および非数値ヘッダ行（`x_col` または `y_col` が欠損しているか有限な `Double` として解釈できない行）をスキップします。暗黙のソートは行わず、ファイル内の行順序をそのまま保持します。標準 IEEE 小数表記および `e`/`E` 指数表記に対応します（Fortran `D` 指数・欧州式小数カンマ非対応）。`,` や `;` を含まない行では連続空白・タブが 1 区切りに縮約されるため TSV の空フィールドは保持されず、また `x_col`・`y_col` の両方に有限数値を持つ数値のみのメタデータ行はデータ行として含まれます。
+
+- **引数:**
+  - `text`: 入力 ASCII テキスト。
+  - `x_col` *（既定値 `0`）*: `x` 配列として抽出する 0 始まりの列インデックス（`>= 0`）。
+  - `y_col` *（既定値 `1`）*: `y` 配列として抽出する 0 始まりの列インデックス（`>= 0`）。
+- **戻り値:** 入力行順序を保持した有限 `Double` 配列タプル `(xs, ys)`。
+- **送出エラー:** `x_col < 0` または `y_col < 0` の場合、あるいは有効な有限数値行が 1 行も得られない場合に `@numeric.InvalidInput`。
+
+```moonbit
+let scan = "# FTIR transmittance\nwavenumber;sample;T\n4000.0;A;0.92\n3500.0;A;0.85\n"
+let (wavenumber, transmittance) = @io.parse_xy_columns(scan, x_col=0, y_col=2)
+```
+
+#### `parse_numeric_columns`
+
+```moonbit
+pub fn parse_numeric_columns(
+  text : String,
+  min_cols? : Int = 2,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+多列の数値 ASCII テキストを列優先配列（`result[col][row]`）としてパースします。カンマ・セミコロン・タブ・任意空白の区切り文字および `\r\n`・`\n`・`\r` 改行に対応し、空行、コメント行（`#`, `!`, `;`, `//`）、非数値ヘッダ／フッタ行をスキップしつつ入力行順序を厳密に保持します。すべての列が有限 `Double`（標準 IEEE 小数・`e`/`E` 指数表記。Fortran `D` 指数・欧州式小数カンマ非対応）かつ `min_cols` 列以上である候補行をすべて解析したうえで、**最頻（modal）列数** `best_k`（同率時はより大きい `best_k` を優先）を選択し、`best_k` 列の行をファイル順に出力します。これにより、3 列データに先行する `"2 3"` のような列数の異なる数値メタデータ行は自動的に除外されます。`,` も `;` も含まない行では連続空白・タブが 1 区切りへ縮約されます（TSV の空フィールドは保持されません）。
+
+- **引数:**
+  - `text`: 入力多列 ASCII テキスト。
+  - `min_cols` *（既定値 `2`）*: 1 行あたりに必要な最小有限数値列数（`>= 1`）。
+- **戻り値:** `result[c][r]` が列 `c`・行 `r` を表す列優先配列 `Array[Array[Double]]`。
+- **送出エラー:** `min_cols < 1` の場合、または有効な数値行が 1 行も見つからない場合に `@numeric.InvalidInput`。
+
+```moonbit
+let data = "# multi-channel trace\nt  ch1  ch2\n0.0  1.2  3.4\n0.5  2.1  4.8\n"
+let cols = @io.parse_numeric_columns(data) // cols[0] = t, cols[1] = ch1, cols[2] = ch2
 ```
 
 ---

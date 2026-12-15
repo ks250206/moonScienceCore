@@ -1,10 +1,6 @@
 ///|
 test "Periodic KD-Tree knn and radius_search (unit cube)" {
-  let pts = [
-    [0.05, 0.05, 0.05],
-    [0.95, 0.05, 0.05],
-    [0.5, 0.5, 0.5],
-  ]
+  let pts = [[0.05, 0.05, 0.05], [0.95, 0.05, 0.05], [0.5, 0.5, 0.5]]
   let tree = @spatial.KdTree::new(pts, boxsize=@spatial.BoxSize::Uniform(1.0))
   let nn = tree.knn([0.05, 0.05, 0.05], 2)
   assert_eq(nn.length(), 2)
@@ -38,12 +34,13 @@ test "2D Convex Hull, Delaunay Triangulation, and Voronoi Diagram" {
 ///|
 test "spatial: KdTree::from_flat & radius_search_indices parity with periodic radius_search" {
   let raw : FixedArray[Double] = [
-    0.2, 0.2, 0.2,
-    9.8, 0.2, 0.2,
-    5.0, 5.0, 5.0,
-    0.2, 9.7, 0.2,
+    0.2, 0.2, 0.2, 9.8, 0.2, 0.2, 5.0, 5.0, 5.0, 0.2, 9.7, 0.2,
   ]
-  let tree = @spatial.KdTree::from_flat(raw, 3, boxsize=@spatial.BoxSize::Uniform(10.0))
+  let tree = @spatial.KdTree::from_flat(
+    raw,
+    3,
+    boxsize=@spatial.BoxSize::Uniform(10.0),
+  )
   let idxs = tree.radius_search_indices([0.1, 0.1, 0.1], 1.0)
   let sorted_hits = tree.radius_search([0.1, 0.1, 0.1], 1.0)
   assert_eq(idxs.length(), sorted_hits.length())

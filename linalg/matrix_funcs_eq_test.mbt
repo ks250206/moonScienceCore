@@ -87,10 +87,7 @@ test "logm SPD, orthogonal-perturbed, and general non-symmetric matrices" {
   assert_mat_close(@linalg.expm(l_op), orth_pert, 1.0e-11)
 
   // 5. Complex-conjugate eigenvalues extremely close to the negative real axis (cancellation-safe sqrt)
-  let near_neg = @matrix.Matrix::from_rows([
-    [-1.0, -1.0e-8],
-    [1.0e-8, -1.0],
-  ])
+  let near_neg = @matrix.Matrix::from_rows([[-1.0, -1.0e-8], [1.0e-8, -1.0]])
   let l_near = @linalg.logm(near_neg)
   assert_mat_close(@linalg.expm(l_near), near_neg, 1.0e-11)
 }
@@ -107,7 +104,11 @@ test "polar and polar_complex decompositions" {
   ])
   let (u_t, p_t) = @linalg.polar(a_tall)
   assert_mat_close(u_t.mat_mul(p_t), a_tall, 1.0e-12)
-  assert_mat_close(u_t.transpose().mat_mul(u_t), @matrix.Matrix::identity(3), 1.0e-12)
+  assert_mat_close(
+    u_t.transpose().mat_mul(u_t),
+    @matrix.Matrix::identity(3),
+    1.0e-12,
+  )
   assert_mat_close(p_t, p_t.transpose(), 1.0e-13)
   let e_pt = @linalg.eigh(p_t)
   for ev in e_pt.eigenvalues {
@@ -124,25 +125,53 @@ test "polar and polar_complex decompositions" {
   ])
   let (u_s, p_s) = @linalg.polar(a_sq)
   assert_mat_close(u_s.mat_mul(p_s), a_sq, 1.0e-12)
-  assert_mat_close(u_s.transpose().mat_mul(u_s), @matrix.Matrix::identity(3), 1.0e-12)
+  assert_mat_close(
+    u_s.transpose().mat_mul(u_s),
+    @matrix.Matrix::identity(3),
+    1.0e-12,
+  )
 
   // Real wide 3x5 matrix
   let a_wide = a_tall.transpose()
   let (u_w, p_w) = @linalg.polar(a_wide)
   assert_mat_close(u_w.mat_mul(p_w), a_wide, 1.0e-12)
-  assert_mat_close(u_w.mat_mul(u_w.transpose()), @matrix.Matrix::identity(3), 1.0e-12)
+  assert_mat_close(
+    u_w.mat_mul(u_w.transpose()),
+    @matrix.Matrix::identity(3),
+    1.0e-12,
+  )
   assert_mat_close(p_w, p_w.transpose(), 1.0e-13)
 
   // Complex 4x3 tall matrix
   let ac = @matrix.ComplexMatrix::from_rows([
-    [@complex.Complex::new(1.0, 0.5), @complex.Complex::new(-0.3, 1.2), @complex.Complex::new(0.4, -0.7)],
-    [@complex.Complex::new(0.8, -0.9), @complex.Complex::new(1.5, 0.2), @complex.Complex::new(-0.6, 0.5)],
-    [@complex.Complex::new(-1.1, 0.3), @complex.Complex::new(0.4, -0.8), @complex.Complex::new(1.3, 0.6)],
-    [@complex.Complex::new(0.2, 1.1), @complex.Complex::new(-0.7, 0.4), @complex.Complex::new(0.9, -1.0)],
+    [
+      @complex.Complex::new(1.0, 0.5),
+      @complex.Complex::new(-0.3, 1.2),
+      @complex.Complex::new(0.4, -0.7),
+    ],
+    [
+      @complex.Complex::new(0.8, -0.9),
+      @complex.Complex::new(1.5, 0.2),
+      @complex.Complex::new(-0.6, 0.5),
+    ],
+    [
+      @complex.Complex::new(-1.1, 0.3),
+      @complex.Complex::new(0.4, -0.8),
+      @complex.Complex::new(1.3, 0.6),
+    ],
+    [
+      @complex.Complex::new(0.2, 1.1),
+      @complex.Complex::new(-0.7, 0.4),
+      @complex.Complex::new(0.9, -1.0),
+    ],
   ])
   let (uc, pc) = @linalg.polar_complex(ac)
   assert_cmat_close(uc.mat_mul(pc), ac, 1.0e-12)
-  assert_cmat_close(uc.adjoint().mat_mul(uc), @matrix.ComplexMatrix::identity(3), 1.0e-12)
+  assert_cmat_close(
+    uc.adjoint().mat_mul(uc),
+    @matrix.ComplexMatrix::identity(3),
+    1.0e-12,
+  )
   if !pc.is_hermitian(tol=1.0e-12) {
     abort("polar_complex P is not Hermitian")
   }
@@ -186,7 +215,10 @@ test "solve_sylvester, solve_lyapunov, and solve_discrete_lyapunov" {
     [0.1, -0.2, 0.6, 2.5],
   ])
   let x_lyap = @linalg.solve_lyapunov(a, q_lyap)
-  let res_lyap = a.mat_mul(x_lyap).add(x_lyap.mat_mul(a.transpose())).sub(q_lyap)
+  let res_lyap = a
+    .mat_mul(x_lyap)
+    .add(x_lyap.mat_mul(a.transpose()))
+    .sub(q_lyap)
   assert_mfe_close(res_lyap.frobenius_norm(), 0.0, 1.0e-12)
   assert_mat_close(x_lyap, x_lyap.transpose(), 1.0e-12)
 
@@ -269,7 +301,10 @@ test "solve_care and solve_dare Riccati equations" {
   ])
   let p_dare = @linalg.solve_dare(ad4, b4, q4, r2)
   let s_dare = r2.add(b4.transpose().mat_mul(p_dare).mat_mul(b4))
-  let k_dare = @linalg.solve_matrix(s_dare, b4.transpose().mat_mul(p_dare).mat_mul(ad4))
+  let k_dare = @linalg.solve_matrix(
+    s_dare,
+    b4.transpose().mat_mul(p_dare).mat_mul(ad4),
+  )
   let res_dare = ad4
     .transpose()
     .mat_mul(p_dare)
@@ -283,7 +318,9 @@ test "solve_care and solve_dare Riccati equations" {
   let cl_dare = ad4.sub(b4.mat_mul(k_dare))
   for ev in @linalg.eig_values(cl_dare) {
     if !(ev.norm() < 1.0) {
-      abort("DARE closed-loop eigenvalue not Schur stable: |lambda|=\{ev.norm()}")
+      abort(
+        "DARE closed-loop eigenvalue not Schur stable: |lambda|=\{ev.norm()}",
+      )
     }
   }
 }

@@ -1,11 +1,11 @@
 ---
-title: fft — 1D/2D/3D FFT, RFFT, Split-Buffer Plans, CZT, DCT/DST & Hilbert
-description: Complete API reference for ks250206/moonScienceCore/fft covering arbitrary-length O(N log N) 1D/2D/3D FFT/IFFT and RFFT/IRFFT, zero-boxing split-buffer transforms, reusable FftPlan, Bluestein Chirp Z-Transform (CZT), Type-II/III DCT and DST, analytic Hilbert transform, frequency grids, spectrum shifts, and window functions.
+title: fft — 1D/2D/3D FFT, RFFT, Split-Buffer Plans, CZT, DCT/DST, Hilbert & Kramers–Kronig
+description: Complete API reference for ks250206/moonScienceCore/fft covering arbitrary-length O(N log N) 1D/2D/3D FFT/IFFT and RFFT/IRFFT, zero-boxing split-buffer transforms, reusable FftPlan, Bluestein Chirp Z-Transform (CZT), Type-II/III DCT and DST, analytic Hilbert transform, exact O(n log n) Kramers–Kronig principal-value transform, frequency grids, spectrum shifts, and window functions.
 ---
 
 **Package:** `ks250206/moonScienceCore/fft`
 
-The `fft` package provides high-performance, arbitrary-length $O(N \log N)$ Fourier and spectral transforms in pure MoonBit. It automatically dispatches between cached Radix-4/Radix-2 Cooley–Tukey plans for powers of 2, Stockham auto-sort mixed-radix 2/3/4/5 kernels for 5-smooth sizes, and split-buffer Bluestein Chirp-Z transforms for arbitrary prime/composite lengths. It exposes reusable zero-allocation `FftPlan` objects, zero-boxing split-buffer 1D APIs (`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`), 1D/2D/3D complex and real transforms (`rfft3`/`irfft3` for plane-wave DFT charge-density grids), Bluestein Chirp Z-Transform (`czt`), Makhoul length-$N$ DCT-II/III and DST-II/III, analytic Hilbert transform (`hilbert`), frequency grids, spectrum shifts, and standard window functions.
+The `fft` package provides high-performance, arbitrary-length $O(N \log N)$ Fourier and spectral transforms in pure MoonBit. It automatically dispatches between cached Radix-4/Radix-2 Cooley–Tukey plans for powers of 2, Stockham auto-sort mixed-radix 2/3/4/5 kernels for 5-smooth sizes, and split-buffer Bluestein Chirp-Z transforms for arbitrary prime/composite lengths. It exposes reusable zero-allocation `FftPlan` objects, zero-boxing split-buffer 1D APIs (`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`), 1D/2D/3D complex and real transforms (`rfft3`/`irfft3` for plane-wave DFT charge-density grids), Bluestein Chirp Z-Transform (`czt`), Makhoul length-$N$ DCT-II/III and DST-II/III, analytic Hilbert transform (`hilbert`), exact $O(n \log n)$ singularity-subtracted Kramers–Kronig transform (`kramers_kronig`), frequency grids, spectrum shifts, and standard window functions.
 
 ## Target & OS Support
 
@@ -30,6 +30,11 @@ The `fft` package provides high-performance, arbitrary-length $O(N \log N)$ Four
 - **Chirp Z-Transform (`czt`):** Evaluates $X[k] = \sum_{n=0}^{N-1} x[n] \, a^{-n} w^{nk}$ for $k = 0, \dots, m - 1$ along an arbitrary logarithmic spiral contour in the $z$-plane in $O((N+m)\log(N+m))$ time.
 - **DCT-II/III & DST-II/III:** Implemented via Makhoul's length-$N$ real-FFT permutation, matching `scipy.fft.dct`/`dst` (`type=2`) with optional orthonormal scaling (`ortho=true`).
 - **Analytic signal (`hilbert`):** Doubles strictly positive frequencies, zeroes negative frequencies, and preserves DC (and Nyquist for even $N$) to form $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$.
+- **Kramers–Kronig transform (`kramers_kronig`):** Evaluates the exact singularity-subtracted composite trapezoidal Cauchy principal-value integral
+  $$
+  y_{\text{re}}(x_i) = \text{offset} + \frac{2}{\pi}\,\mathcal{P}\int_{x_0}^{x_{n-1}} \frac{x'\,y_{\text{im}}(x')}{x'^2 - x_i^2}\,dx'
+  $$
+  via an exact $O(n \log n)$ 4-FFT split-array Toeplitz + Hankel convolution on uniform grids with $n \ge 64$, falling back to exact $O(n^2)$ direct summation on non-uniform grids or $n < 64$.
 
 ## Quick Start
 
@@ -67,7 +72,7 @@ This package defines no package-level constants or custom error types. Fallible 
 | Variant | Trigger Condition in `fft` |
 | :--- | :--- |
 | `@numeric.InvalidDimension(String)` | Non-power-of-2 length in `FftPlan::new`, `fft_in_place`, or `ifft_in_place`; buffer length mismatch in `FftPlan` methods or `fft_split`/`ifft_split`/`irfft_split`; empty or ragged arrays in `fft2`/`ifft2`/`rfft2`/`irfft2`/`fft3`/`ifft3`/`rfft3`/`irfft3`; non-positive inferred/explicit output length in `irfft`/`irfft_split`/`irfft2`/`irfft3`. |
-| `@numeric.InvalidInput(String)` | `n <= 0` or `d <= 0.0` in `fft_freq` / `rfft_freq`; `m <= 0`, `a == 0`, or `w == 0` in `czt`. |
+| `@numeric.InvalidInput(String)` | `n <= 0` or `d <= 0.0` in `fft_freq` / `rfft_freq`; `m <= 0`, `a == 0`, or `w == 0` in `czt`; fewer than 3 points, mismatched lengths, negative or non-monotonic `x`, or non-finite values in `kramers_kronig`. |
 
 ---
 
@@ -445,7 +450,7 @@ let rho_back = @fft.irfft3(rho_g, nz=nz)
 
 ---
 
-### Extended Spectral Transforms (CZT, DCT/DST, Hilbert)
+### Extended Spectral Transforms (CZT, DCT/DST, Hilbert, Kramers–Kronig)
 
 #### `czt`
 
@@ -524,6 +529,30 @@ Computes the analytic signal $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$ in the fre
 ```moonbit
 let analytic = @fft.hilbert(signal)
 let env = analytic.map(fn(z) { z.norm() })
+```
+
+#### `kramers_kronig`
+
+```moonbit
+pub fn kramers_kronig(
+  x : Array[Double],
+  imag_y : Array[Double],
+  offset? : Double = 0.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes the exact singularity-subtracted composite trapezoidal Kramers–Kronig principal-value transform:
+
+$$
+y_{\text{re}}(x_i) = \text{offset} + \frac{2}{\pi}\,\mathcal{P}\int_{x_0}^{x_{n-1}} \frac{x'\,y_{\text{im}}(x')}{x'^2 - x_i^2}\,dx'
+$$
+
+Supports strictly ascending or strictly descending non-negative grids `x` (preserving input order in the output). Automatically detects uniform grids ($|h_i - h| \le 10^{-9} h$) and dispatches to an exact $O(n \log n)$ 4-FFT split-array Toeplitz + Hankel convolution for $n \ge 64$, including the L'Hôpital diagonal derivative term and analytic logarithmic endpoint regularization ($a_{\text{ext}} = \max(0, a - h_0)$, $b_{\text{ext}} = b + h_{n-1}$); falls back to the exact $O(n^2)$ direct composite trapezoidal sum for non-uniform grids or $n < 64$.
+
+Because the integral is truncated to the finite spectral window $[\min(x), \max(x)]$, omitted spectral weight outside the window introduces truncation bias near the lower and upper boundaries; evaluate interior points well away from the edges or extend `x` so that `imag_y` decays near zero at both ends. When `x[0] == 0.0` (or $\min(x) = 0$ on a descending grid), causality assumes an odd imaginary part `imag_y(0) = 0`, under which the logarithmic endpoint term vanishes at `x = 0`. Raises `@numeric.InvalidInput` if `x.length() != imag_y.length()`, `x.length() < 3`, any `x[i] < 0.0`, `x` is not strictly monotonic, or any value (including `offset`) is non-finite.
+
+```moonbit
+let eps1 = @fft.kramers_kronig(energy_ev, eps2, offset=1.0)
 ```
 
 ---

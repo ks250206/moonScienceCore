@@ -40,6 +40,8 @@ pub fn inv(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn inv_complex(@matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
+pub fn invert_flat_into(FixedArray[Double], FixedArray[Double], Int32, inv_offset? : Int32, piv_tol? : Double) -> Bool
+
 pub fn logm(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn lstsq(@matrix.Matrix, Array[Double], rcond? : Double) -> LstsqResult raise @numeric.NumericError
@@ -81,6 +83,8 @@ pub fn solve_complex_matrix(@matrix.ComplexMatrix, @matrix.ComplexMatrix) -> @ma
 pub fn solve_dare(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn solve_discrete_lyapunov(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn solve_flat_into(FixedArray[Double], FixedArray[Double], Int32, FixedArray[Double], piv_tol? : Double) -> Bool
 
 pub fn solve_lyapunov(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 

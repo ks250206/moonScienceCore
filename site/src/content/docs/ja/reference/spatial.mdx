@@ -225,6 +225,47 @@ pub struct ConvexHull3D {
 | `area` | `Double` | 凸包の総表面積。 |
 | `volume` | `Double` | 凸包が囲む正の 3 次元体積。 |
 
+### `HullEvalResult`
+
+`LowerConvexHullND` に対するクエリ点 `(coord, height)` の評価結果です（v0.4.0）。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct HullEvalResult {
+  hull_height : Double
+  signed_distance : Double
+  simplex_vertices : Array[Int]
+  barycentric_weights : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `hull_height` | `Double` | `coord` 上での下側凸包補間高さ $\sum_j w_j h_{v_j}$。 |
+| `signed_distance` | `Double` | 符号付き凸包距離 `height - hull_height`（凸包より下で負、凸包上で `0`、上で正）。 |
+| `simplex_vertices` | `Array[Int]` | クエリ点を包含する `(dim - 1)` 単体の入力点添字配列（長さ `dim`）。 |
+| `barycentric_weights` | `Array[Double]` | 合計 `1.0` に正規化された非負重心座標配列（長さ `dim`）。 |
+
+### `LowerConvexHullND`
+
+アンカー `(dim - 1)` 単体上の $N$ 次元下側凸包です。高速評価用の面ごと AABB および平坦 `dim x dim` 逆行列を事前計算して保持します（v0.4.0）。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct LowerConvexHullND {
+  dim : Int
+  simplices : Array[Array[Int]]
+  vertex_indices : Array[Int]
+  // private fields
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `dim` | `Int` | 座標次元（各単体の頂点数）。 |
+| `simplices` | `Array[Array[Int]]` | 下側凸包を構成する単体配列（各要素は長さ `dim` の入力点添字配列）。 |
+| `vertex_indices` | `Array[Int]` | 下側凸包上に現れる昇順一意の入力点添字配列。 |
+
 ---
 
 ## 関数・メソッド完全リファレンス
@@ -404,4 +445,72 @@ let xb = @matrix.Matrix::from_2d([[1.0, 0.0], [2.0, 2.0], [0.0, 1.0]])
 let d_ab = @spatial.cdist(xa, xb, metric=@spatial.DistanceMetric::Cosine)
 let k_rbf = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Rbf(1.0))
 let k_poly = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Polynomial(2, 1.0))
+```
+
+---
+
+### N 次元下側凸包（v0.4.0）
+
+#### `lower_convex_hull_nd`
+
+```moonbit
+pub fn lower_convex_hull_nd(
+  coords : Array[FixedArray[Double]],
+  heights : Array[Double],
+  anchor_indices : Array[Int],
+  tol? : Double = 1.0e-11,
+) -> LowerConvexHullND raise @numeric.NumericError
+```
+
+`anchor_indices`（長さ `dim`）が張る `(dim - 1)` 単体上の点群 `(coords[i], heights[i])` に対して下側凸包を構築します。候補点はアンカー `(dim - 1)` 単体領域内（アンカー重心座標が `-1e-12` 以上かつ合計が `1` との差 `1e-10` 以内）にある必要があり、領域外の点は無視され、境界許容帯 `[-1e-12, 0)` の点はアンカー単体境界上へ射影されます。`dim == 2` では Andrew の単調鎖法、`dim >= 3` では `UInt64` ビットパック稜線キー（＋ `RidgeKey` フォールバック）、相対高さ許容誤差を用いた局所稜線隣接 BFS 可視判定、面ごと外側点コンフリクトリスト、ピボット単位退化判定（`@linalg.solve_flat_into` 閾値 `1e-13`）、2 パス検証スイープ、および厳密タイリング体積不変量チェック（`dim >= 2`）を備えた Quickhull 法を用います。`1e-11` 以内の重複座標は最小高さの入力添字を保持して自動重複除去し、評価用の面ごと AABB および平坦 `dim x dim` 逆行列（`@linalg.invert_flat_into`）を事前計算します。
+
+#### `LowerConvexHullND::evaluate`
+
+```moonbit
+pub fn LowerConvexHullND::evaluate(
+  self : LowerConvexHullND,
+  coord : FixedArray[Double],
+  height : Double,
+  tol? : Double = 1.0e-9,
+) -> HullEvalResult raise @numeric.NumericError
+```
+
+事前計算済み AABB による面ごとの AABB 早期棄却（`tol`、デフォルト `1e-9`）とキャッシュ済み逆行列 `inv_A * coord` による早期脱出 $O(\text{dim}^2)$ 計算、さらに境界近傍向けフォールバックパス（`max(tol, 1e-6)`）を用いて `(coord, height)` を評価し、`hull_height`、`signed_distance = height - hull_height`、`simplex_vertices`、および正規化 `barycentric_weights` を返します。
+
+#### `LowerConvexHullND::simplices`
+
+```moonbit
+pub fn LowerConvexHullND::simplices(self : LowerConvexHullND) -> Array[Array[Int]]
+```
+
+下側凸包を構成する単体配列（入力点添字配列）の防御的コピーを返します。
+
+#### `LowerConvexHullND::vertex_indices`
+
+```moonbit
+pub fn LowerConvexHullND::vertex_indices(self : LowerConvexHullND) -> Array[Int]
+```
+
+下側凸包上に現れる昇順一意の入力点添字配列の防御的コピーを返します。
+
+#### `LowerConvexHullND::dim`
+
+```moonbit
+pub fn LowerConvexHullND::dim(self : LowerConvexHullND) -> Int
+```
+
+座標次元 `dim`（単体あたりの頂点数）を返します。
+
+```moonbit
+let coords : Array[FixedArray[Double]] = [
+  [1.0, 0.0, 0.0],
+  [0.0, 1.0, 0.0],
+  [0.0, 0.0, 1.0],
+  [0.5, 0.5, 0.0],
+  [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+]
+let heights = [0.0, 0.0, 0.0, -0.4, -0.6]
+let hull = @spatial.lower_convex_hull_nd(coords, heights, [0, 1, 2])
+let eval = hull.evaluate([0.25, 0.25, 0.5], -0.2)
+// eval.hull_height == -0.45, eval.signed_distance == +0.25
 ```

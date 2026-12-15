@@ -89,8 +89,18 @@ test "linalg::schur, eig, sqrtm on 16x16 mixed real/complex block matrix" {
     }
   })
   let sc = @linalg.schur(a)
-  assert_true(sc.z.transpose().mat_mul(sc.z).approx_eq(@matrix.Matrix::identity(n), atol=1.0e-10))
-  assert_true(sc.z.mat_mul(sc.t).mat_mul(sc.z.transpose()).approx_eq(a, rtol=1.0e-10, atol=1.0e-10))
+  assert_true(
+    sc.z
+    .transpose()
+    .mat_mul(sc.z)
+    .approx_eq(@matrix.Matrix::identity(n), atol=1.0e-10),
+  )
+  assert_true(
+    sc.z
+    .mat_mul(sc.t)
+    .mat_mul(sc.z.transpose())
+    .approx_eq(a, rtol=1.0e-10, atol=1.0e-10),
+  )
 
   let ev = @linalg.eig(a)
   assert_eq(ev.eigenvalues.length(), n)

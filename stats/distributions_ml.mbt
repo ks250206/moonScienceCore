@@ -8,7 +8,7 @@
 pub fn gamma_pdf(
   x : Double,
   shape : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if shape <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("gamma_pdf: shape and scale must be > 0")
@@ -25,7 +25,9 @@ pub fn gamma_pdf(
       0.0
     }
   }
-  let log_p = (shape - 1.0) * @math.ln(x) - x / scale - shape * @math.ln(scale) -
+  let log_p = (shape - 1.0) * @math.ln(x) -
+    x / scale -
+    shape * @math.ln(scale) -
     @special.lgamma(shape)
   @math.exp(log_p)
 }
@@ -35,7 +37,7 @@ pub fn gamma_pdf(
 pub fn gamma_cdf(
   x : Double,
   shape : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if shape <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("gamma_cdf: shape and scale must be > 0")
@@ -51,7 +53,7 @@ pub fn gamma_cdf(
 pub fn gamma_ppf(
   p : Double,
   shape : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if shape <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("gamma_ppf: shape and scale must be > 0")
@@ -59,8 +61,12 @@ pub fn gamma_ppf(
   if p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("gamma_ppf: p must be in [0, 1]")
   }
-  if p == 0.0 { return 0.0 }
-  if p == 1.0 { return 1.0 / 0.0 }
+  if p == 0.0 {
+    return 0.0
+  }
+  if p == 1.0 {
+    return 1.0 / 0.0
+  }
   let mut lo = 0.0
   let mut hi = @cmp.maximum(1.0, shape * scale)
   while gamma_cdf(hi, shape, scale~) < p {
@@ -74,11 +80,15 @@ pub fn gamma_ppf(
     if f.abs() <= rel_f_tol {
       break
     }
-    if f < 0.0 { lo = x } else { hi = x }
+    if f < 0.0 {
+      lo = x
+    } else {
+      hi = x
+    }
     let fp = gamma_pdf(x, shape, scale~)
     let cand = if fp > 1.0e-300 { x - f / fp } else { 0.5 * (lo + hi) }
     x = if cand > lo && cand < hi { cand } else { 0.5 * (lo + hi) }
-    if (hi - lo) <= 1.0e-13 * @cmp.maximum(1.0e-300, x) {
+    if hi - lo <= 1.0e-13 * @cmp.maximum(1.0e-300, x) {
       break
     }
   }
@@ -112,8 +122,12 @@ pub fn beta_cdf(
   if a <= 0.0 || b <= 0.0 {
     raise @numeric.OutOfRange("beta_cdf: a and b must be > 0")
   }
-  if x <= 0.0 { return 0.0 }
-  if x >= 1.0 { return 1.0 }
+  if x <= 0.0 {
+    return 0.0
+  }
+  if x >= 1.0 {
+    return 1.0
+  }
   @special.betainc(a, b, x)
 }
 
@@ -130,8 +144,12 @@ pub fn beta_ppf(
   if p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("beta_ppf: p must be in [0, 1]")
   }
-  if p == 0.0 { return 0.0 }
-  if p == 1.0 { return 1.0 }
+  if p == 0.0 {
+    return 0.0
+  }
+  if p == 1.0 {
+    return 1.0
+  }
   let mut lo = 0.0
   let mut hi = 1.0
   let mut x = a / (a + b)
@@ -141,11 +159,15 @@ pub fn beta_ppf(
     if f.abs() <= rel_f_tol {
       break
     }
-    if f < 0.0 { lo = x } else { hi = x }
+    if f < 0.0 {
+      lo = x
+    } else {
+      hi = x
+    }
     let fp = beta_pdf(x, a, b)
     let cand = if fp > 1.0e-300 { x - f / fp } else { 0.5 * (lo + hi) }
     x = if cand > lo && cand < hi { cand } else { 0.5 * (lo + hi) }
-    if (hi - lo) <= 1.0e-13 * @cmp.maximum(1.0e-300, @cmp.minimum(x, 1.0 - x)) {
+    if hi - lo <= 1.0e-13 * @cmp.maximum(1.0e-300, @cmp.minimum(x, 1.0 - x)) {
       break
     }
   }
@@ -157,17 +179,25 @@ pub fn beta_ppf(
 pub fn weibull_pdf(
   x : Double,
   c : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if c <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("weibull_pdf: c and scale must be > 0")
   }
-  if x < 0.0 { return 0.0 }
+  if x < 0.0 {
+    return 0.0
+  }
   if x == 0.0 {
-    return if c < 1.0 { 1.0 / 0.0 } else if c == 1.0 { 1.0 / scale } else { 0.0 }
+    return if c < 1.0 {
+      1.0 / 0.0
+    } else if c == 1.0 {
+      1.0 / scale
+    } else {
+      0.0
+    }
   }
   let u = x / scale
-  (c / scale) * @math.pow(u, c - 1.0) * @math.exp(-@math.pow(u, c))
+  c / scale * @math.pow(u, c - 1.0) * @math.exp(-@math.pow(u, c))
 }
 
 ///|
@@ -175,12 +205,14 @@ pub fn weibull_pdf(
 pub fn weibull_cdf(
   x : Double,
   c : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if c <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("weibull_cdf: c and scale must be > 0")
   }
-  if x <= 0.0 { return 0.0 }
+  if x <= 0.0 {
+    return 0.0
+  }
   -@math.expm1(-@math.pow(x / scale, c))
 }
 
@@ -189,7 +221,7 @@ pub fn weibull_cdf(
 pub fn weibull_ppf(
   p : Double,
   c : Double,
-  scale? : Double = 1.0,
+  scale~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if c <= 0.0 || scale <= 0.0 {
     raise @numeric.OutOfRange("weibull_ppf: c and scale must be > 0")
@@ -197,8 +229,12 @@ pub fn weibull_ppf(
   if p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("weibull_ppf: p must be in [0, 1]")
   }
-  if p == 0.0 { return 0.0 }
-  if p == 1.0 { return 1.0 / 0.0 }
+  if p == 0.0 {
+    return 0.0
+  }
+  if p == 1.0 {
+    return 1.0 / 0.0
+  }
   scale * @math.pow(-@math.ln_1p(-p), 1.0 / c)
 }
 
@@ -206,13 +242,15 @@ pub fn weibull_ppf(
 /// Log-normal distribution PDF (`ln(X) ~ N(mu, sigma^2)`).
 pub fn lognormal_pdf(
   x : Double,
-  mu? : Double = 0.0,
-  sigma? : Double = 1.0,
+  mu~ : Double = 0.0,
+  sigma~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if sigma <= 0.0 {
     raise @numeric.OutOfRange("lognormal_pdf: sigma must be > 0")
   }
-  if x <= 0.0 { return 0.0 }
+  if x <= 0.0 {
+    return 0.0
+  }
   let z = (@math.ln(x) - mu) / sigma
   @math.exp(-0.5 * z * z) / (x * sigma * @numeric.SQRT_2 * @numeric.SQRT_PI)
 }
@@ -221,13 +259,15 @@ pub fn lognormal_pdf(
 /// Log-normal distribution CDF.
 pub fn lognormal_cdf(
   x : Double,
-  mu? : Double = 0.0,
-  sigma? : Double = 1.0,
+  mu~ : Double = 0.0,
+  sigma~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if sigma <= 0.0 {
     raise @numeric.OutOfRange("lognormal_cdf: sigma must be > 0")
   }
-  if x <= 0.0 { return 0.0 }
+  if x <= 0.0 {
+    return 0.0
+  }
   normal_cdf(@math.ln(x), mu~, sigma~)
 }
 
@@ -235,8 +275,8 @@ pub fn lognormal_cdf(
 /// Log-normal distribution quantile.
 pub fn lognormal_ppf(
   p : Double,
-  mu? : Double = 0.0,
-  sigma? : Double = 1.0,
+  mu~ : Double = 0.0,
+  sigma~ : Double = 1.0,
 ) -> Double raise @numeric.NumericError {
   if sigma <= 0.0 {
     raise @numeric.OutOfRange("lognormal_ppf: sigma must be > 0")
@@ -244,70 +284,102 @@ pub fn lognormal_ppf(
   if p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("lognormal_ppf: p must be in [0, 1]")
   }
-  if p == 0.0 { return 0.0 }
-  if p == 1.0 { return 1.0 / 0.0 }
+  if p == 0.0 {
+    return 0.0
+  }
+  if p == 1.0 {
+    return 1.0 / 0.0
+  }
   @math.exp(normal_ppf(p, mu~, sigma~))
 }
 
 ///|
 /// Poisson PMF `P(X = k) = lambda^k * exp(-lambda) / k!`.
 pub fn poisson_pmf(
-  k : Int,
+  k : Int32,
   lam : Double,
 ) -> Double raise @numeric.NumericError {
   if lam < 0.0 {
     raise @numeric.OutOfRange("poisson_pmf: lam must be >= 0")
   }
-  if k < 0 { return 0.0 }
-  if lam == 0.0 { return if k == 0 { 1.0 } else { 0.0 } }
+  if k < 0 {
+    return 0.0
+  }
+  if lam == 0.0 {
+    return if k == 0 { 1.0 } else { 0.0 }
+  }
   @math.exp(k.to_double() * @math.ln(lam) - lam - @special.ln_factorial(k))
 }
 
 ///|
 /// Poisson CDF `P(X <= k) = Q(k + 1, lambda)` via regularized upper incomplete gamma.
 pub fn poisson_cdf(
-  k : Int,
+  k : Int32,
   lam : Double,
 ) -> Double raise @numeric.NumericError {
   if lam < 0.0 {
     raise @numeric.OutOfRange("poisson_cdf: lam must be >= 0")
   }
-  if k < 0 { return 0.0 }
-  if lam == 0.0 { return 1.0 }
+  if k < 0 {
+    return 0.0
+  }
+  if lam == 0.0 {
+    return 1.0
+  }
   @special.gammaincc((k + 1).to_double(), lam)
 }
 
 ///|
 /// Binomial PMF `C(n, k) * p^k * (1 - p)^(n - k)`.
 pub fn binomial_pmf(
-  k : Int,
-  n : Int,
+  k : Int32,
+  n : Int32,
   p : Double,
 ) -> Double raise @numeric.NumericError {
   if n < 0 || p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("binomial_pmf: requires n >= 0 and p in [0, 1]")
   }
-  if k < 0 || k > n { return 0.0 }
-  if p == 0.0 { return if k == 0 { 1.0 } else { 0.0 } }
-  if p == 1.0 { return if k == n { 1.0 } else { 0.0 } }
-  let log_c = @special.ln_factorial(n) - @special.ln_factorial(k) - @special.ln_factorial(n - k)
-  @math.exp(log_c + k.to_double() * @math.ln(p) + (n - k).to_double() * @math.ln(1.0 - p))
+  if k < 0 || k > n {
+    return 0.0
+  }
+  if p == 0.0 {
+    return if k == 0 { 1.0 } else { 0.0 }
+  }
+  if p == 1.0 {
+    return if k == n { 1.0 } else { 0.0 }
+  }
+  let log_c = @special.ln_factorial(n) -
+    @special.ln_factorial(k) -
+    @special.ln_factorial(n - k)
+  @math.exp(
+    log_c +
+    k.to_double() * @math.ln(p) +
+    (n - k).to_double() * @math.ln(1.0 - p),
+  )
 }
 
 ///|
 /// Binomial CDF `P(X <= k) = I_{1 - p}(n - k, k + 1)`.
 pub fn binomial_cdf(
-  k : Int,
-  n : Int,
+  k : Int32,
+  n : Int32,
   p : Double,
 ) -> Double raise @numeric.NumericError {
   if n < 0 || p < 0.0 || p > 1.0 {
     raise @numeric.OutOfRange("binomial_cdf: requires n >= 0 and p in [0, 1]")
   }
-  if k < 0 { return 0.0 }
-  if k >= n { return 1.0 }
-  if p == 0.0 { return 1.0 }
-  if p == 1.0 { return 0.0 }
+  if k < 0 {
+    return 0.0
+  }
+  if k >= n {
+    return 1.0
+  }
+  if p == 0.0 {
+    return 1.0
+  }
+  if p == 1.0 {
+    return 0.0
+  }
   @special.betainc((n - k).to_double(), (k + 1).to_double(), 1.0 - p)
 }
 
@@ -318,7 +390,7 @@ pub struct RegularizedRegressionResult {
   coefficients : Array[Double]
   intercept : Double
   r_squared : Double
-  n_iter : Int
+  n_iter : Int32
 }
 
 ///|
@@ -328,7 +400,9 @@ pub fn RegularizedRegressionResult::predict(
   x : @matrix.Matrix,
 ) -> Array[Double] raise @numeric.NumericError {
   if x.cols() != self.coefficients.length() {
-    raise @numeric.InvalidDimension("RegularizedRegressionResult::predict: feature count mismatch")
+    raise @numeric.InvalidDimension(
+      "RegularizedRegressionResult::predict: feature count mismatch",
+    )
   }
   let n = x.rows()
   let p = x.cols()
@@ -388,7 +462,9 @@ fn compute_r2(
   let n = y.length()
   let p = coef.length()
   let mut ym = 0.0
-  for yi in y { ym += yi }
+  for yi in y {
+    ym += yi
+  }
   ym /= n.to_double()
   let mut ss_tot = 0.0
   let mut ss_res = 0.0
@@ -402,7 +478,11 @@ fn compute_r2(
     ss_res += dr * dr
     ss_tot += dt * dt
   }
-  if ss_tot > 1.0e-30 { 1.0 - ss_res / ss_tot } else { 1.0 }
+  if ss_tot > 1.0e-30 {
+    1.0 - ss_res / ss_tot
+  } else {
+    1.0
+  }
 }
 
 ///|
@@ -411,7 +491,7 @@ pub fn ridge(
   x : @matrix.Matrix,
   y : Array[Double],
   alpha : Double,
-  fit_intercept? : Bool = true,
+  fit_intercept~ : Bool = true,
 ) -> RegularizedRegressionResult raise @numeric.NumericError {
   if alpha < 0.0 {
     raise @numeric.OutOfRange("ridge: alpha must be >= 0")
@@ -483,13 +563,15 @@ pub fn elastic_net(
   x : @matrix.Matrix,
   y : Array[Double],
   alpha : Double,
-  l1_ratio? : Double = 0.5,
-  fit_intercept? : Bool = true,
-  tol? : Double = 1.0e-8,
-  max_iter? : Int = 2000,
+  l1_ratio~ : Double = 0.5,
+  fit_intercept~ : Bool = true,
+  tol~ : Double = 1.0e-8,
+  max_iter~ : Int32 = 2000,
 ) -> RegularizedRegressionResult raise @numeric.NumericError {
   if alpha < 0.0 || l1_ratio < 0.0 || l1_ratio > 1.0 {
-    raise @numeric.OutOfRange("elastic_net: requires alpha >= 0 and l1_ratio in [0, 1]")
+    raise @numeric.OutOfRange(
+      "elastic_net: requires alpha >= 0 and l1_ratio in [0, 1]",
+    )
   }
   let (xc, yc, x_mean, y_mean) = center_xy(x, y, fit_intercept)
   let n = xc.rows()
@@ -541,7 +623,9 @@ pub fn elastic_net(
           r.unsafe_set(i, r.unsafe_get(i) - xt.unsafe_get(col_off + i) * dw)
         }
         let ad = dw.abs()
-        if ad > max_delta { max_delta = ad }
+        if ad > max_delta {
+          max_delta = ad
+        }
       }
       if w_new != 0.0 && !in_active.unsafe_get(j) {
         in_active.unsafe_set(j, true)
@@ -579,7 +663,9 @@ pub fn elastic_net(
               r.unsafe_set(i, r.unsafe_get(i) - xt.unsafe_get(col_off + i) * dw)
             }
             let ad = dw.abs()
-            if ad > act_delta { act_delta = ad }
+            if ad > act_delta {
+              act_delta = ad
+            }
           }
         }
         if act_delta <= tol {
@@ -610,9 +696,9 @@ pub fn lasso(
   x : @matrix.Matrix,
   y : Array[Double],
   alpha : Double,
-  fit_intercept? : Bool = true,
-  tol? : Double = 1.0e-8,
-  max_iter? : Int = 2000,
+  fit_intercept~ : Bool = true,
+  tol~ : Double = 1.0e-8,
+  max_iter~ : Int32 = 2000,
 ) -> RegularizedRegressionResult raise @numeric.NumericError {
   elastic_net(x, y, alpha, l1_ratio=1.0, fit_intercept~, tol~, max_iter~)
 }
@@ -637,7 +723,9 @@ pub fn PlsResult::predict(
   x : @matrix.Matrix,
 ) -> Array[Double] raise @numeric.NumericError {
   if x.cols() != self.coefficients.length() {
-    raise @numeric.InvalidDimension("PlsResult::predict: feature count mismatch")
+    raise @numeric.InvalidDimension(
+      "PlsResult::predict: feature count mismatch",
+    )
   }
   let n = x.rows()
   let p = x.cols()
@@ -655,15 +743,19 @@ pub fn PlsResult::predict(
 pub fn pls_regression(
   x : @matrix.Matrix,
   y : Array[Double],
-  n_components : Int,
+  n_components : Int32,
 ) -> PlsResult raise @numeric.NumericError {
   let n = x.rows()
   let p = x.cols()
   if n == 0 || p == 0 || y.length() != n {
-    raise @numeric.InvalidDimension("pls_regression: X and y dimension mismatch")
+    raise @numeric.InvalidDimension(
+      "pls_regression: X and y dimension mismatch",
+    )
   }
   if n_components <= 0 || n_components > @cmp.minimum(n, p) {
-    raise @numeric.InvalidInput("pls_regression: n_components must be in 1..min(n, p)")
+    raise @numeric.InvalidInput(
+      "pls_regression: n_components must be in 1..min(n, p)",
+    )
   }
   let (e_mat, f_vec, x_mean, y_mean) = center_xy(x, y, true)
   let e_raw = e_mat.raw_data()
@@ -694,7 +786,9 @@ pub fn pls_regression(
       wn2 += wj * wj
     }
     let wn = wn2.sqrt()
-    if a == 0 { init_wn = wn }
+    if a == 0 {
+      init_wn = wn
+    }
     if wn == 0.0 || wn <= 1.0e-14 * init_wn {
       break
     }
@@ -730,7 +824,10 @@ pub fn pls_regression(
       ft += f_vec.unsafe_get(i) * ti
       let row_off = i * p
       for j = 0; j < p; j = j + 1 {
-        p_a.unsafe_set(j, p_a.unsafe_get(j) + e_raw.unsafe_get(row_off + j) * ti)
+        p_a.unsafe_set(
+          j,
+          p_a.unsafe_get(j) + e_raw.unsafe_get(row_off + j) * ti,
+        )
       }
     }
     for j = 0; j < p; j = j + 1 {
@@ -747,7 +844,10 @@ pub fn pls_regression(
       f_vec.unsafe_set(i, f_vec.unsafe_get(i) - qa * ti)
       let row_off = i * p
       for j = 0; j < p; j = j + 1 {
-        e_raw.unsafe_set(row_off + j, e_raw.unsafe_get(row_off + j) - ti * p_a.unsafe_get(j))
+        e_raw.unsafe_set(
+          row_off + j,
+          e_raw.unsafe_get(row_off + j) - ti * p_a.unsafe_get(j),
+        )
       }
     }
   }
@@ -793,10 +893,10 @@ pub fn pls_regression(
 ///|
 fn sq_dist_flat(
   a : FixedArray[Double],
-  a_off : Int,
+  a_off : Int32,
   b : FixedArray[Double],
-  b_off : Int,
-  d : Int,
+  b_off : Int32,
+  d : Int32,
 ) -> Double {
   let mut s = 0.0
   for j = 0; j < d; j = j + 1 {
@@ -811,9 +911,9 @@ fn sq_dist_flat(
 #derive(Debug)
 pub struct KMeansResult {
   centroids : Array[Array[Double]]
-  labels : Array[Int]
+  labels : Array[Int32]
   inertia : Double
-  n_iter : Int
+  n_iter : Int32
 }
 
 ///|
@@ -821,7 +921,7 @@ pub struct KMeansResult {
 pub fn KMeansResult::predict(
   self : KMeansResult,
   data : Array[Array[Double]],
-) -> Array[Int] raise @numeric.NumericError {
+) -> Array[Int32] raise @numeric.NumericError {
   let k = self.centroids.length()
   if k == 0 {
     raise @numeric.InvalidInput("KMeansResult::predict: no centroids")
@@ -840,7 +940,9 @@ pub fn KMeansResult::predict(
   for i = 0; i < n; i = i + 1 {
     let xi = data.unsafe_get(i)
     if xi.length() != d {
-      raise @numeric.InvalidDimension("KMeansResult::predict: point dimension mismatch")
+      raise @numeric.InvalidDimension(
+        "KMeansResult::predict: point dimension mismatch",
+      )
     }
     let mut best_c = 0
     let mut best_d = 0.0
@@ -870,10 +972,10 @@ pub fn KMeansResult::predict(
 /// triangle-inequality accelerated Lloyd iterations on flattened `FixedArray`s.
 pub fn kmeans(
   data : Array[Array[Double]],
-  k : Int,
-  max_iter? : Int = 200,
-  tol? : Double = 1.0e-6,
-  seed? : UInt64 = 42UL,
+  k : Int32,
+  max_iter~ : Int32 = 200,
+  tol~ : Double = 1.0e-6,
+  seed~ : UInt64 = 42UL,
 ) -> KMeansResult raise @numeric.NumericError {
   let n = data.length()
   if n == 0 || data[0].is_empty() {
@@ -899,7 +1001,8 @@ pub fn kmeans(
     rng = rng ^ (rng >> 12)
     rng = rng ^ (rng << 25)
     rng = rng ^ (rng >> 27)
-    ((rng * 0x2545F4914F6CDD1DUL) >> 11).to_double() * (1.0 / 9007199254740992.0)
+    ((rng * 0x2545F4914F6CDD1DUL) >> 11).to_double() *
+    (1.0 / 9007199254740992.0)
   }
   // K-Means++ initialization into contiguous c_flat
   let c_flat = FixedArray::make(k * d, 0.0)
@@ -951,7 +1054,10 @@ pub fn kmeans(
       for i = 0; i < n; i = i + 1 {
         let row_off = i * d
         for j = 0; j < d; j = j + 1 {
-          sums.unsafe_set(j, sums.unsafe_get(j) + x_flat.unsafe_get(row_off + j))
+          sums.unsafe_set(
+            j,
+            sums.unsafe_get(j) + x_flat.unsafe_get(row_off + j),
+          )
         }
       }
       let inv_n = 1.0 / n.to_double()
@@ -996,7 +1102,8 @@ pub fn kmeans(
         for c = 0; c < k; c = c + 1 {
           let c_off = c * d
           for c2 = c + 1; c2 < k; c2 = c2 + 1 {
-            let half_dist = 0.5 * sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
+            let half_dist = 0.5 *
+              sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
             if half_dist < s_half.unsafe_get(c) {
               s_half.unsafe_set(c, half_dist)
             }
@@ -1049,7 +1156,10 @@ pub fn kmeans(
         let x_off = i * d
         let s_off = c * d
         for j = 0; j < d; j = j + 1 {
-          sums.unsafe_set(s_off + j, sums.unsafe_get(s_off + j) + x_flat.unsafe_get(x_off + j))
+          sums.unsafe_set(
+            s_off + j,
+            sums.unsafe_get(s_off + j) + x_flat.unsafe_get(x_off + j),
+          )
         }
       }
       let mut max_shift = 0.0
@@ -1069,14 +1179,22 @@ pub fn kmeans(
             c_flat.unsafe_set(c_off + j, nv)
           }
           let s_rt = sh.sqrt()
-          if s_rt > max_shift { max_shift = s_rt }
+          if s_rt > max_shift {
+            max_shift = s_rt
+          }
           s_rt
         } else {
           // Reseed empty cluster at the point farthest from its assigned centroid
           let mut far_idx = 0
           let mut far_d = -1.0
           for i = 0; i < n; i = i + 1 {
-            let di = sq_dist_flat(x_flat, i * d, c_flat, labels.unsafe_get(i) * d, d)
+            let di = sq_dist_flat(
+              x_flat,
+              i * d,
+              c_flat,
+              labels.unsafe_get(i) * d,
+              d,
+            )
             if di > far_d {
               far_d = di
               far_idx = i
@@ -1120,7 +1238,8 @@ pub fn kmeans(
     for c = 0; c < k; c = c + 1 {
       let c_off = c * d
       for c2 = c + 1; c2 < k; c2 = c2 + 1 {
-        let half_dist = 0.5 * sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
+        let half_dist = 0.5 *
+          sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
         if half_dist < s_half.unsafe_get(c) {
           s_half.unsafe_set(c, half_dist)
         }
@@ -1158,7 +1277,7 @@ pub fn kmeans(
       let c_off = c * d
       Array::makei(d, fn(j) { c_flat.unsafe_get(c_off + j) })
     })
-    return { centroids, labels, inertia: final_inertia, n_iter }
+    return { centroids, labels, inertia: final_inertia, n_iter, }
   }
   // k == 1 final inertia
   let mut inertia = 0.0
@@ -1168,7 +1287,7 @@ pub fn kmeans(
   let centroids : Array[Array[Double]] = [
     Array::makei(d, fn(j) { c_flat.unsafe_get(j) }),
   ]
-  { centroids, labels, inertia, n_iter }
+  { centroids, labels, inertia, n_iter, }
 }
 
 ///|
@@ -1177,8 +1296,8 @@ pub fn kmeans(
 pub fn dbscan(
   data : Array[Array[Double]],
   eps : Double,
-  min_samples? : Int = 5,
-) -> Array[Int] raise @numeric.NumericError {
+  min_samples~ : Int32 = 5,
+) -> Array[Int32] raise @numeric.NumericError {
   let n = data.length()
   if eps <= 0.0 || min_samples < 1 {
     raise @numeric.InvalidInput("dbscan: requires eps > 0 and min_samples >= 1")
@@ -1201,7 +1320,7 @@ pub fn dbscan(
     }
     labels[i] = cluster_id
     in_queue[i] = true
-    let queue : Array[Int] = []
+    let queue : Array[Int32] = []
     for v in neighbors {
       if !in_queue[v] {
         in_queue[v] = true
@@ -1242,9 +1361,9 @@ pub struct GmmResult {
   means : Array[Array[Double]]
   covariances : Array[@matrix.Matrix]
   responsibilities : @matrix.Matrix
-  labels : Array[Int]
+  labels : Array[Int32]
   log_likelihood : Double
-  n_iter : Int
+  n_iter : Int32
   converged : Bool
 }
 
@@ -1325,7 +1444,9 @@ pub fn GmmResult::score_samples(
     let mut max_lp = lp.unsafe_get(i, 0)
     for c = 1; c < k; c = c + 1 {
       let v = lp.unsafe_get(i, c)
-      if v > max_lp { max_lp = v }
+      if v > max_lp {
+        max_lp = v
+      }
     }
     let mut sum_e = 0.0
     for c = 0; c < k; c = c + 1 {
@@ -1349,7 +1470,9 @@ pub fn GmmResult::predict_proba(
     let mut max_lp = lp.unsafe_get(i, 0)
     for c = 1; c < k; c = c + 1 {
       let v = lp.unsafe_get(i, c)
-      if v > max_lp { max_lp = v }
+      if v > max_lp {
+        max_lp = v
+      }
     }
     let mut sum_e = 0.0
     for c = 0; c < k; c = c + 1 {
@@ -1370,7 +1493,7 @@ pub fn GmmResult::predict_proba(
 pub fn GmmResult::predict(
   self : GmmResult,
   data : Array[Array[Double]],
-) -> Array[Int] raise @numeric.NumericError {
+) -> Array[Int32] raise @numeric.NumericError {
   let proba = self.predict_proba(data)
   let n = proba.rows()
   let k = proba.cols()
@@ -1393,11 +1516,11 @@ pub fn GmmResult::predict(
 /// initialized with `kmeans`. Flattens data and hoists all EM workspaces outside the loop.
 pub fn gmm_fit(
   data : Array[Array[Double]],
-  k : Int,
-  max_iter? : Int = 200,
-  tol? : Double = 1.0e-6,
-  reg_covar? : Double = 1.0e-6,
-  seed? : UInt64 = 42UL,
+  k : Int32,
+  max_iter~ : Int32 = 200,
+  tol~ : Double = 1.0e-6,
+  reg_covar~ : Double = 1.0e-6,
+  seed~ : UInt64 = 42UL,
 ) -> GmmResult raise @numeric.NumericError {
   let n = data.length()
   if n == 0 || data[0].is_empty() {
@@ -1445,13 +1568,19 @@ pub fn gmm_fit(
         cnt += 1
         let x_off = i * d
         for a = 0; a < d; a = a + 1 {
-          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
+          diff.unsafe_set(
+            a,
+            x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a),
+          )
         }
         for a = 0; a < d; a = a + 1 {
           let da = diff.unsafe_get(a)
           let c_row = a * d
           for b = a; b < d; b = b + 1 {
-            cov_raw.unsafe_set(c_row + b, cov_raw.unsafe_get(c_row + b) + da * diff.unsafe_get(b))
+            cov_raw.unsafe_set(
+              c_row + b,
+              cov_raw.unsafe_get(c_row + b) + da * diff.unsafe_get(b),
+            )
           }
         }
       }
@@ -1459,7 +1588,10 @@ pub fn gmm_fit(
     let scale = if cnt > 1 { 1.0 / cnt.to_double() } else { 1.0 }
     for a = 0; a < d; a = a + 1 {
       let c_row = a * d
-      cov_raw.unsafe_set(c_row + a, cov_raw.unsafe_get(c_row + a) * scale + reg_covar)
+      cov_raw.unsafe_set(
+        c_row + a,
+        cov_raw.unsafe_get(c_row + a) * scale + reg_covar,
+      )
       for b = a + 1; b < d; b = b + 1 {
         let v = cov_raw.unsafe_get(c_row + b) * scale
         cov_raw.unsafe_set(c_row + b, v)
@@ -1500,7 +1632,10 @@ pub fn gmm_fit(
       for i = 0; i < n; i = i + 1 {
         let x_off = i * d
         for a = 0; a < d; a = a + 1 {
-          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
+          diff.unsafe_set(
+            a,
+            x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a),
+          )
         }
         // Forward substitution L z = diff
         let mut maha = 0.0
@@ -1523,7 +1658,9 @@ pub fn gmm_fit(
       let mut max_lp = log_prob.unsafe_get(r_off)
       for c = 1; c < k; c = c + 1 {
         let v = log_prob.unsafe_get(r_off + c)
-        if v > max_lp { max_lp = v }
+        if v > max_lp {
+          max_lp = v
+        }
       }
       let mut sum_exp = 0.0
       for c = 0; c < k; c = c + 1 {
@@ -1557,7 +1694,8 @@ pub fn gmm_fit(
           for a = 0; a < d; a = a + 1 {
             means_flat.unsafe_set(
               m_off + a,
-              means_flat.unsafe_get(m_off + a) + w_ic * x_flat.unsafe_get(x_off + a),
+              means_flat.unsafe_get(m_off + a) +
+              w_ic * x_flat.unsafe_get(x_off + a),
             )
           }
         }
@@ -1566,7 +1704,10 @@ pub fn gmm_fit(
       let inv_nk = 1.0 / nk
       weights.unsafe_set(c, nk * inv_n)
       for a = 0; a < d; a = a + 1 {
-        means_flat.unsafe_set(m_off + a, means_flat.unsafe_get(m_off + a) * inv_nk)
+        means_flat.unsafe_set(
+          m_off + a,
+          means_flat.unsafe_get(m_off + a) * inv_nk,
+        )
       }
       let cov_raw = covs.unsafe_get(c).raw_data()
       for idx = 0; idx < dd; idx = idx + 1 {
@@ -1579,19 +1720,28 @@ pub fn gmm_fit(
         }
         let x_off = i * d
         for a = 0; a < d; a = a + 1 {
-          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
+          diff.unsafe_set(
+            a,
+            x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a),
+          )
         }
         for a = 0; a < d; a = a + 1 {
           let wda = w_ic * diff.unsafe_get(a)
           let c_row = a * d
           for b = a; b < d; b = b + 1 {
-            cov_raw.unsafe_set(c_row + b, cov_raw.unsafe_get(c_row + b) + wda * diff.unsafe_get(b))
+            cov_raw.unsafe_set(
+              c_row + b,
+              cov_raw.unsafe_get(c_row + b) + wda * diff.unsafe_get(b),
+            )
           }
         }
       }
       for a = 0; a < d; a = a + 1 {
         let c_row = a * d
-        cov_raw.unsafe_set(c_row + a, cov_raw.unsafe_get(c_row + a) * inv_nk + reg_covar)
+        cov_raw.unsafe_set(
+          c_row + a,
+          cov_raw.unsafe_get(c_row + a) * inv_nk + reg_covar,
+        )
         for b = a + 1; b < d; b = b + 1 {
           let v = cov_raw.unsafe_get(c_row + b) * inv_nk
           cov_raw.unsafe_set(c_row + b, v)

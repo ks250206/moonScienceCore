@@ -10,8 +10,8 @@
 /// - `volume`: enclosed volume of the convex hull
 #derive(Debug)
 pub struct ConvexHull3D {
-  vertices : Array[Int]
-  faces : Array[(Int, Int, Int)]
+  vertices : Array[Int32]
+  faces : Array[(Int32, Int32, Int32)]
   area : Double
   volume : Double
 }
@@ -42,11 +42,11 @@ fn face_normal(
 /// Construct a face `(i, j, k)` oriented away from an interior reference point `ref_pt`.
 fn orient_face_away(
   pts : Array[@vector.Vec3],
-  i : Int,
-  j : Int,
-  k : Int,
+  i : Int32,
+  j : Int32,
+  k : Int32,
   ref_pt : @vector.Vec3,
-) -> (Int, Int, Int) {
+) -> (Int32, Int32, Int32) {
   let n = face_normal(pts[i], pts[j], pts[k])
   if n.dot(ref_pt - pts[i]) > 0.0 {
     (i, k, j)
@@ -57,14 +57,14 @@ fn orient_face_away(
 
 ///|
 priv struct HullFace3D {
-  a : Int
-  b : Int
-  c : Int
+  a : Int32
+  b : Int32
+  c : Int32
   nx : Double
   ny : Double
   nz : Double
   offset : Double
-  outside : Array[Int]
+  outside : Array[Int32]
 }
 
 ///|
@@ -72,9 +72,9 @@ fn make_hull_face(
   px : FixedArray[Double],
   py : FixedArray[Double],
   pz : FixedArray[Double],
-  a : Int,
-  b : Int,
-  c : Int,
+  a : Int32,
+  b : Int32,
+  c : Int32,
 ) -> HullFace3D {
   let ax = px.unsafe_get(a)
   let ay = py.unsafe_get(a)
@@ -89,7 +89,7 @@ fn make_hull_face(
   let ny = uz * vx - ux * vz
   let nz = ux * vy - uy * vx
   let offset = nx * ax + ny * ay + nz * az
-  { a, b, c, nx, ny, nz, offset, outside: [] }
+  { a, b, c, nx, ny, nz, offset, outside: [], }
 }
 
 ///|
@@ -117,7 +117,10 @@ pub fn convex_hull_3d(
   let mut i0 = 0
   for i = 1; i < n; i = i + 1 {
     if px.unsafe_get(i) < px.unsafe_get(i0) ||
-      (px.unsafe_get(i) == px.unsafe_get(i0) && py.unsafe_get(i) < py.unsafe_get(i0)) {
+      (
+        px.unsafe_get(i) == px.unsafe_get(i0) &&
+        py.unsafe_get(i) < py.unsafe_get(i0)
+      ) {
       i0 = i
     }
   }
@@ -203,8 +206,8 @@ pub fn convex_hull_3d(
     }
   }
   // Reusable edge scratch arrays for O(E log E) horizon detection
-  let vis_edges : Array[(Int, Int, Int, Int)] = []
-  let orphans : Array[Int] = []
+  let vis_edges : Array[(Int32, Int32, Int32, Int32)] = []
+  let orphans : Array[Int32] = []
   let new_faces : Array[HullFace3D] = []
   // 2. Quickhull loop: expand furthest conflict point until all conflict lists are empty
   while true {
@@ -268,7 +271,11 @@ pub fn convex_hull_3d(
     }
     // Sort canonical edges in O(E log E); edges appearing once form the horizon
     vis_edges.sort_by(fn(e1, e2) {
-      if e1.0 != e2.0 { e1.0 - e2.0 } else { e1.1 - e2.1 }
+      if e1.0 != e2.0 {
+        e1.0 - e2.0
+      } else {
+        e1.1 - e2.1
+      }
     })
     new_faces.clear()
     let ne = vis_edges.length()
@@ -301,7 +308,7 @@ pub fn convex_hull_3d(
   }
   // 3. Gather unique vertices, surface area, and enclosed volume
   let used = FixedArray::make(n, false)
-  let faces : Array[(Int, Int, Int)] = Array(capacity=active.length())
+  let faces : Array[(Int32, Int32, Int32)] = Array(capacity=active.length())
   let mut area = 0.0
   let mut vol6 = 0.0
   for fc in active {
@@ -318,13 +325,13 @@ pub fn convex_hull_3d(
     let pc = points[c]
     vol6 += pa.dot(pb.cross(pc))
   }
-  let vertices : Array[Int] = []
+  let vertices : Array[Int32] = []
   for i = 0; i < n; i = i + 1 {
     if used[i] {
       vertices.push(i)
     }
   }
-  { vertices, faces, area, volume: (vol6 / 6.0).abs() }
+  { vertices, faces, area, volume: (vol6 / 6.0).abs(), }
 }
 
 ///|
@@ -334,7 +341,7 @@ pub fn convex_hull_3d(
 /// Returns positively oriented tetrahedra `(i, j, k, l)`.
 pub fn delaunay_3d(
   points : Array[@vector.Vec3],
-) -> Array[(Int, Int, Int, Int)] raise @numeric.NumericError {
+) -> Array[(Int32, Int32, Int32, Int32)] raise @numeric.NumericError {
   let n = points.length()
   if n < 4 {
     raise @numeric.InvalidInput("delaunay_3d: need at least 4 points")
@@ -347,19 +354,35 @@ pub fn delaunay_3d(
   let mut max_z = points[0].z
   for i = 1; i < n; i = i + 1 {
     let p = points[i]
-    if p.x < min_x { min_x = p.x }
-    if p.x > max_x { max_x = p.x }
-    if p.y < min_y { min_y = p.y }
-    if p.y > max_y { max_y = p.y }
-    if p.z < min_z { min_z = p.z }
-    if p.z > max_z { max_z = p.z }
+    if p.x < min_x {
+      min_x = p.x
+    }
+    if p.x > max_x {
+      max_x = p.x
+    }
+    if p.y < min_y {
+      min_y = p.y
+    }
+    if p.y > max_y {
+      max_y = p.y
+    }
+    if p.z < min_z {
+      min_z = p.z
+    }
+    if p.z > max_z {
+      max_z = p.z
+    }
   }
   let dx = max_x - min_x
   let dy = max_y - min_y
   let dz = max_z - min_z
   let mut span = dx
-  if dy > span { span = dy }
-  if dz > span { span = dz }
+  if dy > span {
+    span = dy
+  }
+  if dz > span {
+    span = dz
+  }
   if span <= 1.0e-15 {
     raise @numeric.InvalidInput("delaunay_3d: degenerate coincident points")
   }
@@ -379,7 +402,13 @@ pub fn delaunay_3d(
   order.sort_by(fn(i, j) {
     let xi = wx.unsafe_get(i)
     let xj = wx.unsafe_get(j)
-    if xi < xj { -1 } else if xi > xj { 1 } else { 0 }
+    if xi < xj {
+      -1
+    } else if xi > xj {
+      1
+    } else {
+      0
+    }
   })
   let cx = 0.5 * (min_x + max_x)
   let cy = 0.5 * (min_y + max_y)
@@ -399,10 +428,10 @@ pub fn delaunay_3d(
   wz.unsafe_set(n + 3, cz + 3.0 * big)
   // Flat SoA active tetrahedra with in-place swap-remove
   let cap = 6 * n + 32
-  let ta : Array[Int] = Array(capacity=cap)
-  let tb : Array[Int] = Array(capacity=cap)
-  let tc : Array[Int] = Array(capacity=cap)
-  let td : Array[Int] = Array(capacity=cap)
+  let ta : Array[Int32] = Array(capacity=cap)
+  let tb : Array[Int32] = Array(capacity=cap)
+  let tc : Array[Int32] = Array(capacity=cap)
+  let td : Array[Int32] = Array(capacity=cap)
   let tox : Array[Double] = Array(capacity=cap)
   let toy : Array[Double] = Array(capacity=cap)
   let toz : Array[Double] = Array(capacity=cap)
@@ -410,7 +439,7 @@ pub fn delaunay_3d(
   let tmax_x : Array[Double] = Array(capacity=cap)
   let tvalid : Array[Bool] = Array(capacity=cap)
   let mut n_act = 0
-  let push_tet = fn(i : Int, j : Int, k : Int, l : Int) {
+  let push_tet = fn(i : Int32, j : Int32, k : Int32, l : Int32) {
     let pax = wx.unsafe_get(i)
     let pay = wy.unsafe_get(i)
     let paz = wz.unsafe_get(i)
@@ -434,9 +463,15 @@ pub fn delaunay_3d(
     if det < 0.0 {
       b = k
       c = j
-      let tx = ux; ux = vx; vx = tx
-      let ty = uy; uy = vy; vy = ty
-      let tz = uz; uz = vz; vz = tz
+      let tx = ux
+      ux = vx
+      vx = tx
+      let ty = uy
+      uy = vy
+      vy = ty
+      let tz = uz
+      uz = vz
+      vz = tz
       det = -det
     }
     let (ox, oy, oz, r2, mx, valid) = if det <= 1.0e-30 {
@@ -488,13 +523,13 @@ pub fn delaunay_3d(
     n_act += 1
   }
   push_tet(n, n + 1, n + 2, n + 3)
-  let completed : Array[(Int, Int, Int, Int)] = []
-  let fk0 : Array[Int] = Array(capacity=128)
-  let fk1 : Array[Int] = Array(capacity=128)
-  let fk2 : Array[Int] = Array(capacity=128)
-  let ff0 : Array[Int] = Array(capacity=128)
-  let ff1 : Array[Int] = Array(capacity=128)
-  let ff2 : Array[Int] = Array(capacity=128)
+  let completed : Array[(Int32, Int32, Int32, Int32)] = []
+  let fk0 : Array[Int32] = Array(capacity=128)
+  let fk1 : Array[Int32] = Array(capacity=128)
+  let fk2 : Array[Int32] = Array(capacity=128)
+  let ff0 : Array[Int32] = Array(capacity=128)
+  let ff1 : Array[Int32] = Array(capacity=128)
+  let ff2 : Array[Int32] = Array(capacity=128)
   let retire_eps = 1.0e-8 * span
   for oi = 0; oi < n; oi = oi + 1 {
     let p = order.unsafe_get(oi)
@@ -532,18 +567,31 @@ pub fn delaunay_3d(
         let ddx = px - tox.unsafe_get(idx)
         let ddy = py - toy.unsafe_get(idx)
         let ddz = pz - toz.unsafe_get(idx)
-        if ddx * ddx + ddy * ddy + ddz * ddz < tr2.unsafe_get(idx) * (1.0 - 1.0e-12) {
+        if ddx * ddx + ddy * ddy + ddz * ddz <
+          tr2.unsafe_get(idx) * (1.0 - 1.0e-12) {
           let a = ta.unsafe_get(idx)
           let b = tb.unsafe_get(idx)
           let c = tc.unsafe_get(idx)
           let d = td.unsafe_get(idx)
-          let add_face = fn(u : Int, v : Int, w : Int) {
+          let add_face = fn(u : Int32, v : Int32, w : Int32) {
             let mut k0 = u
             let mut k1 = v
             let mut k2 = w
-            if k0 > k1 { let t = k0; k0 = k1; k1 = t }
-            if k1 > k2 { let t = k1; k1 = k2; k2 = t }
-            if k0 > k1 { let t = k0; k0 = k1; k1 = t }
+            if k0 > k1 {
+              let t = k0
+              k0 = k1
+              k1 = t
+            }
+            if k1 > k2 {
+              let t = k1
+              k1 = k2
+              k2 = t
+            }
+            if k0 > k1 {
+              let t = k0
+              k0 = k1
+              k1 = t
+            }
             if nf < fk0.length() {
               fk0[nf] = k0
               fk1[nf] = k1
@@ -626,9 +674,9 @@ pub fn delaunay_3d(
       let c2 = fk2.unsafe_get(i)
       let mut j = i + 1
       while j < nf &&
-        fk0.unsafe_get(j) == c0 &&
-        fk1.unsafe_get(j) == c1 &&
-        fk2.unsafe_get(j) == c2 {
+            fk0.unsafe_get(j) == c0 &&
+            fk1.unsafe_get(j) == c1 &&
+            fk2.unsafe_get(j) == c2 {
         j += 1
       }
       if j == i + 1 {
@@ -648,7 +696,7 @@ pub fn delaunay_3d(
   }
   // Filter zero-volume slivers against original unjittered coordinates
   let vol_tol = 1.0e-12 * span * span * span
-  let result : Array[(Int, Int, Int, Int)] = []
+  let result : Array[(Int32, Int32, Int32, Int32)] = []
   for t in completed {
     let v6 = orient3d(points[t.0], points[t.1], points[t.2], points[t.3])
     if v6.abs() > vol_tol {

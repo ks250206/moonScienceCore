@@ -838,3 +838,53 @@ pub fn lstsq_complex(
 ```
 
 Complex minimum-norm least-squares solution $\min_x \|Ax - b\|_2$ via `svd_complex`. Raises `@numeric.InvalidDimension` if `a.rows() != b.length()`.
+
+---
+
+### Allocation-Free Flat Small-Matrix Routines (v0.4.0)
+
+#### `solve_flat_into`
+
+```moonbit
+pub fn solve_flat_into(
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  n : Int,
+  x_out : FixedArray[Double],
+  piv_tol? : Double = 1.0e-13,
+) -> Bool
+```
+
+Solves the $n \times n$ linear system $Ax = b$ in-place on flat row-major `FixedArray[Double]` scratch buffers via Gaussian elimination with partial pivoting, writing the solution into `x_out[0 ..< n]` with zero heap allocations. Mutates `a` and `b`. Returns `false` if `n <= 0`, `piv_tol` is negative/non-finite, buffer lengths are too small (`a.length() < n * n`, `b.length() < n`, `x_out.length() < n`), or any pivot magnitude is $\le \text{piv\_tol}$ or non-finite; returns `true` on success.
+
+- **Aliasing:** `a` and `x_out` must **not** alias the same underlying `FixedArray` (`b` and `x_out` may safely alias).
+- **Failure state:** When returning `false`, the contents of `a`, `b`, and `x_out` are unspecified / partially modified.
+- **Pivot threshold:** `piv_tol` (default `1e-13`) is an **absolute** pivot magnitude threshold; scale inputs or adjust `piv_tol` when solving matrices whose entries are far below `1e-12`.
+
+#### `invert_flat_into`
+
+```moonbit
+pub fn invert_flat_into(
+  a : FixedArray[Double],
+  inv_out : FixedArray[Double],
+  n : Int,
+  inv_offset? : Int = 0,
+  piv_tol? : Double = 1.0e-14,
+) -> Bool
+```
+
+Computes $A^{-1}$ via Gauss–Jordan elimination with partial pivoting, mutating the flat row-major $n \times n$ buffer `a` in-place and writing the row-major inverse into `inv_out[inv_offset ..< inv_offset + n * n]` with zero heap allocations. Returns `false` on invalid dimensions, out-of-bounds offset/length, or singular/non-finite pivots ($\le \text{piv\_tol}$); returns `true` on success.
+
+- **Aliasing:** `a` and `inv_out` must **not** alias the same underlying `FixedArray`.
+- **Failure state:** When returning `false`, the contents of `a` and `inv_out` are unspecified / partially modified.
+- **Pivot threshold:** `piv_tol` (default `1e-14`) is an **absolute** pivot magnitude threshold; scale inputs or adjust `piv_tol` when inverting matrices whose entries are far below `1e-12`.
+
+```moonbit
+let a : FixedArray[Double] = [4.0, 1.0, 2.0, 3.0]
+let b : FixedArray[Double] = [1.0, 2.0]
+let x_out = FixedArray::make(2, 0.0)
+let ok_solve = @linalg.solve_flat_into(a.copy(), b, 2, x_out)
+
+let inv_out = FixedArray::make(4, 0.0)
+let ok_inv = @linalg.invert_flat_into(a, inv_out, 2, inv_offset=0)
+```

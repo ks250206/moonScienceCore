@@ -7,14 +7,14 @@
 ///|
 fn eigh_tridiag(
   a : @matrix.Matrix,
-  max_iter_per_ev : Int,
+  max_iter_per_ev : Int32,
 ) -> EighResult raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("eigh: matrix must be square")
   }
   let n = a.rows()
   if n == 0 {
-    return { eigenvalues: [], eigenvectors: @matrix.Matrix::zeros(0, 0) }
+    return { eigenvalues: [], eigenvectors: @matrix.Matrix::zeros(0, 0), }
   }
   if n == 1 {
     return {
@@ -95,7 +95,9 @@ fn eigh_tridiag(
         for k = 0; k <= j; k = k + 1 {
           z.unsafe_set(
             rj + k,
-            z.unsafe_get(rj + k) - uj * e.unsafe_get(k) - qj * z.unsafe_get(ri + k),
+            z.unsafe_get(rj + k) -
+            uj * e.unsafe_get(k) -
+            qj * z.unsafe_get(ri + k),
           )
         }
       }
@@ -263,5 +265,5 @@ fn eigh_tridiag(
     }
     c0 += tile
   }
-  { eigenvalues: sorted_vals, eigenvectors: v_out }
+  { eigenvalues: sorted_vals, eigenvectors: v_out, }
 }

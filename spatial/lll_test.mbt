@@ -1,11 +1,7 @@
 ///|
 test "periodic kdtree LLL reduction on highly skewed lattice" {
   // Highly skewed unimodular lattice equivalent to the unit cube Z^3
-  let h = @matrix.Mat3::new(
-    1.0, 10.0, 100.0,
-    0.0, 1.0, 10.0,
-    0.0, 0.0, 1.0,
-  )
+  let h = @matrix.Mat3::new(1.0, 10.0, 100.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0)
   let pts : Array[Array[Double]] = [
     [0.05, 0.05, 0.05],
     [0.95, 0.95, 0.95],

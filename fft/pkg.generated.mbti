@@ -61,6 +61,8 @@ pub fn irfft_split(FixedArray[Double], FixedArray[Double], n? : Int32) -> FixedA
 
 pub fn kaiser_window(Int32, Double) -> Array[Double]
 
+pub fn kramers_kronig(Array[Double], Array[Double], offset? : Double) -> Array[Double] raise @numeric.NumericError
+
 pub fn next_pow2(Int32) -> Int32
 
 pub fn rfft(Array[Double]) -> Array[@complex.Complex]

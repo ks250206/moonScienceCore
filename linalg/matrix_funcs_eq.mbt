@@ -10,7 +10,9 @@
 
 ///|
 /// Symmetrizes a square real matrix `0.5 * (M + M^T)` in a single pass.
-fn symmetrize_real(m : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
+fn symmetrize_real(
+  m : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError {
   let n = m.rows()
   let out = @matrix.Matrix::zeros(n, n)
   let mr = m.raw_data()
@@ -31,7 +33,7 @@ fn symmetrize_real(m : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericE
 /// with known block structure `blocks` (preserves quasi-upper-triangular form without re-running `schur`).
 fn sqrtm_quasi_triangular(
   t : @matrix.Matrix,
-  blocks : Array[(Int, Int)],
+  blocks : Array[(Int32, Int32)],
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let n = t.rows()
   let nb = blocks.length()
@@ -394,8 +396,14 @@ pub fn logm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
               let rk = k * n
               for j = k0; j < n; j = j + 1 {
                 let ykj = yq_raw.unsafe_get(rk + j)
-                yq_raw.unsafe_set(ri0 + j, yq_raw.unsafe_get(ri0 + j) - m0k * ykj)
-                yq_raw.unsafe_set(ri1 + j, yq_raw.unsafe_get(ri1 + j) - m1k * ykj)
+                yq_raw.unsafe_set(
+                  ri0 + j,
+                  yq_raw.unsafe_get(ri0 + j) - m0k * ykj,
+                )
+                yq_raw.unsafe_set(
+                  ri1 + j,
+                  yq_raw.unsafe_get(ri1 + j) - m1k * ykj,
+                )
               }
             }
           }
@@ -515,8 +523,10 @@ pub fn polar_complex(
     p_re.unsafe_set(i * n + i, pr_re.unsafe_get(i * n + i))
     p_im.unsafe_set(i * n + i, 0.0)
     for j = i + 1; j < n; j = j + 1 {
-      let avg_re = 0.5 * (pr_re.unsafe_get(i * n + j) + pr_re.unsafe_get(j * n + i))
-      let avg_im = 0.5 * (pr_im.unsafe_get(i * n + j) - pr_im.unsafe_get(j * n + i))
+      let avg_re = 0.5 *
+        (pr_re.unsafe_get(i * n + j) + pr_re.unsafe_get(j * n + i))
+      let avg_im = 0.5 *
+        (pr_im.unsafe_get(i * n + j) - pr_im.unsafe_get(j * n + i))
       p_re.unsafe_set(i * n + j, avg_re)
       p_im.unsafe_set(i * n + j, avg_im)
       p_re.unsafe_set(j * n + i, avg_re)
@@ -986,7 +996,8 @@ pub fn solve_discrete_lyapunov(
         for k = k_start; k < n; k = k + 1 {
           c00 += t_raw.unsafe_get(ri + k) * yt_col.unsafe_get(k * 2)
         }
-        let denom = 1.0 - t_raw.unsafe_get(ri + i0) * t_raw.unsafe_get(j0 * n + j0)
+        let denom = 1.0 -
+          t_raw.unsafe_get(ri + i0) * t_raw.unsafe_get(j0 * n + j0)
         if denom.abs() <= 1.0e-30 {
           if c00.abs() <= 1.0e-30 {
             y_raw.unsafe_set(ri + j0, 0.0)
@@ -1133,7 +1144,7 @@ pub fn solve_discrete_lyapunov(
 
 ///|
 /// Real part of eigenvalues of a 1x1 or 2x2 Real Schur diagonal block at index `k`.
-fn schur_block_real_part(t : @matrix.Matrix, k : Int, sz : Int) -> Double {
+fn schur_block_real_part(t : @matrix.Matrix, k : Int32, sz : Int32) -> Double {
   if sz == 1 {
     t.unsafe_get(k, k)
   } else {
@@ -1147,9 +1158,9 @@ fn schur_block_real_part(t : @matrix.Matrix, k : Int, sz : Int) -> Double {
 fn swap_schur_blocks(
   t : @matrix.Matrix,
   z : @matrix.Matrix,
-  k : Int,
-  p1 : Int,
-  p2 : Int,
+  k : Int32,
+  p1 : Int32,
+  p2 : Int32,
 ) -> Unit raise @numeric.NumericError {
   let n = t.rows()
   let d = p1 + p2
@@ -1331,9 +1342,14 @@ pub fn solve_care(
   let at = a.transpose()
   let q_norm = q_sym.frobenius_norm()
   for _polish = 0; _polish < 3; _polish = _polish + 1 {
-    let res = at.mat_mul(p).add(p.mat_mul(a)).sub(p.mat_mul(g).mat_mul(p)).add(q_sym)
+    let res = at
+      .mat_mul(p)
+      .add(p.mat_mul(a))
+      .sub(p.mat_mul(g).mat_mul(p))
+      .add(q_sym)
     let res_norm = res.frobenius_norm()
-    if res_norm <= 1.0e-13 * (1.0 + q_norm + a.frobenius_norm() * p.frobenius_norm()) {
+    if res_norm <=
+      1.0e-13 * (1.0 + q_norm + a.frobenius_norm() * p.frobenius_norm()) {
       break
     }
     let a_cl = a.sub(g.mat_mul(p))
@@ -1419,7 +1435,8 @@ pub fn solve_dare(
     ak = ak_next
     gk = gk_next
     hk = hk_next
-    if diff <= 1.0e-14 * (1.0 + h_norm) && ak.frobenius_norm() <= 1.0e-12 * (1.0 + a0_norm) {
+    if diff <= 1.0e-14 * (1.0 + h_norm) &&
+      ak.frobenius_norm() <= 1.0e-12 * (1.0 + a0_norm) {
       converged = true
       break
     }
@@ -1436,7 +1453,8 @@ pub fn solve_dare(
       .sub(hk)
       .sub(bt_pa.transpose().mat_mul(k_gain))
       .add(q_sym)
-    if res.frobenius_norm() > 1.0e-8 * (1.0 + q_sym.frobenius_norm() + hk.frobenius_norm()) {
+    if res.frobenius_norm() >
+      1.0e-8 * (1.0 + q_sym.frobenius_norm() + hk.frobenius_norm()) {
       raise @numeric.NonConvergence(
         "solve_dare: SDA did not converge within 60 doubling iterations",
       )

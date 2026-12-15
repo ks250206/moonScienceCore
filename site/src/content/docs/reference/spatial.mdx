@@ -225,6 +225,47 @@ pub struct ConvexHull3D {
 | `area` | `Double` | Total surface area of the hull. |
 | `volume` | `Double` | Enclosed positive 3D volume of the hull. |
 
+### `HullEvalResult`
+
+Result of evaluating a query point `(coord, height)` against a `LowerConvexHullND` (v0.4.0).
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct HullEvalResult {
+  hull_height : Double
+  signed_distance : Double
+  simplex_vertices : Array[Int]
+  barycentric_weights : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `hull_height` | `Double` | Interpolated lower convex hull height $\sum_j w_j h_{v_j}$ at `coord`. |
+| `signed_distance` | `Double` | Signed height above the hull `height - hull_height` (`< 0` strictly below hull, `0` on hull, `> 0` above hull). |
+| `simplex_vertices` | `Array[Int]` | Input point indices of the enclosing `(dim - 1)`-simplex (length `dim`). |
+| `barycentric_weights` | `Array[Double]` | Normalized non-negative barycentric weights summing to `1.0` (length `dim`). |
+
+### `LowerConvexHullND`
+
+$N$-dimensional lower convex hull over an anchor `(dim - 1)`-simplex with precomputed per-facet AABBs and flat `dim x dim` matrix inverses for fast evaluation (v0.4.0).
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct LowerConvexHullND {
+  dim : Int
+  simplices : Array[Array[Int]]
+  vertex_indices : Array[Int]
+  // private fields
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `dim` | `Int` | Ambient coordinate dimension (number of vertices per simplex). |
+| `simplices` | `Array[Array[Int]]` | Simplices of the lower convex hull as sorted input point index arrays of length `dim`. |
+| `vertex_indices` | `Array[Int]` | Sorted unique input point indices lying on the lower convex hull. |
+
 ---
 
 ## Complete Functions & Methods Reference
@@ -426,4 +467,76 @@ let xb = @matrix.Matrix::from_2d([[1.0, 0.0], [2.0, 2.0], [0.0, 1.0]])
 let d_ab = @spatial.cdist(xa, xb, metric=@spatial.DistanceMetric::Cosine)
 let k_rbf = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Rbf(1.0))
 let k_poly = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Polynomial(2, 1.0))
+```
+
+---
+
+### N-Dimensional Lower Convex Hull (v0.4.0)
+
+#### `lower_convex_hull_nd`
+
+```moonbit
+pub fn lower_convex_hull_nd(
+  coords : Array[FixedArray[Double]],
+  heights : Array[Double],
+  anchor_indices : Array[Int],
+  tol? : Double = 1.0e-11,
+) -> LowerConvexHullND raise @numeric.NumericError
+```
+
+Builds the lower convex hull of points `(coords[i], heights[i])` over the `(dim - 1)`-simplex spanned by `anchor_indices` (`dim = anchor_indices.length()`). Candidate points must lie inside the anchor `(dim - 1)`-simplex (anchor barycentric weights `>= -1e-12` and summing to `1` within `1e-10`): points outside this domain are ignored, and points within boundary tolerance `[-1e-12, 0)` are projected onto the anchor simplex boundary. Uses Andrew's monotone chain for `dim == 2`, and Quickhull-style Beneath–Beyond triangulation for `dim >= 3` with `UInt64` bit-packed ridge keys (and `RidgeKey` fallback), local ridge-adjacency BFS visibility with relative vertical tolerance, per-facet outside-point conflict lists, per-pivot degeneracy threshold (`1e-13` via `@linalg.solve_flat_into`), a 2-pass verification sweep, and an exact tiling volume invariant check (`dim >= 2`). Duplicate coordinates within `1e-11` are automatically deduplicated keeping the lowest-height input index, and per-facet AABBs and flat `dim x dim` matrix inverses (`@linalg.invert_flat_into`) are precomputed.
+
+- **Errors:** Raises `@numeric.InvalidInput`, `@numeric.InvalidDimension`, `@numeric.BoundsError`, `@numeric.SingularMatrix`, or `@numeric.NumericalInstability`.
+
+#### `LowerConvexHullND::evaluate`
+
+```moonbit
+pub fn LowerConvexHullND::evaluate(
+  self : LowerConvexHullND,
+  coord : FixedArray[Double],
+  height : Double,
+  tol? : Double = 1.0e-9,
+) -> HullEvalResult raise @numeric.NumericError
+```
+
+Evaluates `(coord, height)` against the lower convex hull using per-facet AABB early rejection (`tol`, default `1e-9`) and $O(\text{dim}^2)$ cached `inv_A * coord` matrix-vector multiplication with early exit, plus a boundary fallback pass (`max(tol, 1e-6)`). Returns `HullEvalResult` with `hull_height`, `signed_distance = height - hull_height`, `simplex_vertices`, and normalized `barycentric_weights`.
+
+- **Errors:** Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput`, `@numeric.OutOfRange` (when `coord` lies outside the hull domain), or `@numeric.NumericalInstability`.
+
+#### `LowerConvexHullND::simplices`
+
+```moonbit
+pub fn LowerConvexHullND::simplices(self : LowerConvexHullND) -> Array[Array[Int]]
+```
+
+Returns defensive copies of the lower convex hull simplices as arrays of input point indices.
+
+#### `LowerConvexHullND::vertex_indices`
+
+```moonbit
+pub fn LowerConvexHullND::vertex_indices(self : LowerConvexHullND) -> Array[Int]
+```
+
+Returns a defensive copy of the sorted unique input point indices appearing on the lower convex hull.
+
+#### `LowerConvexHullND::dim`
+
+```moonbit
+pub fn LowerConvexHullND::dim(self : LowerConvexHullND) -> Int
+```
+
+Returns the ambient coordinate dimension `dim` (vertices per simplex).
+
+```moonbit
+let coords : Array[FixedArray[Double]] = [
+  [1.0, 0.0, 0.0],
+  [0.0, 1.0, 0.0],
+  [0.0, 0.0, 1.0],
+  [0.5, 0.5, 0.0],
+  [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+]
+let heights = [0.0, 0.0, 0.0, -0.4, -0.6]
+let hull = @spatial.lower_convex_hull_nd(coords, heights, [0, 1, 2])
+let eval = hull.evaluate([0.25, 0.25, 0.5], -0.2)
+// eval.hull_height == -0.45, eval.signed_distance == +0.25
 ```

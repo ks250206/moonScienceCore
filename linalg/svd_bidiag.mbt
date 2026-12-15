@@ -30,9 +30,9 @@ fn svd_givens(a : Double, b : Double) -> (Double, Double, Double) {
 /// `row[r2]' = -s * row[r1] + c * row[r2]`
 fn apply_givens_rows(
   mat : FixedArray[Double],
-  r1 : Int,
-  r2 : Int,
-  len : Int,
+  r1 : Int32,
+  r2 : Int32,
+  len : Int32,
   c : Double,
   s : Double,
 ) -> Unit {
@@ -75,7 +75,7 @@ fn apply_givens_rows(
 /// Uses Chan's R-SVD (`A = Q * R`, then SVD of `n x n` `R`, `U = Q * U_r`) when `m >= 2 * n`.
 fn svd_bidiag_tall(
   a : @matrix.Matrix,
-  max_iter_per_sv : Int,
+  max_iter_per_sv : Int32,
 ) -> SvdResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
@@ -91,7 +91,7 @@ fn svd_bidiag_tall(
     let qr_res = qr(a)
     let sub = svd_bidiag_tall(qr_res.r, max_iter_per_sv)
     let u_full = qr_res.q.mat_mul(sub.u)
-    return { u: u_full, s: sub.s, vt: sub.vt }
+    return { u: u_full, s: sub.s, vt: sub.vt, }
   }
   // Copy A into working buffer `b` (m x n)
   let b = a.raw_data().copy()
@@ -328,7 +328,7 @@ fn svd_bidiag_tall(
         t22
       } else {
         let sgn_d = if delta >= 0.0 { 1.0 } else { -1.0 }
-        t22 - (t12 * t12) / (delta + sgn_d * @math.hypot(delta, t12))
+        t22 - t12 * t12 / (delta + sgn_d * @math.hypot(delta, t12))
       }
       let dl = d.unsafe_get(split_l)
       let el = e.unsafe_get(split_l)
@@ -404,7 +404,7 @@ fn svd_bidiag_tall(
     }
     c0 += tile
   }
-  { u: u_out, s: s_out, vt: vt_out }
+  { u: u_out, s: s_out, vt: vt_out, }
 }
 
 ///|
@@ -412,7 +412,7 @@ fn svd_bidiag_tall(
 /// Used by `rank` and `cond` for 3x–5x speedup and lower memory usage.
 fn svd_values_only(
   a : @matrix.Matrix,
-  max_iter_per_sv? : Int = 100,
+  max_iter_per_sv~ : Int32 = 100,
 ) -> Array[Double] raise @numeric.NumericError {
   let work = if a.rows() >= a.cols() { a } else { a.transpose() }
   let m0 = work.rows()
@@ -626,7 +626,9 @@ fn svd_values_only(
       }
       iter += 1
       if iter > max_iter_per_sv {
-        raise @numeric.NonConvergence("svd_values_only: Golub-Kahan QR did not converge")
+        raise @numeric.NonConvergence(
+          "svd_values_only: Golub-Kahan QR did not converge",
+        )
       }
       let dk = d.unsafe_get(k)
       let dk1 = d.unsafe_get(k - 1)
@@ -640,7 +642,7 @@ fn svd_values_only(
         t22
       } else {
         let sgn_d = if delta >= 0.0 { 1.0 } else { -1.0 }
-        t22 - (t12 * t12) / (delta + sgn_d * @math.hypot(delta, t12))
+        t22 - t12 * t12 / (delta + sgn_d * @math.hypot(delta, t12))
       }
       let dl = d.unsafe_get(split_l)
       let el = e.unsafe_get(split_l)

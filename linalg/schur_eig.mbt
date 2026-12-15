@@ -70,8 +70,8 @@ fn canonicalize_2x2_givens(
 fn apply_givens_similarity_zt(
   h_raw : FixedArray[Double],
   zt : FixedArray[Double],
-  n : Int,
-  p : Int,
+  n : Int32,
+  p : Int32,
   cs : Double,
   sn : Double,
 ) -> Unit {
@@ -96,14 +96,14 @@ fn apply_givens_similarity_zt(
 /// Stores `Z^T` row-major throughout reduction and QR sweeps for unit-stride cache access.
 pub fn schur(
   a : @matrix.Matrix,
-  max_iter? : Int = 1000,
+  max_iter~ : Int32 = 1000,
 ) -> SchurResult raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("schur: matrix must be square")
   }
   let n = a.rows()
   if n == 0 {
-    return { t: a.copy(), z: @matrix.Matrix::zeros(0, 0), eigenvalues: [] }
+    return { t: a.copy(), z: @matrix.Matrix::zeros(0, 0), eigenvalues: [], }
   }
   if n == 1 {
     return {
@@ -162,7 +162,10 @@ pub fn schur(
       let vi = v.unsafe_get(i)
       let ri = (k + 1 + i) * n
       for j = k; j < n; j = j + 1 {
-        h_raw.unsafe_set(ri + j, h_raw.unsafe_get(ri + j) - vi * w_buf.unsafe_get(j))
+        h_raw.unsafe_set(
+          ri + j,
+          h_raw.unsafe_get(ri + j) - vi * w_buf.unsafe_get(j),
+        )
       }
     }
     // Right apply to H[:, k+1:] (row-major)
@@ -175,7 +178,10 @@ pub fn schur(
       let sc = beta * dot
       if sc != 0.0 {
         for j = 0; j < m; j = j + 1 {
-          h_raw.unsafe_set(ri + j, h_raw.unsafe_get(ri + j) - sc * v.unsafe_get(j))
+          h_raw.unsafe_set(
+            ri + j,
+            h_raw.unsafe_get(ri + j) - sc * v.unsafe_get(j),
+          )
         }
       }
     }
@@ -213,7 +219,9 @@ pub fn schur(
   while nn >= 0 {
     total_iter += 1
     if total_iter > max_iter * n {
-      raise @numeric.NonConvergence("schur: Francis QR iteration did not converge")
+      raise @numeric.NonConvergence(
+        "schur: Francis QR iteration did not converge",
+      )
     }
     let mut l = nn
     while l > 0 {
@@ -400,8 +408,15 @@ pub fn schur(
   let mut idx = 0
   while idx < n {
     let diag_s = h_raw.unsafe_get(idx * n + idx).abs() +
-      (if idx + 1 < n { h_raw.unsafe_get((idx + 1) * n + idx + 1).abs() } else { 0.0 })
-    let sub_thresh = @cmp.maximum(1.0e-13 * @cmp.maximum(diag_s, h_norm), 1.0e-300)
+      (if idx + 1 < n {
+        h_raw.unsafe_get((idx + 1) * n + idx + 1).abs()
+      } else {
+        0.0
+      })
+    let sub_thresh = @cmp.maximum(
+      1.0e-13 * @cmp.maximum(diag_s, h_norm),
+      1.0e-300,
+    )
     if idx + 1 < n && h_raw.unsafe_get((idx + 1) * n + idx).abs() > sub_thresh {
       let a11 = h_raw.unsafe_get(idx * n + idx)
       let a12 = h_raw.unsafe_get(idx * n + idx + 1)
@@ -427,14 +442,14 @@ pub fn schur(
       idx += 1
     }
   }
-  { t: h, z: z_mat, eigenvalues: eigs }
+  { t: h, z: z_mat, eigenvalues: eigs, }
 }
 
 ///|
 /// Extract block start indices and sizes (1 or 2) from a Real Schur matrix `T`.
-fn schur_blocks(t : @matrix.Matrix) -> Array[(Int, Int)] {
+fn schur_blocks(t : @matrix.Matrix) -> Array[(Int32, Int32)] {
   let n = t.rows()
-  let blocks : Array[(Int, Int)] = []
+  let blocks : Array[(Int32, Int32)] = []
   let mut i = 0
   while i < n {
     if i + 1 < n && t.unsafe_get(i + 1, i).abs() > 0.0 {
@@ -490,14 +505,14 @@ fn solve_2x2_complex_unboxed(
 /// unboxed `(re, im)` back-substitution, and a single batched `Z * Y` GEMM.
 pub fn eig(
   a : @matrix.Matrix,
-  max_iter? : Int = 1000,
+  max_iter~ : Int32 = 1000,
 ) -> EigResult raise @numeric.NumericError {
   let dec = schur(a, max_iter~)
   let t = dec.t
   let z = dec.z
   let n = t.rows()
   if n == 0 {
-    return { eigenvalues: [], eigenvectors: [] }
+    return { eigenvalues: [], eigenvectors: [], }
   }
   let t_raw = t.raw_data()
   let raw_tnorm = t.frobenius_norm()
@@ -527,7 +542,11 @@ pub fn eig(
           }
           let d = t_raw.unsafe_get(rp + p0) - lam
           let denom = if d.abs() < smin {
-            if d >= 0.0 { smin } else { -smin }
+            if d >= 0.0 {
+              smin
+            } else {
+              -smin
+            }
           } else {
             d
           }
@@ -683,7 +702,7 @@ pub fn eig(
       c_idx += 2
     }
   }
-  { eigenvalues, eigenvectors }
+  { eigenvalues, eigenvectors, }
 }
 
 ///|
@@ -777,7 +796,10 @@ fn solve_4x4_inline(
       let factor = k4.unsafe_get(r_r + col) * inv_d
       if factor != 0.0 {
         for j = col + 1; j < 4; j = j + 1 {
-          k4.unsafe_set(r_r + j, k4.unsafe_get(r_r + j) - factor * k4.unsafe_get(r_c + j))
+          k4.unsafe_set(
+            r_r + j,
+            k4.unsafe_get(r_r + j) - factor * k4.unsafe_get(r_c + j),
+          )
         }
         r4.unsafe_set(row, r4.unsafe_get(row) - factor * rc_rhs)
       }
@@ -800,7 +822,7 @@ fn solve_4x4_inline(
 /// `A = Z * T * Z^T` with zero-allocation inline Sylvester solvers.
 pub fn sqrtm(
   a : @matrix.Matrix,
-  max_iter? : Int = 1000,
+  max_iter~ : Int32 = 1000,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("sqrtm: matrix must be square")
@@ -839,7 +861,8 @@ pub fn sqrtm(
     let sym_dec = eigh(a)
     let w_vals = sym_dec.eigenvalues
     let v_raw = sym_dec.eigenvectors.raw_data()
-    let tol_neg = -1.0e-12 * (if max_a > 0.0 { max_a * n.to_double().sqrt() } else { 1.0 })
+    let tol_neg = -1.0e-12 *
+      (if max_a > 0.0 { max_a * n.to_double().sqrt() } else { 1.0 })
     let vs = @matrix.Matrix::zeros(n, n)
     let vs_raw = vs.raw_data()
     for j = 0; j < n; j = j + 1 {

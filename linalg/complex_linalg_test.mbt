@@ -40,7 +40,10 @@ test "complex solve, inv, det, qr, eigh, svd" {
   let eig = @linalg.eigh_complex(h)
   let eye4 = @matrix.ComplexMatrix::identity(4)
   // V^H V = I
-  assert_true(eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye4).frobenius_norm() < 1.0e-12)
+  assert_true(
+    eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye4).frobenius_norm() <
+    1.0e-12,
+  )
   // H * V = V * diag(values)
   let hv = h.mat_mul(eig.vectors)
   for col = 0; col < 4; col = col + 1 {
@@ -54,14 +57,18 @@ test "complex solve, inv, det, qr, eigh, svd" {
   }
   // Trace preservation: sum(values) == Re(trace(H)) = 4.5
   let mut sum_ev = 0.0
-  for v in eig.values { sum_ev += v }
+  for v in eig.values {
+    sum_ev += v
+  }
   assert_true((sum_ev - 4.5).abs() < 1.0e-12)
 
   // Complex SVD on tall 4x3 and wide 3x4 matrices
   let sv = @linalg.svd_complex(tall)
   assert_eq(sv.s.length(), 3)
   assert_true(sv.u.adjoint().mat_mul(sv.u).sub(eye3).frobenius_norm() < 1.0e-12)
-  assert_true(sv.vh.mat_mul(sv.vh.adjoint()).sub(eye3).frobenius_norm() < 1.0e-12)
+  assert_true(
+    sv.vh.mat_mul(sv.vh.adjoint()).sub(eye3).frobenius_norm() < 1.0e-12,
+  )
   let diag_s = @matrix.ComplexMatrix::zeros(3, 3)
   for i = 0; i < 3; i = i + 1 {
     diag_s.unsafe_set_parts(i, i, sv.s[i], 0.0)
@@ -85,7 +92,13 @@ test "complex solve, inv, det, qr, eigh, svd" {
   ])
   let geig = @linalg.eigh_complex_generalized(h, s_ov)
   assert_true(
-    geig.vectors.adjoint().mat_mul(s_ov).mat_mul(geig.vectors).sub(eye4).frobenius_norm() < 1.0e-11,
+    geig.vectors
+    .adjoint()
+    .mat_mul(s_ov)
+    .mat_mul(geig.vectors)
+    .sub(eye4)
+    .frobenius_norm() <
+    1.0e-11,
   )
   let hgv = h.mat_mul(geig.vectors)
   let sgv = s_ov.mat_mul(geig.vectors)
@@ -122,17 +135,26 @@ test "complex solve, inv, det, qr, eigh, svd" {
   let qr_big = @linalg.qr_complex(tall_big)
   assert_eq(qr_big.q.rows(), m_tall)
   assert_eq(qr_big.q.cols(), 2)
-  assert_true(qr_big.q.adjoint().mat_mul(qr_big.q).sub(eye2).frobenius_norm() < 1.0e-11)
-  assert_true(qr_big.q.mat_mul(qr_big.r).sub(tall_big).frobenius_norm() < 1.0e-10)
+  assert_true(
+    qr_big.q.adjoint().mat_mul(qr_big.q).sub(eye2).frobenius_norm() < 1.0e-11,
+  )
+  assert_true(
+    qr_big.q.mat_mul(qr_big.r).sub(tall_big).frobenius_norm() < 1.0e-10,
+  )
   let sv_big = @linalg.svd_complex(tall_big)
   assert_eq(sv_big.u.rows(), m_tall)
   assert_eq(sv_big.u.cols(), 2)
   assert_eq(sv_big.s.length(), 2)
-  assert_true(sv_big.u.adjoint().mat_mul(sv_big.u).sub(eye2).frobenius_norm() < 1.0e-11)
+  assert_true(
+    sv_big.u.adjoint().mat_mul(sv_big.u).sub(eye2).frobenius_norm() < 1.0e-11,
+  )
   let s_big = @matrix.ComplexMatrix::zeros(2, 2)
   s_big.unsafe_set_parts(0, 0, sv_big.s[0], 0.0)
   s_big.unsafe_set_parts(1, 1, sv_big.s[1], 0.0)
-  assert_true(sv_big.u.mat_mul(s_big).mat_mul(sv_big.vh).sub(tall_big).frobenius_norm() < 1.0e-10)
+  assert_true(
+    sv_big.u.mat_mul(s_big).mat_mul(sv_big.vh).sub(tall_big).frobenius_norm() <
+    1.0e-10,
+  )
 }
 
 ///|
@@ -157,23 +179,39 @@ test "complex eigh, svd, qr, generalized eigh, pinv on 20x20 and 28x14 matrices"
   }
   let eye_n = @matrix.ComplexMatrix::identity(n)
   let eig = @linalg.eigh_complex(h)
-  assert_true(eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye_n).frobenius_norm() < 1.0e-10)
+  assert_true(
+    eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye_n).frobenius_norm() <
+    1.0e-10,
+  )
   let diag_w = @matrix.ComplexMatrix::zeros(n, n)
   for i = 0; i < n; i = i + 1 {
     diag_w.unsafe_set_parts(i, i, eig.values[i], 0.0)
   }
-  assert_true(h.mat_mul(eig.vectors).sub(eig.vectors.mat_mul(diag_w)).frobenius_norm() < 1.0e-10)
+  assert_true(
+    h.mat_mul(eig.vectors).sub(eig.vectors.mat_mul(diag_w)).frobenius_norm() <
+    1.0e-10,
+  )
 
   let geig = @linalg.eigh_complex_generalized(h, s_ov)
   assert_true(
-    geig.vectors.adjoint().mat_mul(s_ov).mat_mul(geig.vectors).sub(eye_n).frobenius_norm() < 1.0e-10,
+    geig.vectors
+    .adjoint()
+    .mat_mul(s_ov)
+    .mat_mul(geig.vectors)
+    .sub(eye_n)
+    .frobenius_norm() <
+    1.0e-10,
   )
   let diag_gw = @matrix.ComplexMatrix::zeros(n, n)
   for i = 0; i < n; i = i + 1 {
     diag_gw.unsafe_set_parts(i, i, geig.values[i], 0.0)
   }
   assert_true(
-    h.mat_mul(geig.vectors).sub(s_ov.mat_mul(geig.vectors).mat_mul(diag_gw)).frobenius_norm() < 1.0e-9,
+    h
+    .mat_mul(geig.vectors)
+    .sub(s_ov.mat_mul(geig.vectors).mat_mul(diag_gw))
+    .frobenius_norm() <
+    1.0e-9,
   )
 
   let m = 28
@@ -184,20 +222,27 @@ test "complex eigh, svd, qr, generalized eigh, pinv on 20x20 and 28x14 matrices"
       rect.unsafe_set_parts(
         i,
         j,
-        @math.cos((i * 3 + j * 5).to_double() * 0.2) + (if i == j { 2.0 } else { 0.0 }),
+        @math.cos((i * 3 + j * 5).to_double() * 0.2) +
+        (if i == j { 2.0 } else { 0.0 }),
         @math.sin((i * 2 - j * 7).to_double() * 0.2),
       )
     }
   }
   let eye_k = @matrix.ComplexMatrix::identity(k)
   let sv = @linalg.svd_complex(rect)
-  assert_true(sv.u.adjoint().mat_mul(sv.u).sub(eye_k).frobenius_norm() < 1.0e-10)
-  assert_true(sv.vh.mat_mul(sv.vh.adjoint()).sub(eye_k).frobenius_norm() < 1.0e-10)
+  assert_true(
+    sv.u.adjoint().mat_mul(sv.u).sub(eye_k).frobenius_norm() < 1.0e-10,
+  )
+  assert_true(
+    sv.vh.mat_mul(sv.vh.adjoint()).sub(eye_k).frobenius_norm() < 1.0e-10,
+  )
   let ds = @matrix.ComplexMatrix::zeros(k, k)
   for i = 0; i < k; i = i + 1 {
     ds.unsafe_set_parts(i, i, sv.s[i], 0.0)
   }
-  assert_true(sv.u.mat_mul(ds).mat_mul(sv.vh).sub(rect).frobenius_norm() < 1.0e-10)
+  assert_true(
+    sv.u.mat_mul(ds).mat_mul(sv.vh).sub(rect).frobenius_norm() < 1.0e-10,
+  )
   let p_rect = @linalg.pinv_complex(rect)
   assert_true(p_rect.mat_mul(rect).sub(eye_k).frobenius_norm() < 1.0e-10)
 }
@@ -232,23 +277,33 @@ test "blocked Level-3 thresholds (n=70): real/complex LU, TRSM, QR, Cholesky, Ei
   let ar_inv = @linalg.inv(ar)
   assert_true(ar.mat_mul(ar_inv).sub(eye_r).frobenius_norm() < 1.0e-10)
   let qr_r = @linalg.qr(ar)
-  assert_true(qr_r.q.transpose().mat_mul(qr_r.q).sub(eye_r).frobenius_norm() < 1.0e-10)
+  assert_true(
+    qr_r.q.transpose().mat_mul(qr_r.q).sub(eye_r).frobenius_norm() < 1.0e-10,
+  )
   assert_true(qr_r.q.mat_mul(qr_r.r).sub(ar).frobenius_norm() < 1.0e-10)
   // Complex blocked LU + blocked TRSM inv_complex + Compact-WY qr_complex
   let eye_c = @matrix.ComplexMatrix::identity(n)
   let ac_inv = @linalg.inv_complex(ac)
   assert_true(ac.mat_mul(ac_inv).sub(eye_c).frobenius_norm() < 1.0e-10)
   let qr_c = @linalg.qr_complex(ac)
-  assert_true(qr_c.q.adjoint().mat_mul(qr_c.q).sub(eye_c).frobenius_norm() < 1.0e-10)
+  assert_true(
+    qr_c.q.adjoint().mat_mul(qr_c.q).sub(eye_c).frobenius_norm() < 1.0e-10,
+  )
   assert_true(qr_c.q.mat_mul(qr_c.r).sub(ac).frobenius_norm() < 1.0e-10)
   // Complex blocked Cholesky + lower-triangle eigh_complex
   let lc = @linalg.cholesky_complex(hpd)
   assert_true(lc.mat_mul(lc.adjoint()).sub(hpd).frobenius_norm() < 1.0e-10)
   let ec = @linalg.eigh_complex(hpd)
-  assert_true(ec.vectors.adjoint().mat_mul(ec.vectors).sub(eye_c).frobenius_norm() < 1.0e-9)
+  assert_true(
+    ec.vectors.adjoint().mat_mul(ec.vectors).sub(eye_c).frobenius_norm() <
+    1.0e-9,
+  )
   let diag_e = @matrix.ComplexMatrix::zeros(n, n)
   for i = 0; i < n; i = i + 1 {
     diag_e.unsafe_set_parts(i, i, ec.values[i], 0.0)
   }
-  assert_true(hpd.mat_mul(ec.vectors).sub(ec.vectors.mat_mul(diag_e)).frobenius_norm() < 1.0e-9)
+  assert_true(
+    hpd.mat_mul(ec.vectors).sub(ec.vectors.mat_mul(diag_e)).frobenius_norm() <
+    1.0e-9,
+  )
 }

@@ -8,7 +8,7 @@
 pub struct LuResult {
   l : @matrix.Matrix
   u : @matrix.Matrix
-  perm : Array[Int]
+  perm : Array[Int32]
   sign : Double
 }
 
@@ -34,7 +34,7 @@ pub struct QrResult {
 
 ///|
 pub fn QrResult::new(q : @matrix.Matrix, r : @matrix.Matrix) -> QrResult {
-  { q, r }
+  { q, r, }
 }
 
 ///|
@@ -50,7 +50,7 @@ pub fn EighResult::new(
   eigenvalues : Array[Double],
   eigenvectors : @matrix.Matrix,
 ) -> EighResult {
-  { eigenvalues, eigenvectors }
+  { eigenvalues, eigenvectors, }
 }
 
 ///|
@@ -68,7 +68,7 @@ pub fn SvdResult::new(
   s : Array[Double],
   vt : @matrix.Matrix,
 ) -> SvdResult {
-  { u, s, vt }
+  { u, s, vt, }
 }
 
 ///|
@@ -77,7 +77,7 @@ pub fn SvdResult::new(
 pub struct LstsqResult {
   x : Array[Double]
   residual_norm : Double
-  rank : Int
+  rank : Int32
   singular_values : Array[Double]
 }
 
@@ -86,7 +86,7 @@ pub struct LstsqResult {
 /// Uses Level-3 right-looking blocked LU (`nb = 32`) calling `@matrix.dgemm_raw` when `n >= 64`.
 fn lu_factor_raw(
   a : @matrix.Matrix,
-) -> (FixedArray[Double], Array[Int], Double) raise @numeric.NumericError {
+) -> (FixedArray[Double], Array[Int32], Double) raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("lu: matrix must be square")
   }
@@ -129,7 +129,10 @@ fn lu_factor_raw(
             piv = i
           }
         }
-        let piv_tol = @cmp.maximum(1.0e-15 * init_col_max.unsafe_get(k), 1.0e-300)
+        let piv_tol = @cmp.maximum(
+          1.0e-15 * init_col_max.unsafe_get(k),
+          1.0e-300,
+        )
         if max_val <= piv_tol {
           raise @numeric.SingularMatrix("lu: matrix is singular at column \{k}")
         }
@@ -153,7 +156,10 @@ fn lu_factor_raw(
           w.unsafe_set(ri + k, factor)
           if factor != 0.0 {
             for j = k + 1; j < k_end; j = j + 1 {
-              w.unsafe_set(ri + j, w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j))
+              w.unsafe_set(
+                ri + j,
+                w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+              )
             }
           }
         }
@@ -168,7 +174,10 @@ fn lu_factor_raw(
             if lip != 0.0 {
               let rp = (k0 + p) * n
               for j = k_end; j < n; j = j + 1 {
-                w.unsafe_set(ri + j, w.unsafe_get(ri + j) - lip * w.unsafe_get(rp + j))
+                w.unsafe_set(
+                  ri + j,
+                  w.unsafe_get(ri + j) - lip * w.unsafe_get(rp + j),
+                )
               }
             }
           }
@@ -193,7 +202,10 @@ fn lu_factor_raw(
           let dst = (k_end + i) * n + k_end
           let src = i * rem
           for j = 0; j < rem; j = j + 1 {
-            w.unsafe_set(dst + j, w.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+            w.unsafe_set(
+              dst + j,
+              w.unsafe_get(dst + j) - upd.unsafe_get(src + j),
+            )
           }
         }
       }
@@ -236,7 +248,10 @@ fn lu_factor_raw(
         if factor != 0.0 {
           let mut j = k + 1
           while j + 3 < n {
-            w.unsafe_set(ri + j, w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j))
+            w.unsafe_set(
+              ri + j,
+              w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+            )
             w.unsafe_set(
               ri + j + 1,
               w.unsafe_get(ri + j + 1) - factor * w.unsafe_get(rk + j + 1),
@@ -252,7 +267,10 @@ fn lu_factor_raw(
             j += 4
           }
           while j < n {
-            w.unsafe_set(ri + j, w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j))
+            w.unsafe_set(
+              ri + j,
+              w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+            )
             j += 1
           }
         }
@@ -268,10 +286,10 @@ fn lu_factor_raw(
 /// and unit-stride row-major 4-way unrolled sweeps for smaller sizes.
 fn lu_solve_multi_raw(
   lu_raw : FixedArray[Double],
-  perm : Array[Int],
-  n : Int,
+  perm : Array[Int32],
+  n : Int32,
   x_raw : FixedArray[Double],
-  k : Int,
+  k : Int32,
 ) -> Unit raise @numeric.NumericError {
   if n >= 64 && k >= 16 {
     let nb = 32
@@ -292,14 +310,32 @@ fn lu_solve_multi_raw(
             let rp_x = p * k
             let mut j = 0
             while j + 3 < k {
-              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
-              x_raw.unsafe_set(ri_x + j + 1, x_raw.unsafe_get(ri_x + j + 1) - lip * x_raw.unsafe_get(rp_x + j + 1))
-              x_raw.unsafe_set(ri_x + j + 2, x_raw.unsafe_get(ri_x + j + 2) - lip * x_raw.unsafe_get(rp_x + j + 2))
-              x_raw.unsafe_set(ri_x + j + 3, x_raw.unsafe_get(ri_x + j + 3) - lip * x_raw.unsafe_get(rp_x + j + 3))
+              x_raw.unsafe_set(
+                ri_x + j,
+                x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 1,
+                x_raw.unsafe_get(ri_x + j + 1) -
+                lip * x_raw.unsafe_get(rp_x + j + 1),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 2,
+                x_raw.unsafe_get(ri_x + j + 2) -
+                lip * x_raw.unsafe_get(rp_x + j + 2),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 3,
+                x_raw.unsafe_get(ri_x + j + 3) -
+                lip * x_raw.unsafe_get(rp_x + j + 3),
+              )
               j += 4
             }
             while j < k {
-              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+              x_raw.unsafe_set(
+                ri_x + j,
+                x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+              )
               j += 1
             }
           }
@@ -345,14 +381,32 @@ fn lu_solve_multi_raw(
             let rp_x = p * k
             let mut j = 0
             while j + 3 < k {
-              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
-              x_raw.unsafe_set(ri_x + j + 1, x_raw.unsafe_get(ri_x + j + 1) - uip * x_raw.unsafe_get(rp_x + j + 1))
-              x_raw.unsafe_set(ri_x + j + 2, x_raw.unsafe_get(ri_x + j + 2) - uip * x_raw.unsafe_get(rp_x + j + 2))
-              x_raw.unsafe_set(ri_x + j + 3, x_raw.unsafe_get(ri_x + j + 3) - uip * x_raw.unsafe_get(rp_x + j + 3))
+              x_raw.unsafe_set(
+                ri_x + j,
+                x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 1,
+                x_raw.unsafe_get(ri_x + j + 1) -
+                uip * x_raw.unsafe_get(rp_x + j + 1),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 2,
+                x_raw.unsafe_get(ri_x + j + 2) -
+                uip * x_raw.unsafe_get(rp_x + j + 2),
+              )
+              x_raw.unsafe_set(
+                ri_x + j + 3,
+                x_raw.unsafe_get(ri_x + j + 3) -
+                uip * x_raw.unsafe_get(rp_x + j + 3),
+              )
               j += 4
             }
             while j < k {
-              x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
+              x_raw.unsafe_set(
+                ri_x + j,
+                x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+              )
               j += 1
             }
           }
@@ -400,23 +454,32 @@ fn lu_solve_multi_raw(
         let rp_x = p * k
         let mut j = 0
         while j + 3 < k {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+          x_raw.unsafe_set(
+            ri_x + j,
+            x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+          )
           x_raw.unsafe_set(
             ri_x + j + 1,
-            x_raw.unsafe_get(ri_x + j + 1) - lip * x_raw.unsafe_get(rp_x + j + 1),
+            x_raw.unsafe_get(ri_x + j + 1) -
+            lip * x_raw.unsafe_get(rp_x + j + 1),
           )
           x_raw.unsafe_set(
             ri_x + j + 2,
-            x_raw.unsafe_get(ri_x + j + 2) - lip * x_raw.unsafe_get(rp_x + j + 2),
+            x_raw.unsafe_get(ri_x + j + 2) -
+            lip * x_raw.unsafe_get(rp_x + j + 2),
           )
           x_raw.unsafe_set(
             ri_x + j + 3,
-            x_raw.unsafe_get(ri_x + j + 3) - lip * x_raw.unsafe_get(rp_x + j + 3),
+            x_raw.unsafe_get(ri_x + j + 3) -
+            lip * x_raw.unsafe_get(rp_x + j + 3),
           )
           j += 4
         }
         while j < k {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j))
+          x_raw.unsafe_set(
+            ri_x + j,
+            x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+          )
           j += 1
         }
       }
@@ -432,23 +495,32 @@ fn lu_solve_multi_raw(
         let rp_x = p * k
         let mut j = 0
         while j + 3 < k {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
+          x_raw.unsafe_set(
+            ri_x + j,
+            x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+          )
           x_raw.unsafe_set(
             ri_x + j + 1,
-            x_raw.unsafe_get(ri_x + j + 1) - uip * x_raw.unsafe_get(rp_x + j + 1),
+            x_raw.unsafe_get(ri_x + j + 1) -
+            uip * x_raw.unsafe_get(rp_x + j + 1),
           )
           x_raw.unsafe_set(
             ri_x + j + 2,
-            x_raw.unsafe_get(ri_x + j + 2) - uip * x_raw.unsafe_get(rp_x + j + 2),
+            x_raw.unsafe_get(ri_x + j + 2) -
+            uip * x_raw.unsafe_get(rp_x + j + 2),
           )
           x_raw.unsafe_set(
             ri_x + j + 3,
-            x_raw.unsafe_get(ri_x + j + 3) - uip * x_raw.unsafe_get(rp_x + j + 3),
+            x_raw.unsafe_get(ri_x + j + 3) -
+            uip * x_raw.unsafe_get(rp_x + j + 3),
           )
           j += 4
         }
         while j < k {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j))
+          x_raw.unsafe_set(
+            ri_x + j,
+            x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+          )
           j += 1
         }
       }
@@ -486,7 +558,7 @@ pub fn lu(a : @matrix.Matrix) -> LuResult raise @numeric.NumericError {
       u_raw.unsafe_set(ri + j, w.unsafe_get(ri + j))
     }
   }
-  { l, u, perm, sign }
+  { l, u, perm, sign, }
 }
 
 ///|
@@ -627,7 +699,10 @@ pub fn solve(
       if factor != 0.0 {
         let mut j = k + 1
         while j + 3 < n {
-          w.unsafe_set(ri + j, w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j))
+          w.unsafe_set(
+            ri + j,
+            w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+          )
           w.unsafe_set(
             ri + j + 1,
             w.unsafe_get(ri + j + 1) - factor * w.unsafe_get(rk + j + 1),
@@ -643,7 +718,10 @@ pub fn solve(
           j += 4
         }
         while j < n {
-          w.unsafe_set(ri + j, w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j))
+          w.unsafe_set(
+            ri + j,
+            w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+          )
           j += 1
         }
         rhs.unsafe_set(i, rhs.unsafe_get(i) - factor * rhs_k)
@@ -737,7 +815,7 @@ pub fn cholesky(
   }
   let n = a.rows()
   if n == 0 {
-    return { l: @matrix.Matrix::zeros(0, 0) }
+    return { l: @matrix.Matrix::zeros(0, 0), }
   }
   let l = @matrix.Matrix::zeros(n, n)
   let l_raw = l.raw_data()
@@ -809,7 +887,10 @@ pub fn cholesky(
           let dst = (k_end + i) * n + k_end
           let src = i * rem
           for j = 0; j <= i; j = j + 1 {
-            l_raw.unsafe_set(dst + j, l_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+            l_raw.unsafe_set(
+              dst + j,
+              l_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j),
+            )
           }
         }
       }
@@ -887,7 +968,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
   let k_min = @cmp.minimum(m, n)
   let r_raw = a.raw_data().copy()
   // Store Householder vectors & betas (O(m * k_min) memory, avoids O(m^2) Q allocation)
-  let vs : Array[FixedArray[Double]] = Array::make(k_min, FixedArray::make(0, 0.0))
+  let vs : Array[FixedArray[Double]] = Array::make(
+    k_min,
+    FixedArray::make(0, 0.0),
+  )
   let betas = FixedArray::make(k_min, 0.0)
   let w = FixedArray::make(if n > k_min { n } else { k_min }, 0.0)
   if m >= 64 && n >= 64 {
@@ -952,7 +1036,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
           let vi = v.unsafe_get(i)
           let ri = (k + i) * n
           for j = k; j < k_end; j = j + 1 {
-            r_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j))
+            r_raw.unsafe_set(
+              ri + j,
+              r_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j),
+            )
           }
         }
       }
@@ -1022,7 +1109,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
           let dst = (k0 + i) * n + k_end
           let src = i * rem_n
           for j = 0; j < rem_n; j = j + 1 {
-            r_raw.unsafe_set(dst + j, r_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+            r_raw.unsafe_set(
+              dst + j,
+              r_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j),
+            )
           }
         }
       }
@@ -1096,7 +1186,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
         let dst = (b0 + i) * k_min + b0
         let src = i * rem_q
         for j = 0; j < rem_q; j = j + 1 {
-          q_raw.unsafe_set(dst + j, q_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j))
+          q_raw.unsafe_set(
+            dst + j,
+            q_raw.unsafe_get(dst + j) - upd.unsafe_get(src + j),
+          )
         }
       }
       b_end = b0
@@ -1109,7 +1202,7 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
         r_out_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j))
       }
     }
-    return { q, r }
+    return { q, r, }
   }
   for k = 0; k < k_min; k = k + 1 {
     let mut norm_sq = 0.0
@@ -1154,7 +1247,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
       let vi = v.unsafe_get(i)
       let ri = (k + i) * n
       for j = k; j < n; j = j + 1 {
-        r_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j))
+        r_raw.unsafe_set(
+          ri + j,
+          r_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j),
+        )
       }
     }
   }
@@ -1188,7 +1284,10 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
       let vi = v.unsafe_get(i)
       let ri = (k + i) * k_min
       for j = k; j < k_min; j = j + 1 {
-        q_raw.unsafe_set(ri + j, q_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j))
+        q_raw.unsafe_set(
+          ri + j,
+          q_raw.unsafe_get(ri + j) - vi * w.unsafe_get(j),
+        )
       }
     }
   }
@@ -1200,7 +1299,7 @@ pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError {
       r_out_raw.unsafe_set(ri + j, r_raw.unsafe_get(ri + j))
     }
   }
-  { q, r }
+  { q, r, }
 }
 
 ///|
@@ -1215,7 +1314,9 @@ pub fn qr_solve(
     raise @numeric.InvalidDimension("qr_solve: RHS length mismatch")
   }
   if fac.r.rows() < n {
-    raise @numeric.InvalidDimension("qr_solve: underdetermined system (use lstsq)")
+    raise @numeric.InvalidDimension(
+      "qr_solve: underdetermined system (use lstsq)",
+    )
   }
   // y = Q^T * b (row-major accumulation!)
   let q_raw = fac.q.raw_data()
@@ -1260,7 +1361,7 @@ pub fn qr_solve(
 /// Eigenvalues are returned in ascending order; columns of `eigenvectors` are unit eigenvectors.
 pub fn eigh(
   a : @matrix.Matrix,
-  max_sweeps? : Int = 100,
+  max_sweeps~ : Int32 = 100,
 ) -> EighResult raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("eigh: matrix must be square")
@@ -1273,7 +1374,7 @@ pub fn eigh(
 /// Uses row-major Householder reduction to upper Hessenberg form followed by implicit double-shift Francis QR.
 pub fn eig_values(
   a : @matrix.Matrix,
-  max_iter? : Int = 1000,
+  max_iter~ : Int32 = 1000,
 ) -> Array[@complex.Complex] raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("eig_values: matrix must be square")
@@ -1330,7 +1431,10 @@ pub fn eig_values(
       let vi = v.unsafe_get(i)
       let ri = (k + 1 + i) * n
       for j = k; j < n; j = j + 1 {
-        h_raw.unsafe_set(ri + j, h_raw.unsafe_get(ri + j) - vi * w_buf.unsafe_get(j))
+        h_raw.unsafe_set(
+          ri + j,
+          h_raw.unsafe_get(ri + j) - vi * w_buf.unsafe_get(j),
+        )
       }
     }
     // Right apply to H[:, k+1:] (row-major)
@@ -1343,7 +1447,10 @@ pub fn eig_values(
       let sc = beta * dot
       if sc != 0.0 {
         for j = 0; j < m; j = j + 1 {
-          h_raw.unsafe_set(ri + j, h_raw.unsafe_get(ri + j) - sc * v.unsafe_get(j))
+          h_raw.unsafe_set(
+            ri + j,
+            h_raw.unsafe_get(ri + j) - sc * v.unsafe_get(j),
+          )
         }
       }
     }
@@ -1431,7 +1538,8 @@ pub fn eig_values(
             let v1 = y / u0
             let beta = 2.0 / (1.0 + v1 * v1)
             for j = col_start; j <= nn; j = j + 1 {
-              let dot = h_raw.unsafe_get(rk0 + j) + v1 * h_raw.unsafe_get(rk1 + j)
+              let dot = h_raw.unsafe_get(rk0 + j) +
+                v1 * h_raw.unsafe_get(rk1 + j)
               let sc = beta * dot
               h_raw.unsafe_set(rk0 + j, h_raw.unsafe_get(rk0 + j) - sc)
               h_raw.unsafe_set(rk1 + j, h_raw.unsafe_get(rk1 + j) - sc * v1)
@@ -1490,7 +1598,7 @@ pub fn eig_values(
 /// Singular values `s` are non-negative and sorted in descending order.
 pub fn svd(
   a : @matrix.Matrix,
-  max_sweeps? : Int = 100,
+  max_sweeps~ : Int32 = 100,
 ) -> SvdResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
@@ -1499,7 +1607,7 @@ pub fn svd(
   } else {
     // Compute SVD of A^T = U_t * diag(s) * Vt_t => A = (Vt_t)^T * diag(s) * (U_t)^T
     let res = svd_bidiag_tall(a.transpose(), max_sweeps)
-    { u: res.vt.transpose(), s: res.s, vt: res.u.transpose() }
+    { u: res.vt.transpose(), s: res.s, vt: res.u.transpose(), }
   }
 }
 
@@ -1507,7 +1615,7 @@ pub fn svd(
 /// Moore-Penrose pseudoinverse `A^+` computed via SVD and fast GEMM (`V_scaled * U^T`).
 pub fn pinv(
   a : @matrix.Matrix,
-  rcond? : Double = 1.0e-12,
+  rcond~ : Double = 1.0e-12,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let dec = svd(a)
   let m = a.rows()
@@ -1550,7 +1658,7 @@ pub fn pinv(
 pub fn lstsq(
   a : @matrix.Matrix,
   b : Array[Double],
-  rcond? : Double = 1.0e-12,
+  rcond~ : Double = 1.0e-12,
 ) -> LstsqResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
@@ -1592,15 +1700,15 @@ pub fn lstsq(
     let diff = ax[i] - b[i]
     res_sq += diff * diff
   }
-  { x, residual_norm: res_sq.sqrt(), rank: r, singular_values: dec.s }
+  { x, residual_norm: res_sq.sqrt(), rank: r, singular_values: dec.s, }
 }
 
 ///|
 /// Numerical rank of a matrix via singular-values-only SVD.
 pub fn rank(
   a : @matrix.Matrix,
-  rcond? : Double = 1.0e-12,
-) -> Int raise @numeric.NumericError {
+  rcond~ : Double = 1.0e-12,
+) -> Int32 raise @numeric.NumericError {
   let s = svd_values_only(a)
   if s.is_empty() || s[0] == 0.0 {
     return 0
@@ -1634,7 +1742,7 @@ pub fn cond(a : @matrix.Matrix) -> Double raise @numeric.NumericError {
 /// Orthonormal basis for the right null space `{ x : A * x = 0 }` as columns of a Matrix.
 pub fn null_space(
   a : @matrix.Matrix,
-  rcond? : Double = 1.0e-12,
+  rcond~ : Double = 1.0e-12,
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
@@ -1653,7 +1761,7 @@ pub fn null_space(
   let dec = svd(work)
   let s_max = if dec.s.is_empty() { 0.0 } else { dec.s[0] }
   let cutoff = rcond * s_max
-  let null_cols : Array[Int] = []
+  let null_cols : Array[Int32] = []
   for j = 0; j < n; j = j + 1 {
     if dec.s[j] <= cutoff {
       null_cols.push(j)
@@ -1680,8 +1788,11 @@ pub fn solve_tridiagonal(
   rhs : Array[Double],
 ) -> Array[Double] raise @numeric.NumericError {
   let n = diag.length()
-  if rhs.length() != n || (n > 1 && (lower.length() != n - 1 || upper.length() != n - 1)) {
-    raise @numeric.InvalidDimension("solve_tridiagonal: inconsistent band lengths")
+  if rhs.length() != n ||
+    (n > 1 && (lower.length() != n - 1 || upper.length() != n - 1)) {
+    raise @numeric.InvalidDimension(
+      "solve_tridiagonal: inconsistent band lengths",
+    )
   }
   if n == 0 {
     return []
@@ -1709,12 +1820,18 @@ pub fn solve_tridiagonal(
     if i < n - 1 {
       c_prime.unsafe_set(i, upper.unsafe_get(i) * inv_d)
     }
-    d_prime.unsafe_set(i, (rhs.unsafe_get(i) - li * d_prime.unsafe_get(i - 1)) * inv_d)
+    d_prime.unsafe_set(
+      i,
+      (rhs.unsafe_get(i) - li * d_prime.unsafe_get(i - 1)) * inv_d,
+    )
   }
   let x = Array::make(n, 0.0)
   x.unsafe_set(n - 1, d_prime.unsafe_get(n - 1))
   for i = n - 2; i >= 0; i = i - 1 {
-    x.unsafe_set(i, d_prime.unsafe_get(i) - c_prime.unsafe_get(i) * x.unsafe_get(i + 1))
+    x.unsafe_set(
+      i,
+      d_prime.unsafe_get(i) - c_prime.unsafe_get(i) * x.unsafe_get(i + 1),
+    )
   }
   x
 }
@@ -1732,7 +1849,9 @@ pub fn solve_symmetric_pentadiagonal(
 ) -> Array[Double] raise @numeric.NumericError {
   let n = d0.length()
   if rhs.length() != n {
-    raise @numeric.InvalidDimension("solve_symmetric_pentadiagonal: rhs mismatch")
+    raise @numeric.InvalidDimension(
+      "solve_symmetric_pentadiagonal: rhs mismatch",
+    )
   }
   if n == 0 {
     return []
@@ -1744,7 +1863,9 @@ pub fn solve_symmetric_pentadiagonal(
     return solve_tridiagonal([d1[0]], d0, [d1[0]], rhs)
   }
   if d1.length() != n - 1 || d2.length() != n - 2 {
-    raise @numeric.InvalidDimension("solve_symmetric_pentadiagonal: band length mismatch")
+    raise @numeric.InvalidDimension(
+      "solve_symmetric_pentadiagonal: band length mismatch",
+    )
   }
   // Factor A = L * D * L^T where L has unit diagonal and subdiagonals l1 (len n-1), l2 (len n-2)
   let dd = FixedArray::make(n, 0.0)

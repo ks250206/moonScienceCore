@@ -12,7 +12,7 @@
 /// Defaults match `scipy.signal.czt`: `m = x.length()`, `a = 1`, `w = exp(-2*pi*i / m)`.
 pub fn czt(
   x : Array[@complex.Complex],
-  m? : Int,
+  m? : Int32,
   w? : @complex.Complex,
   a? : @complex.Complex,
 ) -> Array[@complex.Complex] raise @numeric.NumericError {
@@ -132,7 +132,10 @@ pub fn czt(
     let yi = y_im.unsafe_get(k) * inv_l
     let cr = ch_re.unsafe_get(k)
     let ci = ch_im.unsafe_get(k)
-    out.unsafe_set(k, @complex.Complex::new(yr * cr - yi * ci, yr * ci + yi * cr))
+    out.unsafe_set(
+      k,
+      @complex.Complex::new(yr * cr - yi * ci, yr * ci + yi * cr),
+    )
   }
   out
 }
@@ -140,7 +143,11 @@ pub fn czt(
 ///|
 /// Core Makhoul length-N DCT-II / DST-II using a single length-N real FFT
 /// (which runs an N/2 split complex FFT for even N) and reset-every-64 twiddle recurrence.
-fn dct_or_dst_impl(x : Array[Double], ortho : Bool, is_dst : Bool) -> Array[Double] {
+fn dct_or_dst_impl(
+  x : Array[Double],
+  ortho : Bool,
+  is_dst : Bool,
+) -> Array[Double] {
   let n = x.length()
   if n == 0 {
     return []
@@ -225,7 +232,11 @@ fn dct_or_dst_impl(x : Array[Double], ortho : Bool, is_dst : Bool) -> Array[Doub
 
 ///|
 /// Core Makhoul length-N IDCT-II (DCT-III) / IDST-II (DST-III) using a single length-N inverse real FFT.
-fn idct_or_idst_impl(y : Array[Double], ortho : Bool, is_dst : Bool) -> Array[Double] {
+fn idct_or_idst_impl(
+  y : Array[Double],
+  ortho : Bool,
+  is_dst : Bool,
+) -> Array[Double] {
   let n = y.length()
   if n == 0 {
     return []
@@ -303,14 +314,14 @@ fn idct_or_idst_impl(y : Array[Double], ortho : Bool, is_dst : Bool) -> Array[Do
 /// Type-II Discrete Cosine Transform (DCT-II), matching `scipy.fft.dct(x, type=2)`.
 /// `X[k] = 2 * sum_{n=0}^{N-1} x[n] * cos(pi * k * (2n + 1) / (2N))`.
 /// When `ortho=true`, applies orthonormal scaling (`1/sqrt(4N)` for `k=0`, `1/sqrt(2N)` for `k>0`).
-pub fn dct(x : Array[Double], ortho? : Bool = false) -> Array[Double] {
+pub fn dct(x : Array[Double], ortho~ : Bool = false) -> Array[Double] {
   dct_or_dst_impl(x, ortho, false)
 }
 
 ///|
 /// Inverse Type-II Discrete Cosine Transform (DCT-III), exact inverse of `dct`.
 /// Matches `scipy.fft.idct(y, type=2)`.
-pub fn idct(y : Array[Double], ortho? : Bool = false) -> Array[Double] {
+pub fn idct(y : Array[Double], ortho~ : Bool = false) -> Array[Double] {
   idct_or_idst_impl(y, ortho, false)
 }
 
@@ -318,14 +329,14 @@ pub fn idct(y : Array[Double], ortho? : Bool = false) -> Array[Double] {
 /// Type-II Discrete Sine Transform (DST-II), matching `scipy.fft.dst(x, type=2)`.
 /// `X[k] = 2 * sum_{n=0}^{N-1} x[n] * sin(pi * (k + 1) * (2n + 1) / (2N))`.
 /// When `ortho=true`, applies orthonormal scaling (`1/sqrt(4N)` for `k=N-1`, `1/sqrt(2N)` otherwise).
-pub fn dst(x : Array[Double], ortho? : Bool = false) -> Array[Double] {
+pub fn dst(x : Array[Double], ortho~ : Bool = false) -> Array[Double] {
   dct_or_dst_impl(x, ortho, true)
 }
 
 ///|
 /// Inverse Type-II Discrete Sine Transform (DST-III), exact inverse of `dst`.
 /// Matches `scipy.fft.idst(y, type=2)`.
-pub fn idst(y : Array[Double], ortho? : Bool = false) -> Array[Double] {
+pub fn idst(y : Array[Double], ortho~ : Bool = false) -> Array[Double] {
   idct_or_idst_impl(y, ortho, true)
 }
 
@@ -405,7 +416,11 @@ pub fn rfft2(
   let out : Array[Array[@complex.Complex]] = Array::makei(ny, fn(_) {
     Array::make(half, @complex.Complex::zero())
   })
-  let col_plan : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
+  let col_plan : FftPlan? = if is_pow2(ny) {
+    Some(get_cached_plan(ny))
+  } else {
+    None
+  }
   let col_re = FixedArray::make(ny, 0.0)
   let col_im = FixedArray::make(ny, 0.0)
   for c = 0; c < half; c = c + 1 {
@@ -428,7 +443,9 @@ pub fn rfft2(
       }
     }
     for r = 0; r < ny; r = r + 1 {
-      out.unsafe_get(r).unsafe_set(
+      out
+      .unsafe_get(r)
+      .unsafe_set(
         c,
         @complex.Complex::new(col_re.unsafe_get(r), col_im.unsafe_get(r)),
       )
@@ -443,7 +460,7 @@ pub fn rfft2(
 /// Uses flat split `FixedArray[Double]` buffers and reused plans (zero boxed Complex intermediates).
 pub fn irfft2(
   spec : Array[Array[@complex.Complex]],
-  n_cols? : Int,
+  n_cols? : Int32,
 ) -> Array[Array[Double]] raise @numeric.NumericError {
   let ny = spec.length()
   if ny == 0 || spec[0].is_empty() {
@@ -465,7 +482,11 @@ pub fn irfft2(
   // Step 1: 1D complex ifft along each column into flat split buffers
   let mid_re = FixedArray::make(ny * half, 0.0)
   let mid_im = FixedArray::make(ny * half, 0.0)
-  let col_plan : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
+  let col_plan : FftPlan? = if is_pow2(ny) {
+    Some(get_cached_plan(ny))
+  } else {
+    None
+  }
   let col_re = FixedArray::make(ny, 0.0)
   let col_im = FixedArray::make(ny, 0.0)
   let inv_ny = 1.0 / ny.to_double()
@@ -506,7 +527,9 @@ pub fn irfft2(
   }
   let row_work_re = FixedArray::make(work_len, 0.0)
   let row_work_im = FixedArray::make(work_len, 0.0)
-  let out : Array[Array[Double]] = Array::makei(ny, fn(_) { Array::make(nx, 0.0) })
+  let out : Array[Array[Double]] = Array::makei(ny, fn(_) {
+    Array::make(nx, 0.0)
+  })
   for r = 0; r < ny; r = r + 1 {
     let off = r * half
     for c = 0; c < half; c = c + 1 {

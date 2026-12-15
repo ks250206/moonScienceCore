@@ -1,11 +1,11 @@
 ---
-title: fft — 1D/2D/3D FFT・RFFT・分割バッファ Plan・CZT・DCT/DST・Hilbert
-description: ks250206/moonScienceCore/fft パッケージの完全 API リファレンス。任意長 O(N log N) の 1D/2D/3D FFT/IFFT および RFFT/IRFFT、ゼロボクシング分割バッファ変換、再利用可能な FftPlan、Bluestein チャープ Z 変換（CZT）、Type-II/III DCT/DST、解析信号 Hilbert 変換、周波数グリッド、シフト、窓関数。
+title: fft — 1D/2D/3D FFT・RFFT・分割バッファ Plan・CZT・DCT/DST・Hilbert・Kramers–Kronig
+description: ks250206/moonScienceCore/fft パッケージの完全 API リファレンス。任意長 O(N log N) の 1D/2D/3D FFT/IFFT および RFFT/IRFFT、ゼロボクシング分割バッファ変換、再利用可能な FftPlan、Bluestein チャープ Z 変換（CZT）、Type-II/III DCT/DST、解析信号 Hilbert 変換、厳密 O(n log n) Kramers–Kronig 変換、周波数グリッド、シフト、窓関数。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/fft`
 
-`ks250206/moonScienceCore/fft` は、任意長 $O(N \log N)$ の高速フーリエ変換およびスペクトル変換を純粋 MoonBit で実装したパッケージです。2 のべき乗長にはキャッシュ済み Radix-4/Radix-2 Cooley–Tukey プラン、5-smooth 長（$2^a 3^b 5^c$）には Stockham 自動整列混合基数 2/3/4/5 カーネル、その他の任意長には分割バッファ Bluestein チャープ Z アルゴリズムを自動選択します。ゼロアロケーション再利用可能な `FftPlan`、ゼロボクシング 1D 分割バッファ API（`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`）、1D/2D/3D 複素・実数変換（平面波 DFT 電荷密度グリッド向け `rfft3`/`irfft3`）、チャープ Z 変換（`czt`）、Makhoul 法 DCT-II/III・DST-II/III、解析信号 Hilbert 変換（`hilbert`）、周波数軸・シフト・窓関数を網羅します。
+`ks250206/moonScienceCore/fft` は、任意長 $O(N \log N)$ の高速フーリエ変換およびスペクトル変換を純粋 MoonBit で実装したパッケージです。2 のべき乗長にはキャッシュ済み Radix-4/Radix-2 Cooley–Tukey プラン、5-smooth 長（$2^a 3^b 5^c$）には Stockham 自動整列混合基数 2/3/4/5 カーネル、その他の任意長には分割バッファ Bluestein チャープ Z アルゴリズムを自動選択します。ゼロアロケーション再利用可能な `FftPlan`、ゼロボクシング 1D 分割バッファ API（`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`）、1D/2D/3D 複素・実数変換（平面波 DFT 電荷密度グリッド向け `rfft3`/`irfft3`）、チャープ Z 変換（`czt`）、Makhoul 法 DCT-II/III・DST-II/III、解析信号 Hilbert 変換（`hilbert`）、厳密 $O(n \log n)$ 特異点除去 Kramers–Kronig 主値変換（`kramers_kronig`）、周波数軸・シフト・窓関数を網羅します。
 
 ## 対応ターゲット・対応 OS
 
@@ -30,6 +30,11 @@ description: ks250206/moonScienceCore/fft パッケージの完全 API リファ
 - **チャープ Z 変換（`czt`）:** 複素 $z$ 平面上の任意の対数螺旋輪郭に沿って $X[k] = \sum_{n=0}^{N-1} x[n]\, a^{-n} w^{nk}$（$k = 0 \dots m - 1$）を $O((N+m)\log(N+m))$ で評価します。
 - **DCT-II/III・DST-II/III:** 長さ $N$ の実 FFT 1 回に基づく Makhoul 置換法で実装され、`scipy.fft.dct`/`dst`（`type=2`）と完全一致します（`ortho=true` で正規直交化）。
 - **解析信号（`hilbert`）:** 正周波数成分を 2 倍・負周波数を 0・DC（および偶数長 Nyquist）を 1 倍にして $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$ を生成します。
+- **Kramers–Kronig 変換（`kramers_kronig`）:** 厳密な特異点除去複合台形則により Cauchy 主値積分
+  $$
+  y_{\text{re}}(x_i) = \text{offset} + \frac{2}{\pi}\,\mathcal{P}\int_{x_0}^{x_{n-1}} \frac{x'\,y_{\text{im}}(x')}{x'^2 - x_i^2}\,dx'
+  $$
+  を評価します。等間隔グリッドかつ $n \ge 64$ では 4-FFT 分割配列 Toeplitz + Hankel 畳み込みで厳密に $O(n \log n)$ 計算し、非等間隔グリッドや $n < 64$ では厳密な $O(n^2)$ 直接和にフォールバックします。
 
 ## クイックスタート
 
@@ -67,7 +72,7 @@ fn fft_demo() -> Unit raise @numeric.NumericError {
 | バリアント | `fft` での発生条件 |
 | :--- | :--- |
 | `@numeric.InvalidDimension(String)` | `FftPlan::new` / `fft_in_place` / `ifft_in_place` に 2 のべき乗以外の長さを指定、`FftPlan` メソッドや `fft_split`/`ifft_split`/`irfft_split` のバッファ長不一致、2D/3D 変換の空・不揃い（ragged）配列、`irfft`/`irfft_split`/`irfft2`/`irfft3` で出力長が非正。 |
-| `@numeric.InvalidInput(String)` | `fft_freq` / `rfft_freq` で `n <= 0` または `d <= 0.0`、`czt` で `m <= 0`・`a == 0`・`w == 0`。 |
+| `@numeric.InvalidInput(String)` | `fft_freq` / `rfft_freq` で `n <= 0` または `d <= 0.0`、`czt` で `m <= 0`・`a == 0`・`w == 0`、`kramers_kronig` で点数 3 未満・配列長不一致・負または非単調な `x`・非有限値。 |
 
 ---
 
@@ -445,7 +450,7 @@ let rho_back = @fft.irfft3(rho_g, nz=nz)
 
 ---
 
-### 拡張スペクトル変換（CZT・DCT/DST・Hilbert）
+### 拡張スペクトル変換（CZT・DCT/DST・Hilbert・Kramers–Kronig）
 
 #### `czt`
 
@@ -523,6 +528,30 @@ pub fn hilbert(x : Array[Double]) -> Array[@complex.Complex]
 ```moonbit
 let analytic = @fft.hilbert(signal)
 let env = analytic.map(fn(z) { z.norm() })
+```
+
+#### `kramers_kronig`
+
+```moonbit
+pub fn kramers_kronig(
+  x : Array[Double],
+  imag_y : Array[Double],
+  offset? : Double = 0.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+特異点除去複合台形則による厳密な Kramers–Kronig Cauchy 主値変換を計算します：
+
+$$
+y_{\text{re}}(x_i) = \text{offset} + \frac{2}{\pi}\,\mathcal{P}\int_{x_0}^{x_{n-1}} \frac{x'\,y_{\text{im}}(x')}{x'^2 - x_i^2}\,dx'
+$$
+
+狭義単調増加または狭義単調減少の非負グリッド `x` に対応し、入力と同じ順序で結果を返します。等間隔グリッド（$|h_i - h| \le 10^{-9} h$）かつ $n \ge 64$ を自動検出して、L'Hôpital 対角微分項および解析的対数端項（$a_{\text{ext}} = \max(0, a - h_0)$、$b_{\text{ext}} = b + h_{n-1}$）を含む厳密 $O(n \log n)$ 4-FFT 分割配列 Toeplitz + Hankel 畳み込みを実行します。非等間隔グリッドまたは $n < 64$ では厳密な $O(n^2)$ 直接和へフォールバックします。
+
+積分は有限スペクトル窓 $[\min(x), \max(x)]$ に打ち切られるため、窓外のスペクトル重みの欠落により両端付近では打ち切りバイアスが生じます。高精度が必要な場合は両端から十分離れた内部点を評価するか、`imag_y` が両端でほぼ 0 に減衰する広い範囲で入力を与えてください。`x[0] == 0.0`（降順グリッドでは $\min(x) = 0$）のとき、因果律から虚部が奇関数であり `imag_y(0) = 0` であることを仮定しており、この仮定のもとで `x = 0` における対数端項は 0 として扱われます。配列長不一致・点数 3 未満・負の `x`・非単調な `x`・非有限値（`offset` を含む）に対して `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let eps1 = @fft.kramers_kronig(energy_ev, eps2, offset=1.0)
 ```
 
 ---

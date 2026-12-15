@@ -2,7 +2,7 @@
 test "spatial: general non-orthogonal hexagonal/triclinic BoxSize::Lattice KD-Tree" {
   // Hexagonal 3D crystal lattice: a = (4, 0, 0), b = (2, 2*sqrt(3), 0), c = (0, 0, 6)
   // Columns of Mat3 are lattice vectors a, b, c
-  let s3 = (3.0).sqrt()
+  let s3 = 3.0.sqrt()
   let h = @matrix.Mat3::from_cols(
     @vector.Vec3::new(4.0, 0.0, 0.0),
     @vector.Vec3::new(2.0, 2.0 * s3, 0.0),
@@ -20,7 +20,7 @@ test "spatial: general non-orthogonal hexagonal/triclinic BoxSize::Lattice KD-Tr
   let nn = tree.knn([0.0, 0.0, 0.0], 2)
   assert_eq(nn[0].index, 0)
   assert_eq(nn[1].index, 1)
-  assert_true(@numeric.approx_eq(nn[1].distance, (0.12).sqrt(), atol=1.0e-12))
+  assert_true(@numeric.approx_eq(nn[1].distance, 0.12.sqrt(), atol=1.0e-12))
 
   let hits = tree.radius_search([0.0, 0.0, 0.0], 0.4)
   assert_eq(hits.length(), 2)
