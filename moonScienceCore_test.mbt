@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "0.4.1")
+  assert_eq(@moonScienceCore.version(), "0.5.0")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),
@@ -219,4 +219,27 @@ test "v0.3.0 end-to-end integration: Tensor AD + Adam, DFT Davidson + Anderson, 
   let r_c = @matrix.Matrix::from_rows([[1.0]])
   let (k_lqr, _) = @control.lqr(a_c, b_c, q_c, r_c)
   assert_true(@numeric.approx_eq(k_lqr.unsafe_get(0, 0), 1.0, atol=1.0e-10))
+
+  // 5. v0.5.0 WebGPU compute integration (matmul + mixed-precision f64 CG)
+  let gctx = @gpu.GpuContext::new()
+  let ga = @gpu.GpuTensor::from_doubles(gctx, [2, 2], [1.0, 2.0, 3.0, 4.0])
+  let gb = @gpu.GpuTensor::from_doubles(gctx, [2, 2], [5.0, 6.0, 7.0, 8.0])
+  let gc = @gpu.matmul(gctx, ga, gb)
+  let gcv = gc.to_doubles()
+  assert_true(@numeric.approx_eq(gcv[0], 19.0, atol=1.0e-4))
+  assert_true(@numeric.approx_eq(gcv[3], 50.0, atol=1.0e-4))
+  let mp = @gpu.mixed_precision_cg_f64(
+    gctx,
+    2,
+    [0, 2, 4],
+    [0, 1, 0, 1],
+    [4.0, 1.0, 1.0, 3.0],
+    [1.0, 2.0],
+  )
+  assert_true(mp.converged)
+  assert_true(@numeric.approx_eq(mp.x[0], 1.0 / 11.0, atol=1.0e-11))
+  assert_true(@numeric.approx_eq(mp.x[1], 7.0 / 11.0, atol=1.0e-11))
+  ga.destroy()
+  gb.destroy()
+  gc.destroy()
 }

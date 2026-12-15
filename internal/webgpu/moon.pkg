@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+options(
+  "native-stub": [ "webgpu_stub.c" ],
+  targets: {
+    "webgpu_native.mbt": [ "native", "llvm" ],
+    "webgpu_js.mbt": [ "js" ],
+    "webgpu_pure.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

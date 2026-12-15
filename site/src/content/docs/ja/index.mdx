@@ -1,10 +1,10 @@
 ---
 title: moonScienceCore
-description: moonMatlib の基盤となる Pure MoonBit 科学技術計算ライブラリ（v0.4.0・全 30 パッケージ完実装）。
+description: moonMatlib の基盤となる Pure MoonBit 科学技術計算ライブラリ（v0.5.0・全 31 パッケージ完実装）。
 template: splash
 hero:
   title: moonScienceCore
-  tagline: Pure MoonBit 科学技術計算基盤（全 30 パッケージ）— 数学的データ型、実/複素密行列・疎行列・Matrix-free DFT 固有値、最適化 & AdamW、1D/2D/3D FFT & リアルタイム信号処理、特殊求積・量子特殊関数、古典 ML、Tensor 自動微分、HMC/NUTS & ベイズ最適化、PID/Kalman/LQR 制御、ODE/PDE/FEM、NumPy .npy I/O を外部依存ゼロで統合。
+  tagline: Pure MoonBit 科学技術計算基盤（全 31 パッケージ）— 数学的データ型、実/複素密行列・疎行列・Matrix-free DFT 固有値、最適化 & AdamW、1D/2D/3D FFT & リアルタイム信号処理、特殊求積・量子特殊関数、古典 ML、Tensor 自動微分、HMC/NUTS & ベイズ最適化、PID/Kalman/LQR 制御、ODE/PDE/FEM、WebGPU コンピュート（25 WGSL シェーダ＋SIMD フォールバック）、NumPy .npy I/O を外部依存ゼロで統合。
   actions:
     - text: クイックスタート
       link: /moonScienceCore/ja/guides/getting-started/
@@ -36,7 +36,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   <figcaption><strong>図 2.</strong> ベイズ代理モデル・計算幾何ショーケース — (a) 周辺対数尤度自動最適化 <code>GaussianProcess::fit_auto</code> の事後平均と ±2σ 信頼帯、(b) Bowyer–Watson Delaunay 三角分割・双対 Voronoi 図・凸包。</figcaption>
 </figure>
 
-## 全 30 パッケージ構成（v0.4.0）
+## 全 31 パッケージ構成（v0.5.0）
 
 ### Layer 1 — 数学的データ型（6 パッケージ）
 
@@ -72,15 +72,15 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   </Card>
 </CardGrid>
 
-### Layer 3 & Layer 4 — モデリング・制御・自動微分・物理シミュレーション・テンソル・I/O（10 パッケージ）
+### Layer 3 & Layer 4 — モデリング・制御・自動微分・物理シミュレーション・テンソル・WebGPU・I/O（11 パッケージ）
 
 <CardGrid>
   <Card title="fit・autodiff・uncertainty・bayes" icon="approve-check">
     `lmfit` 風モデル合成フィッティング（複数データセット・複素 EIS・Bootstrap・MCMC・HMC/NUTS）、Forward/Reverse/疎 Jacobian &amp; N 次元 `TensorTape` 自動微分、誤差伝播・Sobol 感度解析、ガウス過程・多目的ベイズ最適化・TPE。
     [fit →](/moonScienceCore/ja/reference/fit/) · [autodiff →](/moonScienceCore/ja/reference/autodiff/) · [uncertainty →](/moonScienceCore/ja/reference/uncertainty/) · [bayes →](/moonScienceCore/ja/reference/bayes/)
   </Card>
-  <Card title="control・ode・mesh・pde・tensor・io" icon="magnifier">
-    産業用 `PidController`、Kalman/EKF/UKF/RTS、状態空間/`c2d_zoh`/Bode/`lqr`/`dlqr`/`lqe`、RK45/DOP853/BDF/Radau/BVP/DAE、2D/3D メッシュ、FDM/FVM/FEM/フェーズフィールド/弾性体 PDE、`Tensor`（ブロードキャスト/`einsum`/活性化/`conv1d`/`conv2d`/Pooling）、NumPy `.npy`/CSV I/O。
-    [control →](/moonScienceCore/ja/reference/control/) · [ode →](/moonScienceCore/ja/reference/ode/) · [mesh →](/moonScienceCore/ja/reference/mesh/) · [pde →](/moonScienceCore/ja/reference/pde/) · [tensor →](/moonScienceCore/ja/reference/tensor/) · [io →](/moonScienceCore/ja/reference/io/)
+  <Card title="control・ode・mesh・pde・tensor・gpu・io" icon="magnifier">
+    産業用 `PidController`、Kalman/EKF/UKF/RTS、状態空間/`c2d_zoh`/Bode/`lqr`/`dlqr`/`lqe`、RK45/DOP853/BDF/Radau/BVP/DAE、2D/3D メッシュ、FDM/FVM/FEM/フェーズフィールド/弾性体 PDE、`Tensor`（ブロードキャスト/`einsum`/活性化/`conv1d`/`conv2d`/Pooling）、WebGPU コンピュート `gpu`（25 WGSL シェーダ・GEMM/NN/PDE/FFT/MD/MCMC/SpMV＋混合精度 `f64` CG）、NumPy `.npy`/CSV I/O。
+    [control →](/moonScienceCore/ja/reference/control/) · [ode →](/moonScienceCore/ja/reference/ode/) · [mesh →](/moonScienceCore/ja/reference/mesh/) · [pde →](/moonScienceCore/ja/reference/pde/) · [tensor →](/moonScienceCore/ja/reference/tensor/) · [gpu →](/moonScienceCore/ja/reference/gpu/) · [io →](/moonScienceCore/ja/reference/io/)
   </Card>
 </CardGrid>

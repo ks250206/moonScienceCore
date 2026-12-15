@@ -1,10 +1,10 @@
 ---
 title: moonScienceCore
-description: Pure MoonBit scientific computing foundation (30 packages across 4 layers, v0.4.0) for moonMatlib and computational science.
+description: Pure MoonBit scientific computing foundation (31 packages across 4 layers, v0.5.0) for moonMatlib and computational science.
 template: splash
 hero:
   title: moonScienceCore
-  tagline: Pure MoonBit scientific computing core — 30 packages spanning mathematical primitives, real/complex dense & sparse linear algebra, matrix-free DFT eigensolvers, optimization & AdamW, 1D/2D/3D FFT & real-time signal processing, quadrature & quantum special functions, classical ML, Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, PID/Kalman/LQR control, ODE/PDE/FEM, graph algorithms, and NumPy .npy I/O with zero external dependencies.
+  tagline: Pure MoonBit scientific computing core — 31 packages spanning mathematical primitives, real/complex dense & sparse linear algebra, matrix-free DFT eigensolvers, optimization & AdamW, 1D/2D/3D FFT & real-time signal processing, quadrature & quantum special functions, classical ML, Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, PID/Kalman/LQR control, ODE/PDE/FEM, graph algorithms, WebGPU compute (25 WGSL shaders + SIMD fallback), and NumPy .npy I/O with zero external dependencies.
   actions:
     - text: Quick Start
       link: /moonScienceCore/guides/getting-started/
@@ -36,7 +36,7 @@ Both figures below were computed and rendered directly by [`examples/showcase`](
   <figcaption><strong>Figure 2.</strong> Surrogate modeling &amp; spatial geometry showcase: (a) Automatic log-marginal-likelihood <code>GaussianProcess::fit_auto</code> posterior mean with ±2σ credible band; (b) Bowyer–Watson Delaunay triangulation, dual Voronoi ridges, and Andrew monotone-chain Convex Hull.</figcaption>
 </figure>
 
-## Complete 30-Package Architecture (v0.4.0)
+## Complete 31-Package Architecture (v0.5.0)
 
 ### Layer 1 — Mathematical Data Types (6 packages)
 
@@ -76,15 +76,15 @@ Both figures below were computed and rendered directly by [`examples/showcase`](
   </Card>
 </CardGrid>
 
-### Layer 3 & Layer 4 — Modeling, Control, Autograd, Simulation, Tensors & I/O (10 packages)
+### Layer 3 & Layer 4 — Modeling, Control, Autograd, Simulation, Tensors, WebGPU & I/O (11 packages)
 
 <CardGrid>
   <Card title="fit, autodiff, uncertainty & bayes" icon="approve-check">
     `lmfit`-style composable fitting (multi-dataset, complex EIS, Bootstrap, MCMC, HMC/NUTS), Forward/Reverse/Sparse Jacobian &amp; N-D `TensorTape` autograd, `UFloat`/MC/Sobol sensitivity, Gaussian Processes, multi-objective BayesOpt, and TPE.
     [fit →](/moonScienceCore/reference/fit/) · [autodiff →](/moonScienceCore/reference/autodiff/) · [uncertainty →](/moonScienceCore/reference/uncertainty/) · [bayes →](/moonScienceCore/reference/bayes/)
   </Card>
-  <Card title="control, ode, mesh, pde, tensor & io" icon="magnifier">
-    Industrial `PidController`, Kalman/EKF/UKF/RTS, StateSpace/`c2d_zoh`/Bode/`lqr`/`dlqr`/`lqe`, RK45/DOP853/BDF/Radau/BVP/DAE, 2D/3D meshes, FDM/FVM/FEM/phase-field/elasticity PDEs, `Tensor` (broadcasting/`einsum`/activations/`conv1d`/`conv2d`/pooling), and NumPy `.npy`/CSV I/O.
-    [control →](/moonScienceCore/reference/control/) · [ode →](/moonScienceCore/reference/ode/) · [mesh →](/moonScienceCore/reference/mesh/) · [pde →](/moonScienceCore/reference/pde/) · [tensor →](/moonScienceCore/reference/tensor/) · [io →](/moonScienceCore/reference/io/)
+  <Card title="control, ode, mesh, pde, tensor, gpu & io" icon="magnifier">
+    Industrial `PidController`, Kalman/EKF/UKF/RTS, StateSpace/`c2d_zoh`/Bode/`lqr`/`dlqr`/`lqe`, RK45/DOP853/BDF/Radau/BVP/DAE, 2D/3D meshes, FDM/FVM/FEM/phase-field/elasticity PDEs, `Tensor` (broadcasting/`einsum`/activations/`conv1d`/`conv2d`/pooling), WebGPU `gpu` (25 WGSL shaders for GEMM/NN/PDE/FFT/MD/MCMC/SpMV + mixed-precision `f64` CG), and NumPy `.npy`/CSV I/O.
+    [control →](/moonScienceCore/reference/control/) · [ode →](/moonScienceCore/reference/ode/) · [mesh →](/moonScienceCore/reference/mesh/) · [pde →](/moonScienceCore/reference/pde/) · [tensor →](/moonScienceCore/reference/tensor/) · [gpu →](/moonScienceCore/reference/gpu/) · [io →](/moonScienceCore/reference/io/)
   </Card>
 </CardGrid>

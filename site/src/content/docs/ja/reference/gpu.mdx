@@ -1,0 +1,222 @@
+---
+title: "gpu — WebGPU コンピュート & GPU 常駐 f32 科学計算"
+description: "ks250206/moonScienceCore/gpu の完全 API リファレンス：WebGPU コンピュートパイプライン、25 本の WGSL シェーダ、タイル化 f32 GEMM/NN 演算、2D 格子 PDE（熱・Allen-Cahn・Cahn-Hilliard・波動・FDTD）、バッチ 1D/2D/3D FFT、並列 PCG32/MD/MCMC/一括 LM フィッティング、CSR SpMV + 混合精度 f64 CG。"
+---
+
+**パッケージ:** `ks250206/moonScienceCore/gpu`（Layer 4、v0.5.0）
+
+`gpu` パッケージは、GPU 常駐の `f32` バッファ・N 次元テンソル・カスタム WGSL コンピュートディスパッチに加え、以下の 5 大科学計算ドメインをカバーする **25 本の組み込み WGSL コンピュートシェーダ** を提供します。
+
+1. **大規模テンソル & ニューラルネット演算** — 4×4 レジスタタイル化 `64×64` GEMM、バッチ 3D GEMM、2D NCHW 畳み込み、LayerNorm、Softmax、活性化関数（`relu`, `gelu`, `silu`, `sigmoid`, `tanh_act`）、要素ごと演算、多段ワークグループ木リダクション。
+2. **2D 格子場シミュレーション・PDE・画像処理** — 1 回のコマンド送信で完結するピンポン熱拡散方程式、フェーズフィールド（Allen-Cahn / 保存型 Cahn-Hilliard）、2D 波動方程式、2D TMz Maxwell FDTD 電磁波伝播、AFM/SEM 向け 2D 空間相互相関フィルタ・ガウシアンブラー。
+3. **大規模バッチ 1D / 2D / 3D 複素 FFT** — ビット反転不要の Stockham 基数 2 GPU FFT ステージ（`f64` 事前計算由来の高精度 `f32` 回転因子テーブル使用）＋GPU 転置による大量スペクトル一括変換・3D 電子密度グリッド FFT。
+4. **並列サンプリング・分子動力学 (MD)・並列 MCMC・一括フィッティング** — PCG32 着想のカウンタベース鍵付きハッシュ一様/正規乱数、ペアワイズ距離二乗行列、共有メモリタイル化 3D Lennard-Jones 12-6（カットオフ＋立方体周期境界対応）、ソフトニング Coulomb 力、チャンク分割型並列 Metropolis-Hastings MCMC、ハイパースペクトル向け一括 1D ガウス Levenberg-Marquardt フィッティング。
+5. **大規模疎行列 CSR SpMV & 混合精度反復改良** — GPU `f32` CSR SpMV、`cg_f32`、`bicgstab_f32`、および CPU 側 `f64` 厳密残差と GPU 側高速 `f32` 補正を組み合わせた **`mixed_precision_cg_f64`（良条件 SPD 系で既定 $10^{-12}$ 倍精度収束）**。
+
+## マルチターゲット実行アーキテクチャ
+
+| ターゲット | WebGPU バックエンド | GPU 未導入時のフォールバック |
+| --- | --- | --- |
+| **`native` / `llvm`** | `wgpu-native`（v24+ Futures ABI）または Google Dawn（標準 `webgpu.h` C ABI）を `dlopen` / `LoadLibraryA` で動的ロード（環境変数 `MOONSCI_WEBGPU_LIB`、`libwgpu_native.so/.dylib/.dll` 自動検出、または `GpuContext::load_native_library(path)` で明示指定；自動検出を無効化するには `MOONSCI_WEBGPU_DISABLE=1`）。**ビルド時の外部依存ゼロ**。 | 組み込み AVX-512F / AVX2+FMA / C99 `restrict` `f32` SIMD 実装（`_mm256_zeroupper()` 済み）。 |
+| **`js`** | `is_browser_gpu_present()` で `globalThis.navigator?.gpu` を検出し、`wgsl_shader(name)` で全 25 本の WGSL シェーダを提供。 | Pure MoonBit `f32` CPU フォールバック。 |
+| **`wasm` / `wasm-gc`** | ブラウザホストブリッジ向けに全 25 本の WGSL シェーダソースを提供。 | Pure MoonBit `f32` CPU フォールバック。 |
+
+全 1D 組み込みシェーダは 1 次元あたりのワークグループ上限（`65,535`）を超える規模を自動で 2D `(gx, gy)` グリッドへ線形化ディスパッチし、WebGPU バリデーション／OOM エラースコープの異常は `@numeric.InvalidInput` として送出されます。
+
+---
+
+## 主要型・列挙型
+
+### `GpuBackend`
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum GpuBackend {
+  WebGpu
+  CpuFallback
+}
+// 実装トレイト: Eq, Debug, Show
+```
+
+### `BoundaryCondition`
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum BoundaryCondition {
+  Neumann
+  Periodic
+  Dirichlet(Double)
+}
+// 実装トレイト: Eq, Debug, Show
+```
+
+### `ForceResult`
+```moonbit
+pub struct ForceResult {
+  forces : GpuBuffer          // 長さ 3 * N の平坦力ベクトル [fx0, fy0, fz0, ...]
+  potential_energy : Double   // 全ペアポテンシャルエネルギー総和
+}
+```
+
+### `GpuSolveResult`
+```moonbit
+#derive(Debug)
+pub struct GpuSolveResult {
+  x : Array[Double]
+  iterations : Int
+  residual_norm : Double
+  converged : Bool
+}
+// 実装トレイト: Debug, Show
+```
+
+### `ComputeKernel`
+コンパイル済み（および自動キャッシュ済み）WGSL コンピュートパイプライン記述子です。内部パイプラインハンドルを非公開保持しつつ、公開フィールド `wgsl : String` および `entry_point : String` を持ちます。
+- `ComputeKernel::wgsl(self : ComputeKernel) -> String` — WGSL ソースコードを返します。
+- `ComputeKernel::entry_point(self : ComputeKernel) -> String` — エントリポイント関数名（既定 `"main"`）を返します。
+
+---
+
+## コンテキスト・バッファ・テンソル
+
+### `GpuContext`
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `GpuContext::new(prefer_gpu? : Bool = true) -> GpuContext` | コンピュートコンテキストを生成します。`prefer_gpu=true` かつ WebGPU デバイスが利用可能なら自動的に GPU を使用します。 |
+| `GpuContext::load_native_library(path : String) -> Bool` | ネイティブ環境の `libwgpu_native`（v24+）/`libwebgpu_dawn` 共有ライブラリを明示パスから動的ロードします（シンボル・ABI 検証後に既存デバイスを切替）。 |
+| `GpuContext::is_gpu_available(self) -> Bool` | このコンテキストで実 WebGPU デバイスが有効かどうかを返します。 |
+| `GpuContext::is_browser_gpu_present(self) -> Bool` | `js` ターゲットで `globalThis.navigator.gpu` の存在を返します。 |
+| `GpuContext::backend(self) -> GpuBackend` | 有効なバックエンド（`WebGpu` / `CpuFallback`）を返します。 |
+| `GpuContext::device_info(self) -> String` | アダプタ名・バックエンド情報（例：`"WebGPU/Vulkan (...)"`、`"CPU Fallback (AVX-512F f32)"`）を返します。 |
+| `GpuContext::set_force_cpu(self, force : Bool) -> Unit` | 実行時に CPU フォールバック強制を切り替えます。 |
+| `GpuContext::last_error(self) -> String` | 直近の WebGPU エラーメッセージ（シェーダ／パイプライン検証、OOM、ディスパッチ、マップ診断など）を返します。 |
+| `GpuContext::compile_wgsl(self, wgsl : String, entry_point? : String = "main") -> ComputeKernel raise @numeric.NumericError` | WGSL コンピュートシェーダをコンパイル（キャッシュ付き）します。空文字列や WGSL／パイプライン検証エラー時は `InvalidInput` を送出します。 |
+| `GpuContext::dispatch(self, kernel : ComputeKernel, bindings : Array[GpuBuffer], workgroups_x : Int, workgroups_y? : Int = 1, workgroups_z? : Int = 1) -> Unit raise @numeric.NumericError` | コンパイル済み WGSL カーネルを実行し、`bindings[0..n-1]` を `@group(0) @binding(0..n-1)`（1〜16 個）に順に割り当てます。WebGPU 無効・破棄済み／未確保バッファ・ワークグループ上限超過・WebGPU バリデーション失敗時は `InvalidInput` を送出します。 |
+
+### `GpuBuffer`
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `GpuBuffer::zeros(ctx, len : Int) -> GpuBuffer raise @numeric.NumericError` | 長さ `len` のゼロ初期化済み `f32` ストレージバッファを確保します（`len < 0` や上限超過で `InvalidDimension`、WebGPU 確保失敗時は `InvalidInput`）。 |
+| `GpuBuffer::from_floats(ctx, data : Array[Float]) -> GpuBuffer raise @numeric.NumericError` | `Array[Float]` を GPU ストレージメモリへ転送します。 |
+| `GpuBuffer::from_doubles(ctx, data : Array[Double]) -> GpuBuffer raise @numeric.NumericError` | `Array[Double]` を `f32` 変換して GPU ストレージメモリへ転送します。 |
+| `GpuBuffer::from_u32(ctx, data : Array[UInt], uniform? : Bool = false) -> GpuBuffer raise @numeric.NumericError` | 16 バイトアラインされた `u32` 配列をストレージまたはユニフォームバッファへ転送します。 |
+| `GpuBuffer::length(self) -> Int` | 論理要素数を返します。 |
+| `GpuBuffer::is_on_gpu(self) -> Bool` | 破棄されておらず実 WebGPU デバイスメモリ上に確保されているかを返します。 |
+| `GpuBuffer::upload_floats(self, data : Array[Float]) -> Unit raise @numeric.NumericError` | 既存バッファの内容を上書き転送します（長さ不一致で `InvalidDimension`、破棄済みで `InvalidInput`）。 |
+| `GpuBuffer::to_floats(self) -> Array[Float] raise @numeric.NumericError` | 必要に応じて GPU からリードバックし `Array[Float]` を返します（破棄済みで `InvalidInput`）。 |
+| `GpuBuffer::to_doubles(self) -> Array[Double] raise @numeric.NumericError` | 必要に応じて GPU からリードバックし `Array[Double]` に昇格して返します（破棄済みで `InvalidInput`）。 |
+| `GpuBuffer::clone(self, ctx) -> GpuBuffer raise @numeric.NumericError` | WebGPU 上ではホスト往復なしの GPU 間コピー（`copyBufferToBuffer`）で複製します。 |
+| `GpuBuffer::destroy(self) -> Unit` | GPU デバイスメモリを明示解放して破棄済み状態にします（冪等；以降の読み書き・ディスパッチは `InvalidInput` を送出）。 |
+
+### `GpuTensor`
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `GpuTensor::new(ctx, shape : Array[Int], data : Array[Float]) -> GpuTensor raise @numeric.NumericError` | N 次元 `f32` GPU テンソルを生成します（負次元・オーバーフロー・要素数不一致で `InvalidDimension`）。 |
+| `GpuTensor::from_doubles(ctx, shape : Array[Int], data : Array[Double]) -> GpuTensor raise @numeric.NumericError` | `Array[Double]` から `f32` GPU テンソルを生成します。 |
+| `GpuTensor::zeros(ctx, shape)` / `GpuTensor::ones(ctx, shape)` | 0 または 1 で初期化された `GpuTensor` を生成します。 |
+| `GpuTensor::shape(self)` / `ndim(self)` / `size(self)` / `buffer(self)` | 形状・次元数・要素数・内部 `GpuBuffer` の取得。 |
+| `GpuTensor::reshape(self, new_shape) -> GpuTensor raise @numeric.NumericError` | 同一の内部 `GpuBuffer` を共有するゼロコピービューを返します（注意：元テンソルまたは reshape 後ビューのどちらかで `destroy()` を呼ぶと共有バッファが両方から解放されます）。 |
+| `GpuTensor::to_floats(self)` / `to_doubles(self)` / `destroy(self)` | ホストへのダウンロードおよび GPU メモリ解放。 |
+
+---
+
+## ドメイン 1: テンソル・ニューラルネット演算
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `matmul(ctx, a, b, alpha? = 1.0) -> GpuTensor raise @numeric.NumericError` | 2D 行列積 `C = alpha * A * B`。WebGPU では 4×4 レジスタタイル化 `64×64` WGSL シェーダ、ネイティブ CPU では AVX-512F/AVX2 `sgemm_fast` を実行。 |
+| `batched_matmul(ctx, a, b) -> GpuTensor raise @numeric.NumericError` | 3D バッチ行列積 `[B, M, K] × [B, K, N] -> [B, M, N]`（4×4 レジスタタイル化 WGSL）。 |
+| `conv2d(ctx, input, weight, bias? = None, stride_h? = 1, stride_w? = 1, pad_h? = 0, pad_w? = 0) -> GpuTensor raise @numeric.NumericError` | 2D NCHW 畳み込み `[N, C_in, H, W] * [C_out, C_in, kH, kW]`。 |
+| `layer_norm(ctx, x, gamma, beta, eps? = 1.0e-5) -> GpuTensor raise @numeric.NumericError` | 最終軸に対する LayerNorm（ワークグループ並列平均・分散リダクション）。 |
+| `softmax(ctx, x) -> GpuTensor raise @numeric.NumericError` | 最大値シフトによる数値安定な行方向 Softmax。 |
+| `relu` / `gelu` / `silu` / `sigmoid` / `tanh_act` / `scale(ctx, x, alpha)` | 要素ごとの活性化関数・スカラー倍。 |
+| `add` / `sub` / `mul` / `axpy(ctx, alpha, a, b)` | 要素ごとの二項演算（`axpy` は `alpha * a + b`）。 |
+| `reduce_sum(ctx, x)` / `reduce_max(ctx, x)` / `dot(ctx, a, b)` | 共有メモリ木リダクションによる総和・最大値・内積。 |
+
+---
+
+## ドメイン 2: 2D 格子場 PDE・画像処理
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `heat2d_steps(ctx, initial, nx, ny, alpha_dt_dx2, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | 2D 陽的熱拡散方程式を `steps` ステップ進めます。WebGPU では全ステップを **単一コマンド送信のピンポン実行**、ネイティブ CPU では AVX2+FMA 内点ベクトル化で実行。 |
+| `allen_cahn2d_steps(ctx, initial_phi, nx, ny, mobility, eps2, dt, dx, steps, bc? = Neumann) -> GpuBuffer raise @numeric.NumericError` | 2D フェーズフィールド Allen-Cahn 方程式（$\partial_t \phi = M(\epsilon^2 \nabla^2 \phi - (\phi^3 - \phi))$）のピンポン実行。 |
+| `cahn_hilliard2d_steps(ctx, initial_c, nx, ny, mobility, kappa, dt, dx, steps) -> GpuBuffer raise @numeric.NumericError` | 保存型 2D Cahn-Hilliard 方程式（周期境界条件）。 |
+| `wave2d_steps(ctx, u_prev, u_curr, nx, ny, c_dt_dx, steps, damping? = 1.0) -> (GpuBuffer, GpuBuffer) raise @numeric.NumericError` | 2D 波動方程式（固定端 Dirichlet 0 境界）。更新後の `(u_prev, u_curr)` を返します。 |
+| `fdtd2d_steps(ctx, ez, hx, hy, nx, ny, dt, dx, steps, src_x? = -1, src_y? = -1, src_amp? = 0.0, src_freq? = 0.1) -> (GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError` | 2D TMz Maxwell FDTD 電磁場時間発展（任意点波源付き）。 |
+| `image_conv2d(ctx, image, width, height, kernel, kw, kh) -> GpuBuffer raise @numeric.NumericError` | クランプ端パディング付き 2D 単チャネル空間相互相関フィルタ（カーネル反転なしのスライディング窓適用；AFM/SEM 画像解析向け）。 |
+| `gaussian_blur2d(ctx, image, width, height, sigma, radius? = 0) -> GpuBuffer raise @numeric.NumericError` | 等方 2D ガウシアンブラー（`radius <= 0` 時は自動 `ceil(3 * sigma)`）。 |
+
+---
+
+## ドメイン 3: 大規模バッチ 1D / 2D / 3D 複素 FFT
+
+複素配列はインターリーブ形式 `[re_0, im_0, re_1, im_1, ...]`（長さ `2 * 全複素要素数`）で格納し、各軸長は 2 のべき乗を指定します。
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `fft1d_batch(ctx, data, batch_size, n, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | 長さ `n` の信号 `batch_size` 本を一括 Stockham 基数 2 FFT（`f64` 事前計算由来の `f32` 回転因子テーブル使用、逆変換 `inverse=true` 対応）。 |
+| `fft2d(ctx, data, nx, ny, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | `nx × ny` 2D 複素 FFT（行 FFT → GPU 転置 → 列 FFT → GPU 転置）。 |
+| `fft3d(ctx, data, nx, ny, nz, inverse? = false) -> GpuBuffer raise @numeric.NumericError` | `nx × ny × nz` 3D 複素 FFT（DFT 電子密度グリッド計算向け）。 |
+
+---
+
+## ドメイン 4: 並列サンプリング・MD / N 体問題・並列 MCMC・一括フィッティング
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `pcg32_uniform(ctx, count, seed, stream? = 0U) -> GpuBuffer raise @numeric.NumericError` | PCG32 着想のカウンタベース並列鍵付きハッシュ一様乱数 `[0, 1)` 生成（独立な `(seed, stream)` ミキシング）。 |
+| `pcg32_normal(ctx, count, seed, mean? = 0.0, std? = 1.0, stream? = 0U) -> GpuBuffer raise @numeric.NumericError` | 同鍵付きハッシュを用いた並列 Box-Muller 正規乱数 `N(mean, std^2)` 生成。 |
+| `pairwise_dist_sq(ctx, points_a, n_a, points_b, n_b, dim) -> GpuBuffer raise @numeric.NumericError` | `n_a × n_b` ペアワイズ二乗ユークリッド距離行列。 |
+| `lennard_jones_forces(ctx, positions, n_particles, epsilon? = 1.0, sigma? = 1.0, cutoff? = 0.0, box_len? = 0.0) -> ForceResult raise @numeric.NumericError` | 3D Lennard-Jones 12-6 力＆ポテンシャルエネルギー（GPU では 64 粒子共有メモリタイル化、ネイティブ C CPU フォールバックでは作用反作用の法則により 2 倍高速化；`cutoff <= 0` でカットオフ無効、`box_len <= 0` で PBC 無効）。 |
+| `coulomb_forces(ctx, positions, charges, n_particles, softening? = 1.0e-3, k_e? = 1.0) -> ForceResult raise @numeric.NumericError` | 3D ソフトニング Coulomb 静電力＆ポテンシャルエネルギー。 |
+| `parallel_mcmc_gaussian(ctx, init_states, n_chains, dim, target_mean, target_inv_var, step_size, n_steps, seed) -> GpuBuffer raise @numeric.NumericError` | `n_chains` 本の独立 Metropolis-Hastings MCMC チェーンを並列実行（チェーンごとに独立な奇数 LCG 増分、TDR 回避のため GPU では 1,024 ステップ単位で自動チャンク分割）。 |
+| `batch_fit_gaussian1d(ctx, x_grid, y_spectra, n_spectra, n_points, init_params, max_iter? = 25) -> GpuBuffer raise @numeric.NumericError` | `n_spectra` 本のスペクトルに対して `A * exp(-0.5 * ((x - mu) / sigma)^2) + bg` を減衰 Levenberg-Marquardt 法で同時並列フィット。 |
+
+---
+
+## ドメイン 5: 疎行列 CSR SpMV・GPU Krylov 法・混合精度 `f64` 反復改良
+
+### `GpuCsrMatrix`
+- `GpuCsrMatrix::new(ctx, nrows, ncols, row_ptr, col_idx, values) -> GpuCsrMatrix raise @numeric.NumericError`
+- `GpuCsrMatrix::nrows(self)` / `ncols(self)` / `nnz(self)` / `destroy(self)`
+
+### SpMV & ソルバー
+
+| シグネチャ | 説明 |
+| --- | --- |
+| `spmv(ctx, mat, x) -> GpuBuffer raise @numeric.NumericError` | CSR 疎行列ベクトル積 `y = A * x`。 |
+| `cg_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500) -> GpuSolveResult raise @numeric.NumericError` | 対称正定値 CSR 系向けの GPU 常駐 `f32` 共役勾配法。 |
+| `bicgstab_f32(ctx, mat, b, x0? = None, tol? = 1.0e-5, max_iter? = 500) -> GpuSolveResult raise @numeric.NumericError` | 一般非対称 CSR 系向けの GPU 常駐 `f32` BiCGSTAB 法。 |
+| `mixed_precision_cg_f64(ctx, nrows, row_ptr, col_idx, values_f64, b_f64, tol? = 1.0e-12, max_outer? = 8, inner_iter? = 200) -> GpuSolveResult raise @numeric.NumericError` | 混合精度反復改良 CG：CPU で厳密な `f64` 残差を計算し、GPU の高速 `f32` CG で補正解を求めて `f64` 解を更新することで、良条件 SPD 系において倍精度許容誤差（既定 `1e-12`）まで収束。 |
+
+---
+
+## 組み込み WGSL シェーダレジストリ
+
+- `wgsl_shader(name : String) -> String?` — 25 本の組み込み WGSL シェーダソースを名前で取得できます（`"matmul_tiled"`, `"batched_matmul"`, `"conv2d_nchw"`, `"layer_norm"`, `"softmax"`, `"unary_op"`, `"binary_op"`, `"reduce"`, `"heat2d_step"`, `"allen_cahn2d_step"`, `"cahn_hilliard_mu"`, `"cahn_hilliard_update"`, `"wave2d_step"`, `"fdtd2d_h"`, `"fdtd2d_e"`, `"image_conv2d"`, `"fft1d_stockham_stage"`, `"transpose_complex2d"`, `"pcg32_rng"`, `"pairwise_dist_sq"`, `"lennard_jones"`, `"coulomb"`, `"mcmc_gaussian"`, `"batch_fit_gauss1d"`, `"csr_spmv"`）。
+- `wgsl_shader_names() -> Array[String]` — 全 25 シェーダ名の一覧を返します。
+
+---
+
+## 使用例
+
+```moonbit
+// wgpu-native / Dawn があれば自動 WebGPU 実行、無ければ AVX-512/AVX2/Pure CPU フォールバック
+let ctx = @gpu.GpuContext::new()
+
+// 1. GPU 常駐タイル化 f32 GEMM
+let a = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_a)
+let b = @gpu.GpuTensor::from_doubles(ctx, [64, 64], data_b)
+let c = @gpu.matmul(ctx, a, b)
+let out = c.to_doubles()
+
+// 2. 1 回のコマンド送信で 100 ステップ進める 2D Allen-Cahn フェーズフィールド計算
+let phi0 = @gpu.GpuBuffer::from_doubles(ctx, initial_grid)
+let phi100 = @gpu.allen_cahn2d_steps(ctx, phi0, 128, 128, 1.0, 0.02, 0.05, 1.0, 100)
+
+// 3. GPU f32 内部ソルバーで 1e-12 倍精度に収束させる混合精度 CG
+let sol = @gpu.mixed_precision_cg_f64(ctx, n, row_ptr, col_idx, vals_f64, rhs_f64)
+a.destroy(); b.destroy(); c.destroy(); phi0.destroy(); phi100.destroy()
+```
