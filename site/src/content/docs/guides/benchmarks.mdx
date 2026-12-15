@@ -1,11 +1,11 @@
 ---
 title: Performance & Benchmark Dashboard
-description: Measured v1.0.0 benchmarks across Native (single-thread & persistent multi-thread SIMD), WebGPU Vulkan, Wasm-GC, and Python NumPy/SciPy.
+description: Measured v0.6.0 benchmarks across Native (single-thread & persistent multi-thread SIMD), WebGPU Vulkan, Wasm-GC, and Python NumPy/SciPy.
 ---
 
-`moonScienceCore v1.0.0` delivers competitive, zero-dependency scientific performance across **Native (AVX-512 / AVX2 + persistent POSIX `pthread` pool)**, **WebGPU Compute (command batching + pipeline caching)**, and **Wasm-GC / JS**.
+`moonScienceCore v0.6.0` delivers competitive, zero-dependency scientific performance across **Native (AVX-512 / AVX2 + persistent POSIX `pthread` pool)**, **WebGPU Compute (command batching + pipeline caching)**, and **Wasm-GC / JS**.
 
-## 1. GPU Compute & Multi-Threaded CPU Fallback Benchmarks (`v1.0.0`)
+## 1. GPU Compute & Multi-Threaded CPU Fallback Benchmarks (`v0.6.0`)
 
 Measured with `moon bench --target native --release` on Linux x86\_64 (AVX2+FMA, 8-thread persistent pool vs. 1-thread baseline vs. `wgpu-native v29.0.1.1` Vulkan `llvmpipe`):
 

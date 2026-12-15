@@ -1,13 +1,13 @@
 ---
 title: io — Scientific CSV/TSV, NumPy .npy/.npz & SafeTensors Binary I/O
-description: Complete language-reference API documentation for ks250206/moonScienceCore/io covering RFC-4180 CSV/TSV matrix & table parsing/formatting, pure MoonBit NumPy .npy (v1.0/v2.0/v3.0) real & complex binary I/O, v1.0.0 NumPy .npz ZIP archives with CRC-32, and v1.0.0 HuggingFace .safetensors binary encoding/decoding.
+description: Complete language-reference API documentation for ks250206/moonScienceCore/io covering RFC-4180 CSV/TSV matrix & table parsing/formatting, pure MoonBit NumPy .npy (v1.0/v2.0/v3.0) real & complex binary I/O, v0.6.0 NumPy .npz ZIP archives with CRC-32, and v0.6.0 HuggingFace .safetensors binary encoding/decoding.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/io`
 
-The `io` package provides zero-FFI scientific data serialization and parsing in pure MoonBit: a single-pass RFC-4180 CSV/TSV parser and formatter for numeric matrices and headered tables (`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`), flexible scientific XY and multi-column ASCII data parsers (`parse_xy_columns`, `parse_numeric_columns`), a 100% byte-compatible **NumPy `.npy` (v1.0 / v2.0 / v3.0)** binary encoder/decoder for `@tensor.Tensor`, `@matrix.Matrix`, and `@matrix.ComplexMatrix` (`encode_npy_*` / `decode_npy_*`), **NumPy `.npz` multi-array ZIP archives** (`crc32`, `encode_npz`, `decode_npz`, `encode_npz_matrices`, `decode_npz_matrices`, v1.0.0), and a spec-compliant **HuggingFace `.safetensors`** binary encoder/decoder (`SafeTensorDtype`, `SafeTensorEntry`, `SafeTensorsFile`, `encode_safetensors`, `decode_safetensors`, v1.0.0) across all targets (WebAssembly, JavaScript, and Native).
+The `io` package provides zero-FFI scientific data serialization and parsing in pure MoonBit: a single-pass RFC-4180 CSV/TSV parser and formatter for numeric matrices and headered tables (`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`), flexible scientific XY and multi-column ASCII data parsers (`parse_xy_columns`, `parse_numeric_columns`), a 100% byte-compatible **NumPy `.npy` (v1.0 / v2.0 / v3.0)** binary encoder/decoder for `@tensor.Tensor`, `@matrix.Matrix`, and `@matrix.ComplexMatrix` (`encode_npy_*` / `decode_npy_*`), **NumPy `.npz` multi-array ZIP archives** (`crc32`, `encode_npz`, `decode_npz`, `encode_npz_matrices`, `decode_npz_matrices`, v0.6.0), and a spec-compliant **HuggingFace `.safetensors`** binary encoder/decoder (`SafeTensorDtype`, `SafeTensorEntry`, `SafeTensorsFile`, `encode_safetensors`, `decode_safetensors`, v0.6.0) across all targets (WebAssembly, JavaScript, and Native).
 
 ## Target & OS Support
 
@@ -46,13 +46,13 @@ The `io` package provides zero-FFI scientific data serialization and parsing in 
 To guard against malformed or hostile `.npy` payloads, the decoders enforce a **16 MiB** header-length limit (`16,777,216` bytes) and a **$2^{28}$** (`268,435,456`) element count limit. Scalar 0-D `.npy` shapes `()` are promoted to 1-D shape `[1]` when decoded into `@tensor.Tensor`.
 </Aside>
 
-### NumPy `.npz` Archive Format (v1.0.0)
+### NumPy `.npz` Archive Format (v0.6.0)
 
 - **100% Python compatible:** Emits standard uncompressed ZIP archives (compression method `0` / STORE) with IEEE 802.3 CRC-32 checksums (`0xEDB88320`), DOS timestamps, UTF-8 filename flag (`0x0800`) when non-ASCII characters appear, Local File Headers, Central Directory, and End of Central Directory (EOCD) record — natively readable by `numpy.load()` and standard ZIP tools.
 - **Strict verification:** `decode_npz` scans backwards for EOCD (supporting up to 65,535-byte archive comments), verifies single-disk headers, STORE method `0`, header/payload bounds, and exact CRC-32 checksums for every `.npy` member before decoding.
 - **Name handling:** `encode_npz` automatically appends `.npy` when absent; `decode_npz` strips a trailing `.npy` suffix so keys round-trip cleanly. Enforces the standard 65,535-entry ZIP limit and a 1 GiB archive size guard.
 
-### HuggingFace `.safetensors` Binary Format (v1.0.0)
+### HuggingFace `.safetensors` Binary Format (v0.6.0)
 
 - **Official specification compliance:** 8-byte little-endian `uint64` header length $N$ + $N$-byte UTF-8 JSON header (space-padded to 8-byte alignment on encode) mapping tensor names to `{"dtype","shape","data_offsets"}` plus optional `"__metadata__"` string map + raw contiguous little-endian payloads covering `[0, total_bytes]` with zero gaps or overlaps.
 - **Supported dtypes:** `F64` (`Double`, 8 B), `F32` (`Float`, 4 B), `I32` (`Int`, 4 B), `I64` (`Int64`, 8 B), and `U8` (`Byte`, 1 B).
@@ -137,7 +137,7 @@ pub struct CsvTable {
 | `headers` | `Array[String]` | Unescaped column names parsed from the first non-blank, non-comment line. |
 | `data` | `@matrix.Matrix` | Numeric matrix of shape `(n_rows, headers.length())` containing all subsequent non-blank, non-comment rows. |
 
-### `SafeTensorDtype` (v1.0.0)
+### `SafeTensorDtype` (v0.6.0)
 
 Supported element data types in the SafeTensors binary format. Implements `Eq`, `Show`, and `#derive(Debug)`.
 
@@ -167,7 +167,7 @@ pub(all) enum SafeTensorDtype {
 | `I16` / `U16` | `"I16"` / `"U16"` | 2 bytes (LE) | Raw `Bytes` |
 | `I8` / `U8` / `BOOL` | `"I8"` / `"U8"` / `"BOOL"` | 1 byte | `Byte` (`from_u8`/`to_u8` or raw `Bytes`) |
 
-### `SafeTensorEntry` (v1.0.0)
+### `SafeTensorEntry` (v0.6.0)
 
 A single named tensor stored in a `.safetensors` file.
 
@@ -188,7 +188,7 @@ pub(all) struct SafeTensorEntry {
 | `shape` | `Array[Int]` | Non-negative tensor shape dimensions (row-major / C-contiguous). |
 | `data` | `Bytes` | Contiguous little-endian raw tensor payload (`shape_product * sizeof(dtype)` bytes). |
 
-### `SafeTensorsFile` (v1.0.0)
+### `SafeTensorsFile` (v0.6.0)
 
 Decoded SafeTensors file returned by `decode_safetensors`.
 
@@ -434,7 +434,7 @@ let cm = @io.decode_npy_complex_matrix(c_bytes)
 
 ---
 
-### NumPy `.npz` Multi-Array Archive I/O (v1.0.0)
+### NumPy `.npz` Multi-Array Archive I/O (v0.6.0)
 
 #### `crc32`
 
@@ -494,7 +494,7 @@ fn npz_example() -> Unit raise @numeric.NumericError {
 
 ---
 
-### HuggingFace `.safetensors` Binary I/O (v1.0.0)
+### HuggingFace `.safetensors` Binary I/O (v0.6.0)
 
 #### `SafeTensorEntry::from_*` Constructors
 
@@ -590,7 +590,7 @@ fn safetensors_example() -> Unit raise @numeric.NumericError {
   let ids = @io.SafeTensorEntry::from_i32("layer0.ids", [3], [10, 20, 30])
   let raw = @io.encode_safetensors(
     [w, b, ids],
-    metadata=[("format", "moonsci"), ("version", "1.0.0")],
+    metadata=[("format", "moonsci"), ("version", "0.6.0")],
   )
   let file = @io.decode_safetensors(raw)
   let w_vals = file.tensors[0].to_f64()

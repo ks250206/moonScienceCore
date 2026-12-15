@@ -1,13 +1,13 @@
 ---
 title: io — 科学 CSV/TSV・NumPy .npy/.npz・SafeTensors バイナリ I/O
-description: ks250206/moonScienceCore/io パッケージの完全 API リファレンス。RFC-4180 対応 CSV/TSV 行列・テーブルパーサ＆フォーマッタ、純粋 MoonBit による NumPy .npy（v1.0/v2.0/v3.0）実数・複素数 I/O、v1.0.0 NumPy .npz ZIP アーカイブ＆CRC-32、および v1.0.0 HuggingFace .safetensors バイナリエンコーダ／デコーダ。
+description: ks250206/moonScienceCore/io パッケージの完全 API リファレンス。RFC-4180 対応 CSV/TSV 行列・テーブルパーサ＆フォーマッタ、純粋 MoonBit による NumPy .npy（v1.0/v2.0/v3.0）実数・複素数 I/O、v0.6.0 NumPy .npz ZIP アーカイブ＆CRC-32、および v0.6.0 HuggingFace .safetensors バイナリエンコーダ／デコーダ。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/io`
 
-`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）、汎用科学 XY・多列 ASCII データパーサ（`parse_xy_columns`, `parse_numeric_columns`）、`numpy.save` / `numpy.load` と 100% バイト互換な **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）、**NumPy `.npz` マルチ配列 ZIP アーカイブ**（`crc32`, `encode_npz`, `decode_npz`, `encode_npz_matrices`, `decode_npz_matrices`, v1.0.0）、および公式仕様準拠の **HuggingFace `.safetensors`** バイナリエンコーダ／デコーダ（`SafeTensorDtype`, `SafeTensorEntry`, `SafeTensorsFile`, `encode_safetensors`, `decode_safetensors`, v1.0.0）を提供します。
+`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）、汎用科学 XY・多列 ASCII データパーサ（`parse_xy_columns`, `parse_numeric_columns`）、`numpy.save` / `numpy.load` と 100% バイト互換な **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）、**NumPy `.npz` マルチ配列 ZIP アーカイブ**（`crc32`, `encode_npz`, `decode_npz`, `encode_npz_matrices`, `decode_npz_matrices`, v0.6.0）、および公式仕様準拠の **HuggingFace `.safetensors`** バイナリエンコーダ／デコーダ（`SafeTensorDtype`, `SafeTensorEntry`, `SafeTensorsFile`, `encode_safetensors`, `decode_safetensors`, v0.6.0）を提供します。
 
 ## 対応ターゲット・対応 OS
 
@@ -46,13 +46,13 @@ import { Aside } from '@astrojs/starlight/components';
 不正・過大な `.npy` データから保護するため、デコーダはヘッダ長上限 **16 MiB**（`16,777,216` バイト）および総要素数上限 **$2^{28}$**（`268,435,456` 要素）を検証します。0 次元スカラー形状 `()` の `.npy` は `@tensor.Tensor` へのデコード時に 1 次元形状 `[1]` へ昇格されます。
 </Aside>
 
-### NumPy `.npz` アーカイブ仕様（v1.0.0）
+### NumPy `.npz` アーカイブ仕様（v0.6.0）
 
 - **Python `numpy.savez` / `numpy.load` 完全互換:** 無圧縮 ZIP（圧縮方式 `0` / STORE）・IEEE 802.3 CRC-32 チェックサム（多項式 `0xEDB88320`）・非 ASCII ファイル名時の UTF-8 ビット（`0x0800`）・Local File Header・Central Directory・EOCD レコードを純粋 MoonBit で読み書きします。
 - **厳格な整合性検証:** `decode_npz` は末尾から EOCD（最大 65,535 バイトのコメント対応）を探索し、単一ディスク構成・STORE 方式・ヘッダ/ペイロード境界・全エントリの CRC-32 チェックサムを検証した上で各 `.npy` ペイロードをデコードします。
 - **拡張子処理・上限保護:** `encode_npz` は `.npy` 拡張子が未付与なら自動付与し、`decode_npz` は末尾の `.npy` を自動除去してキー名を復元します。標準 ZIP エントリ数上限（65,535）および 1 GiB アーカイブサイズ上限を強制します。
 
-### HuggingFace `.safetensors` バイナリ仕様（v1.0.0）
+### HuggingFace `.safetensors` バイナリ仕様（v0.6.0）
 
 - **公式 SafeTensors 仕様準拠:** 8 バイトのリトルエンディアン `uint64` ヘッダ長 $N$ ＋ $N$ バイトの UTF-8 JSON ヘッダ（エンコード時は 8 バイト境界へ空白パディング、`{"dtype","shape","data_offsets"}` および任意 `"__metadata__"` 文字列マップ）＋ `[0, total_bytes]` を隙間・重複なく連続配置したリトルエンディアン生ペイロード。
 - **対応データ型:** `F64`（`Double`, 8 B）、`F32`（`Float`, 4 B）、`I32`（`Int`, 4 B）、`I64`（`Int64`, 8 B）、`U8`（`Byte`, 1 B）。
@@ -137,7 +137,7 @@ pub struct CsvTable {
 | `headers` | `Array[String]` | 最初の非空・非コメント行から抽出・アンエスケープされた列名配列。 |
 | `data` | `@matrix.Matrix` | 後続の全データ行を格納した形状 `(n_rows, headers.length())` の数値行列。 |
 
-### `SafeTensorDtype`（v1.0.0）
+### `SafeTensorDtype`（v0.6.0）
 
 SafeTensors バイナリ形式で対応する要素データ型です（`Eq`・`Show`・`#derive(Debug)` 実装済み）。
 
@@ -167,7 +167,7 @@ pub(all) enum SafeTensorDtype {
 | `I16` / `U16` | `"I16"` / `"U16"` | 2 バイト（LE） | 生 `Bytes` |
 | `I8` / `U8` / `BOOL` | `"I8"` / `"U8"` / `"BOOL"` | 1 バイト | `Byte`（`from_u8`/`to_u8` または生 `Bytes`） |
 
-### `SafeTensorEntry`（v1.0.0）
+### `SafeTensorEntry`（v0.6.0）
 
 `.safetensors` ファイルに格納される名前付き単一テンソルです。
 
@@ -188,7 +188,7 @@ pub(all) struct SafeTensorEntry {
 | `shape` | `Array[Int]` | 非負の形状配列（C 連続・行優先）。 |
 | `data` | `Bytes` | リトルエンディアン連続生データ（`要素数 * sizeof(dtype)` バイト）。 |
 
-### `SafeTensorsFile`（v1.0.0）
+### `SafeTensorsFile`（v0.6.0）
 
 `decode_safetensors` が返すデコード済み SafeTensors ファイル構造体です。
 
@@ -434,7 +434,7 @@ let cm = @io.decode_npy_complex_matrix(c_bytes)
 
 ---
 
-### NumPy `.npz` マルチ配列アーカイブ I/O（v1.0.0）
+### NumPy `.npz` マルチ配列アーカイブ I/O（v0.6.0）
 
 #### `crc32`
 
@@ -494,7 +494,7 @@ fn npz_example() -> Unit raise @numeric.NumericError {
 
 ---
 
-### HuggingFace `.safetensors` バイナリ I/O（v1.0.0）
+### HuggingFace `.safetensors` バイナリ I/O（v0.6.0）
 
 #### `SafeTensorEntry::from_*` コンストラクタ
 
@@ -590,7 +590,7 @@ fn safetensors_example() -> Unit raise @numeric.NumericError {
   let ids = @io.SafeTensorEntry::from_i32("layer0.ids", [3], [10, 20, 30])
   let raw = @io.encode_safetensors(
     [w, b, ids],
-    metadata=[("format", "moonsci"), ("version", "1.0.0")],
+    metadata=[("format", "moonsci"), ("version", "0.6.0")],
   )
   let file = @io.decode_safetensors(raw)
   let w_vals = file.tensors[0].to_f64()

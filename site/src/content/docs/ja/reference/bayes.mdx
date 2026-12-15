@@ -1,13 +1,13 @@
 ---
 title: bayes — ガウス過程・スパース GP・ベイズ最適化・制約/バッチ BO・多目的 BO・TPE
-description: ks250206/moonScienceCore/bayes パッケージの完全 API リファレンス。厳密ガウス過程回帰（fit_auto）、v1.0.0 誘導点スパース GP（VFE/DTC）、インクリメンタル Cholesky ベイズ最適化（EI/LCB）、v1.0.0 制約付き BO（EFI）・Kriging Believer 並列バッチ BO、多目的 BO（厳密 2D EHVI・ParEGO）、Optuna 方式単変量・多変量・混合・プルーニング TPE、および Metropolis-Hastings MCMC。
+description: ks250206/moonScienceCore/bayes パッケージの完全 API リファレンス。厳密ガウス過程回帰（fit_auto）、v0.6.0 誘導点スパース GP（VFE/DTC）、インクリメンタル Cholesky ベイズ最適化（EI/LCB）、v0.6.0 制約付き BO（EFI）・Kriging Believer 並列バッチ BO、多目的 BO（厳密 2D EHVI・ParEGO）、Optuna 方式単変量・多変量・混合・プルーニング TPE、および Metropolis-Hastings MCMC。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/bayes`
 
-`ks250206/moonScienceCore/bayes` は、純粋 MoonBit で実装された **ベイズ代理モデリング・ブラックボックス最適化・制約付き／並列バッチ最適化・多目的最適化・MCMC 推論** パッケージです。RBF / Matérn-3/2 / Matérn-5/2 カーネルと **マルチスタート解析勾配対数周辺尤度（LML）自動チューニング（`fit_auto`）** を備えた厳密 **ガウス過程回帰（`GaussianProcess`）**、決定論的 k-means++ 誘導点選択（`fit_kmeans`）を備えた $O(N M^2 + M^3)$ **誘導点スパースガウス過程回帰（`SparseGaussianProcess`, v1.0.0）**、$O(n^2)$ インクリメンタル Cholesky 更新による **ベイズ最適化（`bayesian_optimize`）**、期待実行可能改善量（EFI）による **制約付きベイズ最適化（`constrained_bo`, v1.0.0）** および Kriging Believer による **並列バッチ BO（`suggest_batch_kriging_believer`, v1.0.0）**、厳密解析 2D **期待超体積改善量（EHVI）** および $M \ge 2$ 目的対応 ParEGO スカラ化を備えた **多目的ベイズ最適化（`multi_objective_bo`）**、線形／対数実数・整数・カテゴリ変数と完全共分散多変量 KDE・早期打ち切りプルーナ（`MedianPruner`, `SuccessiveHalvingPruner`）に対応する Optuna 方式 **TPE（`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`）**、および汎用 **Metropolis–Hastings MCMC** を提供します。
+`ks250206/moonScienceCore/bayes` は、純粋 MoonBit で実装された **ベイズ代理モデリング・ブラックボックス最適化・制約付き／並列バッチ最適化・多目的最適化・MCMC 推論** パッケージです。RBF / Matérn-3/2 / Matérn-5/2 カーネルと **マルチスタート解析勾配対数周辺尤度（LML）自動チューニング（`fit_auto`）** を備えた厳密 **ガウス過程回帰（`GaussianProcess`）**、決定論的 k-means++ 誘導点選択（`fit_kmeans`）を備えた $O(N M^2 + M^3)$ **誘導点スパースガウス過程回帰（`SparseGaussianProcess`, v0.6.0）**、$O(n^2)$ インクリメンタル Cholesky 更新による **ベイズ最適化（`bayesian_optimize`）**、期待実行可能改善量（EFI）による **制約付きベイズ最適化（`constrained_bo`, v0.6.0）** および Kriging Believer による **並列バッチ BO（`suggest_batch_kriging_believer`, v0.6.0）**、厳密解析 2D **期待超体積改善量（EHVI）** および $M \ge 2$ 目的対応 ParEGO スカラ化を備えた **多目的ベイズ最適化（`multi_objective_bo`）**、線形／対数実数・整数・カテゴリ変数と完全共分散多変量 KDE・早期打ち切りプルーナ（`MedianPruner`, `SuccessiveHalvingPruner`）に対応する Optuna 方式 **TPE（`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`）**、および汎用 **Metropolis–Hastings MCMC** を提供します。
 
 ## 対応ターゲット・対応 OS
 
@@ -24,8 +24,8 @@ import { Aside } from '@astrojs/starlight/components';
   $$\mu_* = \mathbf{k}_*^\top \boldsymbol{\alpha}, \qquad \sigma_*^2 = k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{v}\|_2^2, \qquad L\mathbf{v} = \mathbf{k}_*, \quad \boldsymbol{\alpha} = K^{-1}\mathbf{y}$$
   厳密対数周辺尤度は $\ln p(\mathbf{y} \mid X) = -\frac{1}{2}\mathbf{y}^\top\boldsymbol{\alpha} - \sum_i \ln L_{ii} - \frac{n}{2}\ln(2\pi)$ であり、`GaussianProcess::fit_auto` は対数ハイパーパラメータ空間で解析勾配 $\frac{\partial \ln p}{\partial \theta} = \frac{1}{2}\operatorname{tr}\!\bigl((\boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1})\frac{\partial K}{\partial \theta}\bigr)$ を用いてマルチスタート `@optimize.l_bfgs_b` で最大化します。
 - **インクリメンタル Cholesky BO**: `bayesian_optimize` と `multi_objective_bo` は新規観測点を $O(n^3)$ 再分解ではなく $O(n^2)$ 行追加でストライド Cholesky 因子 $L$ へ追加し、候補評価時のヒープ確保を排除しています。
-- **誘導点スパース GP（`SparseGaussianProcess`, v1.0.0）**: $M \ll N$ 個の誘導点 $Z$ を用いる安定化 VFE / DTC Nyström 近似を採用し、$K_{mm} + \epsilon I = L_m L_m^\top$（適応的ジッタ昇格付き）および $B = I + \sigma_n^{-2} V V^\top = L_b L_b^\top$（$V = L_m^{-1} K_{mn}$）を分解します。学習は $O(N M^2 + M^3)$、ゼロアロケーション予測 `predict_one` は $O(M^2)$ で $\mu_* = \mathbf{c}^\top \boldsymbol{\beta}$, $\sigma_*^2 = \max(0, k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{c}\|_2^2 + \|L_b^{-1}\mathbf{c}\|_2^2)$ を計算し、$Z = X$ のとき厳密 GP に一致します。
-- **制約付き BO（EFI）＆並列バッチ BO（Kriging Believer）（v1.0.0）**: `constrained_bo` は目的関数と各不等式制約 $c_j(\mathbf{x}) \le 0$ に独立した GP 代理モデルを適合し、実行可能点発見後は $\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ を最大化します（未発見時は Mills 比漸近展開によるアンダーフロー耐性付き対数実行可能確率 $\sum_j \ln \Phi$ を最大化）。`suggest_batch_kriging_believer` は $\mathbf{x}_k = \arg\max \mathrm{EI}(\mathbf{x})$ の選定と仮想観測 $\hat{y}_k = \mu(\mathbf{x}_k)$ の逐次追加により、並列評価向けの多様なバッチ候補を提案します。
+- **誘導点スパース GP（`SparseGaussianProcess`, v0.6.0）**: $M \ll N$ 個の誘導点 $Z$ を用いる安定化 VFE / DTC Nyström 近似を採用し、$K_{mm} + \epsilon I = L_m L_m^\top$（適応的ジッタ昇格付き）および $B = I + \sigma_n^{-2} V V^\top = L_b L_b^\top$（$V = L_m^{-1} K_{mn}$）を分解します。学習は $O(N M^2 + M^3)$、ゼロアロケーション予測 `predict_one` は $O(M^2)$ で $\mu_* = \mathbf{c}^\top \boldsymbol{\beta}$, $\sigma_*^2 = \max(0, k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{c}\|_2^2 + \|L_b^{-1}\mathbf{c}\|_2^2)$ を計算し、$Z = X$ のとき厳密 GP に一致します。
+- **制約付き BO（EFI）＆並列バッチ BO（Kriging Believer）（v0.6.0）**: `constrained_bo` は目的関数と各不等式制約 $c_j(\mathbf{x}) \le 0$ に独立した GP 代理モデルを適合し、実行可能点発見後は $\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ を最大化します（未発見時は Mills 比漸近展開によるアンダーフロー耐性付き対数実行可能確率 $\sum_j \ln \Phi$ を最大化）。`suggest_batch_kriging_believer` は $\mathbf{x}_k = \arg\max \mathrm{EI}(\mathbf{x})$ の選定と仮想観測 $\hat{y}_k = \mu(\mathbf{x}_k)$ の逐次追加により、並列評価向けの多様なバッチ候補を提案します。
 - **厳密解析 2D EHVI**: 2 目的かつ `use_ehvi=true` では、参照点 $(r_0, r_1)$ に対する非劣領域を $P + 1$ 個の互いに素な短冊へ分割し、閉形式の切断正規期待値 $\Psi(u, \mu, \sigma) = \mathbb{E}[\max(0, u - Y)]$ を用いて厳密な 2D 期待超体積改善量を計算します。
 - **多変量・混合空間 TPE**: 試行履歴を上位 $\gamma$ の良試行 $l(\mathbf{x})$ と残り $g(\mathbf{x})$ に分割し、密度比 $l(\mathbf{x}) / g(\mathbf{x})$ を最大化します。多変量 TPE は数値次元を事前白色化済み完全共分散 Cholesky ガウス混合 KDE（Scott 則バンド幅＋次元別下限）で結合モデル化し、カテゴリ次元は Dirichlet 平滑化（$\alpha = 1$）確率表でモデル化します。
 
@@ -158,7 +158,7 @@ pub struct GaussianProcess {
 | `chol` | `@linalg.CholeskyResult` | Cholesky 分解結果 $L L^\top = K + \sigma_n^2 I$。 |
 | `log_marginal_likelihood` | `Double` | 厳密対数周辺尤度 $\ln p(\mathbf{y} \mid X)$。 |
 
-### `SparseGaussianProcess`（v1.0.0）
+### `SparseGaussianProcess`（v0.6.0）
 
 $M$ 個の誘導点を用いるスパースガウス過程回帰モデル（VFE/DTC 安定化 Nyström 近似）。学習 $O(N M^2 + M^3)$、ゼロアロケーション予測 $O(M^2)$ で動作します（`Show`・`#derive(Debug)` 実装済み）。
 
@@ -182,7 +182,7 @@ pub struct SparseGaussianProcess {
 | `n_train` | `Int` | 学習点数 $N$。 |
 | `n_inducing` | `Int` | 誘導点数 $M$。 |
 
-### `ConstrainedBoResult`（v1.0.0）
+### `ConstrainedBoResult`（v0.6.0）
 
 制約付きベイズ最適化 `constrained_bo`（すべての $j$ で $c_j(\mathbf{x}) \le 0$）の返り値です（`Show`・`#derive(Debug)` 実装済み）。
 
@@ -397,7 +397,7 @@ pub fn GaussianProcess::predict(self : GaussianProcess, xs : Array[Array[Double]
 
 ---
 
-### 誘導点スパースガウス過程回帰（v1.0.0）
+### 誘導点スパースガウス過程回帰（v0.6.0）
 
 #### `SparseGaussianProcess::fit`
 
@@ -547,7 +547,7 @@ pub fn multi_objective_bo(
 - `n_objectives == 2 && use_ehvi`: 独立標準化 GP 代理モデル上で厳密解析 2D **EHVI** を最大化します。
 - `n_objectives >= 3 || !use_ehvi`: **ParEGO** ランダム単体拡張 Chebyshev スカラ化（$\max_m w_m \tilde{y}_m + 0.05 \sum_m w_m \tilde{y}_m$）＋期待改善量を使用します。
 
-#### `constrained_bo`（v1.0.0）
+#### `constrained_bo`（v0.6.0）
 
 ```moonbit
 pub fn constrained_bo(
@@ -592,7 +592,7 @@ fn constrained_bo_example() -> Unit raise @numeric.NumericError {
 }
 ```
 
-#### `suggest_batch_kriging_believer`（v1.0.0）
+#### `suggest_batch_kriging_believer`（v0.6.0）
 
 ```moonbit
 pub fn suggest_batch_kriging_believer(

@@ -769,7 +769,7 @@ pub fn eigsh(
 実対称疎行列 `a` の端または内部の `k` 固有対を Wu–Simon Thick-Restart Lanczos 法（$n \le 32$ または $k \ge n - 1$ では密 `@linalg.eigh`、クリロフ部分空間サイズ `ncv` の既定値は `min(n, max(2*k + 10, 24))`）で計算します。
 
 - **標準モード（`sigma` 省略時）:** `a` に直接 Lanczos 法を適用し、`which` で選んだ `k` 固有値を **代数昇順** で返します。
-- **シフト反転モード（`sigma? : Double` 指定時、v1.0.0 強化）:** $A - \sigma I$ を単一の $O(n + \text{nnz})$ CSR マージで生成し、再利用可能な `SparseLuFactor` を `sparse_lu(A - sigma * I)` で 1 回だけ分解します。各 Lanczos 反復ではゼロアロケーションの LU 解法で $(A - \sigma I)^{-1}$ を作用させ（`LargestMagnitude`）、得られた固有ベクトルに対して Rayleigh 商 $\lambda_j = v_j^T A v_j$ と真の残差 $\|A v_j - \lambda_j v_j\|_2$ を検証したうえで、**$\lvert\lambda - \sigma\rvert$ の昇順**（同距離時は $\lambda$ 昇順）に整列して返します（シフト反転時は `which` は無視されます）。
+- **シフト反転モード（`sigma? : Double` 指定時、v0.6.0 強化）:** $A - \sigma I$ を単一の $O(n + \text{nnz})$ CSR マージで生成し、再利用可能な `SparseLuFactor` を `sparse_lu(A - sigma * I)` で 1 回だけ分解します。各 Lanczos 反復ではゼロアロケーションの LU 解法で $(A - \sigma I)^{-1}$ を作用させ（`LargestMagnitude`）、得られた固有ベクトルに対して Rayleigh 商 $\lambda_j = v_j^T A v_j$ と真の残差 $\|A v_j - \lambda_j v_j\|_2$ を検証したうえで、**$\lvert\lambda - \sigma\rvert$ の昇順**（同距離時は $\lambda$ 昇順）に整列して返します（シフト反転時は `which` は無視されます）。
 
 `vectors`（$n \times k$）の列は正規直交です。空・非正方行列で `@numeric.InvalidDimension`、`k <= 0` または `k > n` で `@numeric.InvalidInput`、$A - \sigma I$ が特異（`sigma` が厳密固有値と一致）な場合に `@numeric.SingularMatrix` を送出します。
 

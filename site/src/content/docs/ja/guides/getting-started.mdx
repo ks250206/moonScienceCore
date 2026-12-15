@@ -1,20 +1,20 @@
 ---
 title: クイックスタート・導入ガイド
-description: ks250206/moonScienceCore v1.0.0 のインストール方法、パッケージインポート、WebGPU ブラウザ連携、およびビルド・テスト手順。
+description: ks250206/moonScienceCore v0.6.0 のインストール方法、パッケージインポート、WebGPU ブラウザ連携、およびビルド・テスト手順。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-`ks250206/moonScienceCore` **v1.0.0** は、[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) をはじめとする科学技術計算の基盤となる、ビルド時外部依存ゼロの Pure MoonBit 数値計算ライブラリ（全 **31 パッケージ・4 レイヤー**）です。
+`ks250206/moonScienceCore` **v0.6.0** は、[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) をはじめとする科学技術計算の基盤となる、ビルド時外部依存ゼロの Pure MoonBit 数値計算ライブラリ（全 **31 パッケージ・4 レイヤー**）です。
 
 ## インストール
 
-`moon.mod` に `ks250206/moonScienceCore` v1.0.0 を追加します：
+`moon.mod` に `ks250206/moonScienceCore` v0.6.0 を追加します：
 
 ```moonbit
 // moon.mod
 import {
-  "ks250206/moonScienceCore@1.0.0",
+  "ks250206/moonScienceCore@0.6.0",
 }
 ```
 
@@ -34,7 +34,7 @@ import {
   全 **31 パッケージ** は `wasm-gc`・`wasm`・`js`・`native` の全 4 ターゲットで `--deny-warn` および単体テストを通過し、`native` ターゲットでは OpenBLAS/LAPACK/Accelerate と WebGPU コンピュート（マルチスレッド SIMD CPU フォールバック付き）の実行時動的ロードにも対応します。
 </Aside>
 
-## v1.0.0 の主な新機能
+## v0.6.0 の主な新機能
 
 - **GPU / WebGPU コンピュート（`gpu` ＋ `web/moonsci_webgpu_bridge.js`）**: **42 本の WGSL コンピュートシェーダ**（タイル化 GEMM・NN 順/逆伝播＋AdamW・2D/3D 格子 PDE［Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD］・バッチ 1D/2D/3D 複素/実数 FFT・MD/MCMC/PCG32・CSR SpMV＋CG/BiCGSTAB＋混合精度 `f64` 反復改良）、**マルチパスコマンドバッチング**（`begin_batch` / `end_batch` / `with_batch`）、**Double-Float GPU 擬似倍精度演算**（`GpuDoubleFloatBuffer`, `df_axpy`, `df_matmul`, `df_heat2d_steps`：純粋 `f32` GPU 上で約 13〜14 桁精度）、**マルチスレッド SIMD CPU フォールバック**（`native` での `pthreads`＋AVX-512/AVX2+FMA）、および外部依存ゼロの **ブラウザ／Deno WebGPU ブリッジ**（`web/moonsci_webgpu_bridge.js`, `MoonSciWebGpuBridge`）。
 - **線形代数（`linalg`）**: 乱択 SVD（`rsvd`）および一般化実 Schur 分解（`qz`）。
@@ -43,7 +43,7 @@ import {
 - **統計的推論（`stats`）**: Benjamini–Hochberg FDR 補正（`adjust_pvalues_bh`）、Holm–Bonferroni FWER 補正（`adjust_pvalues_holm`）、および BCa ブートストラップ信頼区間（`bootstrap_bca_ci`）。
 - **バイナリ科学 I/O（`io`）**: 純粋 MoonBit による HuggingFace `.safetensors`（`encode_safetensors` / `decode_safetensors`）および NumPy `.npz` アーカイブ（`encode_npz` / `decode_npz`, `encode_npz_matrices` / `decode_npz_matrices`, `crc32`）。
 
-## ブラウザ・Deno 向け WebGPU ブリッジ（v1.0.0）
+## ブラウザ・Deno 向け WebGPU ブリッジ（v0.6.0）
 
 ブラウザや Deno で `js` / `wasm-gc` ビルドから WebGPU を利用する場合、外部依存ゼロの ES モジュール `web/moonsci_webgpu_bridge.js` を用いて `@gpu.wgsl_shader(name)` の全 42 シェーダを `navigator.gpu` 上で直接実行できます：
 

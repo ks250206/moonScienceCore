@@ -1,6 +1,6 @@
 ---
 title: stats — 統計解析・確率分布・回帰・スペクトル分離・クラスタリング・機械学習
-description: ks250206/moonScienceCore/stats パッケージの完全 API リファレンス。記述統計、単変量・多変量確率分布、仮説検定、v1.0.0 Benjamini-Hochberg/Holm 多重検定補正・BCa ブートストラップ信頼区間、KDE、OLS/Ridge/Lasso/ElasticNet/PLS、PCA/NMF/FastICA、K-Means++/DBSCAN/GMM、カーネルリッジ・ロジスティック回帰、スケーラ、交差検証、評価指標、ML 数値プリミティブ、Welford/EMA オンライン統計。
+description: ks250206/moonScienceCore/stats パッケージの完全 API リファレンス。記述統計、単変量・多変量確率分布、仮説検定、v0.6.0 Benjamini-Hochberg/Holm 多重検定補正・BCa ブートストラップ信頼区間、KDE、OLS/Ridge/Lasso/ElasticNet/PLS、PCA/NMF/FastICA、K-Means++/DBSCAN/GMM、カーネルリッジ・ロジスティック回帰、スケーラ、交差検証、評価指標、ML 数値プリミティブ、Welford/EMA オンライン統計。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -10,7 +10,7 @@ import { Aside } from '@astrojs/starlight/components';
 `ks250206/moonScienceCore/stats` は、純粋 MoonBit で実装された包括的な統計解析・ケモメトリクス・古典機械学習パッケージです。
 - **記述統計・相関**: 誤差補償 `mean`, `variance`, `std_dev`、$O(N)$ Quickselect `quantile` / `median`、`covariance`, `pearson_r`, `spearman_r`, `cov_matrix`。
 - **単変量・多変量確率分布**: 正規・Student-$t$・$\chi^2$・$F$・ガンマ・ベータ・ワイブル・対数正規・ポアソン・二項分布（PDF/PMF・CDF・PPF/SF）に加え、v0.3.0 の Cholesky ベース多変量対数密度（`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`）。
-- **仮説検定・多重検定補正・BCa ブートストラップ・密度推定（v1.0.0）**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、Benjamini–Hochberg FDR 補正（`adjust_pvalues_bh`）、Holm–Bonferroni FWER 補正（`adjust_pvalues_holm`）、バイアス補正・加速（BCa）ブートストラップ信頼区間（`bootstrap_bca_ci`, `BcaCiResult`）、および二分探索窓付き 1 次元ガウス `kde_1d`。
+- **仮説検定・多重検定補正・BCa ブートストラップ・密度推定（v0.6.0）**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、Benjamini–Hochberg FDR 補正（`adjust_pvalues_bh`）、Holm–Bonferroni FWER 補正（`adjust_pvalues_holm`）、バイアス補正・加速（BCa）ブートストラップ信頼区間（`bootstrap_bca_ci`, `BcaCiResult`）、および二分探索窓付き 1 次元ガウス `kde_1d`。
 - **線形・正則化・教師あり機械学習**: `linregress`, 単一 SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`、および v0.3.0 の `krr_fit`（`KrrModel`）・L-BFGS-B 二値/多クラス `logistic_regression_fit`（`LogisticModel`）。
 - **次元削減・スペクトル分離・クラスタリング**: `pca`, HALS `nmf`, SVD 白色化 `fast_ica`, Hamerly 高速化 `kmeans`（K-Means++）, KD-Tree `dbscan`, フル共分散 EM `gmm_fit`。
 - **ML 数値プリミティブ・前処理・交差検証・評価指標・ストリーミング（v0.3.0 / v0.4.0）**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`、`StandardScaler`（`transform_row` を含む） / `MinMaxScaler` / `RobustScaler`、`kfold_split` / `stratified_kfold_split`、`r2_score` / `mae_score` / `rmse_score` / `accuracy_score` / `f1_score` / `confusion_matrix` / `roc_auc_score`、および Welford/Chan `OnlineStats`・シフト Welford `OnlineLinRegress`・`EmaTracker`。
@@ -227,7 +227,7 @@ pub struct TestResult {
 | `p_value` | `Double` | $p$ 値（$[0, 1]$）。 |
 | `dof` | `Double` | 自由度（Welch $t$ 検定では非整数）。 |
 
-### `BcaCiResult`（v1.0.0）
+### `BcaCiResult`（v0.6.0）
 
 `bootstrap_bca_ci` が返すバイアス補正・加速（BCa）ブートストラップ信頼区間結果です（`Show`・`#derive(Debug)` 実装済み）。
 
@@ -502,7 +502,7 @@ pub fn kde_1d(
 
 ---
 
-### 多重検定補正・BCa ブートストラップ信頼区間（v1.0.0）
+### 多重検定補正・BCa ブートストラップ信頼区間（v0.6.0）
 
 #### `adjust_pvalues_bh`
 

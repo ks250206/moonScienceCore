@@ -1,6 +1,6 @@
 name = "ks250206/moonScienceCore"
 
-version = "1.0.0"
+version = "0.6.0"
 
 readme = "README.md"
 

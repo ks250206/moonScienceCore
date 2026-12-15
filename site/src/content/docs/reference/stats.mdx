@@ -1,6 +1,6 @@
 ---
 title: stats — Statistics, Distributions, Regression, Unmixing, Clustering & Classical ML
-description: Complete API reference for ks250206/moonScienceCore/stats covering descriptive stats, univariate & multivariate distributions, hypothesis tests, v1.0.0 Benjamini-Hochberg/Holm multiple-testing corrections & BCa bootstrap CIs, KDE, OLS/Ridge/Lasso/ElasticNet/PLS, PCA/NMF/FastICA, K-Means++/DBSCAN/GMM, Kernel Ridge & Logistic Regression, scalers, CV splits, evaluation metrics, ML math primitives, and Welford/EMA online statistics.
+description: Complete API reference for ks250206/moonScienceCore/stats covering descriptive stats, univariate & multivariate distributions, hypothesis tests, v0.6.0 Benjamini-Hochberg/Holm multiple-testing corrections & BCa bootstrap CIs, KDE, OLS/Ridge/Lasso/ElasticNet/PLS, PCA/NMF/FastICA, K-Means++/DBSCAN/GMM, Kernel Ridge & Logistic Regression, scalers, CV splits, evaluation metrics, ML math primitives, and Welford/EMA online statistics.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -10,7 +10,7 @@ import { Aside } from '@astrojs/starlight/components';
 The `stats` package provides an end-to-end pure MoonBit scientific statistics, chemometrics, and classical machine learning toolkit:
 - **Descriptive Statistics & Correlation**: compensated `mean`, `variance`, `std_dev`, $O(N)$ Quickselect `quantile` / `median`, `covariance`, `pearson_r`, `spearman_r`, and `cov_matrix`.
 - **Univariate & Multivariate Probability Distributions**: Normal, Student-$t$, $\chi^2$, $F$, Gamma, Beta, Weibull, Log-Normal, Poisson, Binomial (PDF/PMF, CDF, PPF/SF), plus v0.3.0 Cholesky-backed multivariate log-densities (`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`).
-- **Hypothesis Testing, Multiple-Testing Correction, BCa Bootstrap & KDE (v1.0.0)**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, Benjamini–Hochberg FDR (`adjust_pvalues_bh`), Holm–Bonferroni FWER (`adjust_pvalues_holm`), Bias-Corrected & Accelerated bootstrap confidence intervals (`bootstrap_bca_ci`, `BcaCiResult`), and binary-search-accelerated 1D Gaussian `kde_1d`.
+- **Hypothesis Testing, Multiple-Testing Correction, BCa Bootstrap & KDE (v0.6.0)**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, Benjamini–Hochberg FDR (`adjust_pvalues_bh`), Holm–Bonferroni FWER (`adjust_pvalues_holm`), Bias-Corrected & Accelerated bootstrap confidence intervals (`bootstrap_bca_ci`, `BcaCiResult`), and binary-search-accelerated 1D Gaussian `kde_1d`.
 - **Linear, Regularized & Supervised ML Models**: `linregress`, single-SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`, plus v0.3.0 `krr_fit` (`KrrModel`) and L-BFGS-B binary/multinomial `logistic_regression_fit` (`LogisticModel`).
 - **Factor Analysis, Spectral Unmixing & Clustering**: `pca`, HALS `nmf`, SVD-whitened `fast_ica`, Hamerly-accelerated `kmeans` (K-Means++), KD-Tree `dbscan`, and full-covariance EM `gmm_fit`.
 - **ML Math Primitives, Preprocessing, CV, Metrics & Streaming (v0.3.0 / v0.4.0)**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`; `StandardScaler` (including `transform_row`), `MinMaxScaler`, `RobustScaler`; `kfold_split`, `stratified_kfold_split`; `r2_score`, `mae_score`, `rmse_score`, `accuracy_score`, `f1_score`, `confusion_matrix`, `roc_auc_score`; and Welford/Chan `OnlineStats`, shifted-data Welford `OnlineLinRegress` & `EmaTracker`.
@@ -238,7 +238,7 @@ pub struct TestResult {
 | `p_value` | `Double` | Two-sided (or upper-tail for $\chi^2$) $p$-value in $[0, 1]$. |
 | `dof` | `Double` | Degrees of freedom (Welch–Satterthwaite fractional DOF for `ttest_ind`). |
 
-### `BcaCiResult` (v1.0.0)
+### `BcaCiResult` (v0.6.0)
 
 Bias-Corrected and Accelerated (BCa) bootstrap confidence interval result returned by `bootstrap_bca_ci`. Implements `Show` and `#derive(Debug)`.
 
@@ -572,7 +572,7 @@ let density = @stats.kde_1d(samples, [0.0, 0.5, 1.0, 1.5, 2.0])
 
 ---
 
-### Multiple-Testing Corrections & BCa Bootstrap CIs (v1.0.0)
+### Multiple-Testing Corrections & BCa Bootstrap CIs (v0.6.0)
 
 #### `adjust_pvalues_bh`
 

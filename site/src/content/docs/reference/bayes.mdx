@@ -1,13 +1,13 @@
 ---
 title: bayes — Gaussian Processes, Sparse GP, Bayesian Optimization, MOBO & TPE
-description: Complete API reference for ks250206/moonScienceCore/bayes covering exact Gaussian Process Regression (fit_auto), v1.0.0 Inducing-Point Sparse GP (VFE/DTC), incremental-Cholesky Bayesian Optimization (EI/LCB), v1.0.0 Constrained BO (EFI) & Kriging Believer parallel batch BO, Multi-Objective BO (exact 2D EHVI, ParEGO), Optuna-style univariate/multivariate/mixed/pruned TPE, and Metropolis-Hastings MCMC.
+description: Complete API reference for ks250206/moonScienceCore/bayes covering exact Gaussian Process Regression (fit_auto), v0.6.0 Inducing-Point Sparse GP (VFE/DTC), incremental-Cholesky Bayesian Optimization (EI/LCB), v0.6.0 Constrained BO (EFI) & Kriging Believer parallel batch BO, Multi-Objective BO (exact 2D EHVI, ParEGO), Optuna-style univariate/multivariate/mixed/pruned TPE, and Metropolis-Hastings MCMC.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/bayes`
 
-The `bayes` package provides a complete pure-MoonBit toolkit for **Bayesian surrogate modeling, black-box optimization, constrained & batch optimization, multi-objective optimization, and MCMC inference**. It implements exact **Gaussian Process Regression** (`GaussianProcess`) with RBF, Matérn-3/2, and Matérn-5/2 kernels and **multi-start analytic-gradient Log Marginal Likelihood (LML) hyperparameter tuning (`fit_auto`)**; $O(N M^2 + M^3)$ **Inducing-Point Sparse Gaussian Process Regression (`SparseGaussianProcess`, v1.0.0)** with deterministic k-means++ inducing selection (`fit_kmeans`); $O(n^2)$ incremental-Cholesky **Bayesian Optimization (`bayesian_optimize`)**; **Constrained Bayesian Optimization (`constrained_bo`, v1.0.0)** via Expected Feasible Improvement (EFI) and **Parallel Batch BO (`suggest_batch_kriging_believer`, v1.0.0)** via Kriging Believer; **Multi-Objective Bayesian Optimization (`multi_objective_bo`)** with exact analytical 2D **Expected Hypervolume Improvement (EHVI)** and ParEGO Chebyshev scalarization for $M \ge 2$ objectives; Optuna-style **Tree-structured Parzen Estimators (`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`)** supporting linear/log floats, integers, categoricals, full-covariance multivariate KDE, and early-stopping pruners (`MedianPruner`, `SuccessiveHalvingPruner`); and a general **Metropolis–Hastings MCMC** sampler.
+The `bayes` package provides a complete pure-MoonBit toolkit for **Bayesian surrogate modeling, black-box optimization, constrained & batch optimization, multi-objective optimization, and MCMC inference**. It implements exact **Gaussian Process Regression** (`GaussianProcess`) with RBF, Matérn-3/2, and Matérn-5/2 kernels and **multi-start analytic-gradient Log Marginal Likelihood (LML) hyperparameter tuning (`fit_auto`)**; $O(N M^2 + M^3)$ **Inducing-Point Sparse Gaussian Process Regression (`SparseGaussianProcess`, v0.6.0)** with deterministic k-means++ inducing selection (`fit_kmeans`); $O(n^2)$ incremental-Cholesky **Bayesian Optimization (`bayesian_optimize`)**; **Constrained Bayesian Optimization (`constrained_bo`, v0.6.0)** via Expected Feasible Improvement (EFI) and **Parallel Batch BO (`suggest_batch_kriging_believer`, v0.6.0)** via Kriging Believer; **Multi-Objective Bayesian Optimization (`multi_objective_bo`)** with exact analytical 2D **Expected Hypervolume Improvement (EHVI)** and ParEGO Chebyshev scalarization for $M \ge 2$ objectives; Optuna-style **Tree-structured Parzen Estimators (`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`)** supporting linear/log floats, integers, categoricals, full-covariance multivariate KDE, and early-stopping pruners (`MedianPruner`, `SuccessiveHalvingPruner`); and a general **Metropolis–Hastings MCMC** sampler.
 
 ## Target & OS Support
 
@@ -24,8 +24,8 @@ The `bayes` package provides a complete pure-MoonBit toolkit for **Bayesian surr
   $$\mu_* = \mathbf{k}_*^\top \boldsymbol{\alpha}, \qquad \sigma_*^2 = k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{v}\|_2^2, \qquad L\mathbf{v} = \mathbf{k}_*, \quad \boldsymbol{\alpha} = K^{-1}\mathbf{y}$$
   The exact log marginal likelihood is $\ln p(\mathbf{y} \mid X) = -\frac{1}{2}\mathbf{y}^\top\boldsymbol{\alpha} - \sum_i \ln L_{ii} - \frac{n}{2}\ln(2\pi)$. `GaussianProcess::fit_auto` maximizes this via multi-start `@optimize.l_bfgs_b` in log-hyperparameter space using the exact analytic gradient $\frac{\partial \ln p}{\partial \theta} = \frac{1}{2}\operatorname{tr}\!\bigl((\boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1})\frac{\partial K}{\partial \theta}\bigr)$.
 - **Incremental Cholesky BO**: `bayesian_optimize` and `multi_objective_bo` append each new observation to the strided Cholesky factor $L$ in $O(n^2)$ instead of $O(n^3)$ full refactorization, scoring candidates with zero per-candidate heap allocations.
-- **Inducing-Point Sparse GP (`SparseGaussianProcess`, v1.0.0)**: Uses the stabilized VFE / DTC Nyström formulation with $M \ll N$ inducing points $Z$, factoring $K_{mm} + \epsilon I = L_m L_m^\top$ (with adaptive jitter escalation) and $B = I + \sigma_n^{-2} V V^\top = L_b L_b^\top$ where $V = L_m^{-1} K_{mn}$. Training runs in $O(N M^2 + M^3)$ and zero-allocation `predict_one` runs in $O(M^2)$ with $\mu_* = \mathbf{c}^\top \boldsymbol{\beta}$ and $\sigma_*^2 = \max(0, k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{c}\|_2^2 + \|L_b^{-1}\mathbf{c}\|_2^2)$, recovering the exact full GP when $Z = X$.
-- **Constrained BO (EFI) & Parallel Batch BO (Kriging Believer) (v1.0.0)**: `constrained_bo` fits independent GP surrogates to the objective and every black-box inequality constraint $c_j(\mathbf{x}) \le 0$, maximizing $\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ once a feasible point is found (and maximizing log joint feasibility probability $\sum_j \ln \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ with asymptotic Mills-ratio underflow protection beforehand). `suggest_batch_kriging_believer` sequentially picks $\mathbf{x}_k = \arg\max \mathrm{EI}(\mathbf{x})$, hallucinates $\hat{y}_k = \mu(\mathbf{x}_k)$, and refits the surrogate to generate diverse batches for parallel evaluation.
+- **Inducing-Point Sparse GP (`SparseGaussianProcess`, v0.6.0)**: Uses the stabilized VFE / DTC Nyström formulation with $M \ll N$ inducing points $Z$, factoring $K_{mm} + \epsilon I = L_m L_m^\top$ (with adaptive jitter escalation) and $B = I + \sigma_n^{-2} V V^\top = L_b L_b^\top$ where $V = L_m^{-1} K_{mn}$. Training runs in $O(N M^2 + M^3)$ and zero-allocation `predict_one` runs in $O(M^2)$ with $\mu_* = \mathbf{c}^\top \boldsymbol{\beta}$ and $\sigma_*^2 = \max(0, k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{c}\|_2^2 + \|L_b^{-1}\mathbf{c}\|_2^2)$, recovering the exact full GP when $Z = X$.
+- **Constrained BO (EFI) & Parallel Batch BO (Kriging Believer) (v0.6.0)**: `constrained_bo` fits independent GP surrogates to the objective and every black-box inequality constraint $c_j(\mathbf{x}) \le 0$, maximizing $\mathrm{EFI}(\mathbf{x}) = \mathrm{EI}(\mathbf{x}) \prod_j \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ once a feasible point is found (and maximizing log joint feasibility probability $\sum_j \ln \Phi\bigl(-\mu_j(\mathbf{x}) / \sigma_j(\mathbf{x})\bigr)$ with asymptotic Mills-ratio underflow protection beforehand). `suggest_batch_kriging_believer` sequentially picks $\mathbf{x}_k = \arg\max \mathrm{EI}(\mathbf{x})$, hallucinates $\hat{y}_k = \mu(\mathbf{x}_k)$, and refits the surrogate to generate diverse batches for parallel evaluation.
 - **Exact Analytical 2D EHVI**: For 2 objectives with `use_ehvi=true`, `multi_objective_bo` decomposes the non-dominated region relative to reference point $(r_0, r_1)$ into $P + 1$ disjoint strips and evaluates exact analytical 2D Expected Hypervolume Improvement using closed-form truncated Gaussian expectations $\Psi(u, \mu, \sigma) = \mathbb{E}[\max(0, u - Y)]$.
 - **Multivariate & Mixed TPE**: Splits observed trials into top-$\gamma$ good observations $l(\mathbf{x})$ and remaining bad observations $g(\mathbf{x})$, maximizing the density ratio $l(\mathbf{x}) / g(\mathbf{x})$. Multivariate TPE models numeric dimensions jointly with a pre-whitened full-covariance Cholesky Gaussian mixture KDE (Scott's rule bandwidth + dimension floors) and categorical dimensions with Dirichlet-smoothed probability tables ($\alpha = 1$).
 
@@ -158,7 +158,7 @@ pub struct GaussianProcess {
 | `chol` | `@linalg.CholeskyResult` | Cholesky factorization $L L^\top = K + \sigma_n^2 I$. |
 | `log_marginal_likelihood` | `Double` | Exact log marginal likelihood $\ln p(\mathbf{y} \mid X)$. |
 
-### `SparseGaussianProcess` (v1.0.0)
+### `SparseGaussianProcess` (v0.6.0)
 
 Inducing-point Sparse Gaussian Process (VFE/DTC stabilized Nyström approximation) scaling in $O(N M^2 + M^3)$ training time and $O(M^2)$ zero-allocation prediction time. Implements `Show` and `#derive(Debug)`.
 
@@ -182,7 +182,7 @@ pub struct SparseGaussianProcess {
 | `n_train` | `Int` | Number of training points $N$. |
 | `n_inducing` | `Int` | Number of inducing points $M$. |
 
-### `ConstrainedBoResult` (v1.0.0)
+### `ConstrainedBoResult` (v0.6.0)
 
 Result returned by `constrained_bo` for black-box inequality-constrained optimization ($c_j(\mathbf{x}) \le 0$ for all $j$). Implements `Show` and `#derive(Debug)`.
 
@@ -397,7 +397,7 @@ Computes posterior predictive `(mean, std)` at a single point `x` (zero heap all
 
 ---
 
-### Inducing-Point Sparse Gaussian Process Regression (v1.0.0)
+### Inducing-Point Sparse Gaussian Process Regression (v0.6.0)
 
 #### `SparseGaussianProcess::fit`
 
@@ -547,7 +547,7 @@ Multi-objective GP Bayesian minimization for `n_objectives >= 2` sharing one inc
 - When `n_objectives == 2 && use_ehvi`: maximizes exact analytical 2D **EHVI** over independent standardized GP surrogates.
 - When `n_objectives >= 3 || !use_ehvi`: uses **ParEGO** random-simplex augmented Chebyshev scalarization ($\max_m w_m \tilde{y}_m + 0.05 \sum_m w_m \tilde{y}_m$) + Expected Improvement.
 
-#### `constrained_bo` (v1.0.0)
+#### `constrained_bo` (v0.6.0)
 
 ```moonbit
 pub fn constrained_bo(
@@ -592,7 +592,7 @@ fn constrained_bo_example() -> Unit raise @numeric.NumericError {
 }
 ```
 
-#### `suggest_batch_kriging_believer` (v1.0.0)
+#### `suggest_batch_kriging_believer` (v0.6.0)
 
 ```moonbit
 pub fn suggest_batch_kriging_believer(

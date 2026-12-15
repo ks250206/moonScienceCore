@@ -1,11 +1,11 @@
 ---
 title: パフォーマンス・ベンチマーク一覧
-description: moonScienceCore v1.0.0 の実測ベンチマーク（Native シングルスレッド / 永続マルチスレッド SIMD・WebGPU Vulkan・Wasm-GC・Python NumPy/SciPy 比較）。
+description: moonScienceCore v0.6.0 の実測ベンチマーク（Native シングルスレッド / 永続マルチスレッド SIMD・WebGPU Vulkan・Wasm-GC・Python NumPy/SciPy 比較）。
 ---
 
-`moonScienceCore v1.0.0` は、ビルド時外部依存ゼロでありながら **Native（AVX-512 / AVX2＋永続 POSIX `pthread` スレッドプール）**、**WebGPU コンピュート（コマンドバッチ化＋パイプラインキャッシュ）**、および **Wasm-GC / JS** の全ターゲットで高い演算性能を発揮します。
+`moonScienceCore v0.6.0` は、ビルド時外部依存ゼロでありながら **Native（AVX-512 / AVX2＋永続 POSIX `pthread` スレッドプール）**、**WebGPU コンピュート（コマンドバッチ化＋パイプラインキャッシュ）**、および **Wasm-GC / JS** の全ターゲットで高い演算性能を発揮します。
 
-## 1. GPU コンピュート & マルチスレッド CPU フォールバック実測値（`v1.0.0`）
+## 1. GPU コンピュート & マルチスレッド CPU フォールバック実測値（`v0.6.0`）
 
 Linux x86\_64 環境（AVX2+FMA、`moon bench --target native --release`、8 スレッド永続プール vs. 1 スレッド vs. `wgpu-native v29.0.1.1` Vulkan `llvmpipe`）での実測結果です。
 

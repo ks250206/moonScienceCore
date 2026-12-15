@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "1.0.0")
+  assert_eq(@moonScienceCore.version(), "0.6.0")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),
@@ -245,7 +245,7 @@ test "v0.3.0 end-to-end integration: Tensor AD + Adam, DFT Davidson + Anderson, 
 }
 
 ///|
-test "v1.0.0 end-to-end integration: GPU 3D/DF/Train + Shift-Invert eigsh + rSVD/QZ + NUFFT/Morphology + Sparse GP + BH/BCa + SafeTensors/NPZ" {
+test "v0.6.0 end-to-end integration: GPU 3D/DF/Train + Shift-Invert eigsh + rSVD/QZ + NUFFT/Morphology + Sparse GP + BH/BCa + SafeTensors/NPZ" {
   // 1. GPU double-float (~14-digit) + 3D heat + real FFT + AdamW
   let gctx = @gpu.GpuContext::new()
   let df_a = @gpu.GpuDoubleFloatBuffer::from_doubles(gctx, [1.0, 2.0])

@@ -3,9 +3,9 @@
 All notable changes to `ks250206/moonScienceCore` are documented in this file.
 The project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - 2026-12-16
+## [0.6.0] - 2026-12-16
 
-First stable **v1.0.0** release spanning **31 packages across 4 layers**, **42 built-in WGSL compute shaders**, **138 automated SciPy/NumPy/mpmath reference cross-checks**, and full **Wasm-GC / Wasm / JS / Native** support with zero build-time external dependencies.
+First stable **v0.6.0** release spanning **31 packages across 4 layers**, **42 built-in WGSL compute shaders**, **138 automated SciPy/NumPy/mpmath reference cross-checks**, and full **Wasm-GC / Wasm / JS / Native** support with zero build-time external dependencies.
 
 ### Added
 

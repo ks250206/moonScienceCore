@@ -1,11 +1,11 @@
 ---
 title: Design Principles & Architecture
-description: Architectural rationale, 31-package 4-layer acyclic dependency graph, GPU/SIMD execution architecture, error conventions, and v1.0.0 package structure for moonScienceCore.
+description: Architectural rationale, 31-package 4-layer acyclic dependency graph, GPU/SIMD execution architecture, error conventions, and v0.6.0 package structure for moonScienceCore.
 ---
 
 ## Architecture Philosophy
 
-In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` **v1.0.0** builds bottom-up across **31 packages in 4 clean layers**:
+In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` **v0.6.0** builds bottom-up across **31 packages in 4 clean layers**:
 
 1. **Layer 1 (6 packages)** — Compact, strongly-typed mathematical primitives (`numeric`, `complex`, `vector`, `matrix`, `geometry`, `units`).
 2. **Layer 2 (14 packages)** — High-precision numerical algorithms (`linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph`).
@@ -14,7 +14,7 @@ In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile t
 
 ## Core Design Principles
 
-| Principle | Implementation in `moonScienceCore` v1.0.0 |
+| Principle | Implementation in `moonScienceCore` v0.6.0 |
 | --- | --- |
 | **Zero Build-Time External Deps** | Depends strictly on `moonbitlang/core` (optional runtime-loaded OpenBLAS/LAPACK/Accelerate and `wgpu-native`/Dawn WebGPU on `native` with automatic multi-threaded SIMD/Pure MoonBit fallback). |
 | **Float64 First (with GPU `f32` & Double-Float)** | Core scientific kernels operate in IEEE-754 `Double`; `gpu` provides GPU-resident `f32` compute, mixed-precision `f64` iterative refinement, and Dekker/Knuth **double-float (`hi + lo`)** GPU emulation (`GpuDoubleFloatBuffer`) delivering ~13–14 digit accuracy on standard `f32` WebGPU hardware. |
@@ -23,16 +23,16 @@ In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile t
 | **Numerical Diagnostics** | Every solver returns structured convergence status, residual/gradient norms, rank/condition numbers, covariance, AIC/BIC, confidence/credible/BCa bootstrap intervals, and MCMC diagnostics. |
 | **Cross-Platform** | Verified on `wasm-gc`, `wasm`, `js`, and `native` with `--deny-warn`, plus browser/Deno WebGPU execution via `web/moonsci_webgpu_bridge.js`. |
 
-## Layer Architecture Overview (All 31 Packages — v1.0.0)
+## Layer Architecture Overview (All 31 Packages — v0.6.0)
 
-| Layer | Scope | Packages | v1.0.0 Ecosystem Highlights |
+| Layer | Scope | Packages | v0.6.0 Ecosystem Highlights |
 | --- | --- | --- | --- |
 | **Layer 1** | Mathematical Data Types & Units | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | `NumericError`, Kahan/Neumaier sums, `ComplexMatrix`, `MatrixView`, `Quaternion`, CODATA SI units |
 | **Layer 2** | Numerical Algorithms & Solvers | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | `linalg` (`rsvd`, `qz`); `signal` (`lomb_scargle`, 1D NUFFT, 2D morphology/Otsu/connected components); `stats` (`adjust_pvalues_bh`, `adjust_pvalues_holm`, `bootstrap_bca_ci`) |
 | **Layer 3** | Advanced Modeling, Control & Simulation | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | `bayes` (`SparseGaussianProcess`, `constrained_bo` EFI, `suggest_batch_kriging_believer`); HMC/NUTS; `TensorTape`; Radau/BVP/DAE; FEM/spectral PDEs |
 | **Layer 4** | Tensors, NN Ops, Scientific I/O & WebGPU | `tensor`, `io`, `gpu` | `io` (`.npy`, `.npz` + `crc32`, `.safetensors`); `gpu` (**42 WGSL shaders**, command batching, double-float GPU, multi-threaded SIMD CPU fallback) |
 
-## GPU, Multi-Threaded SIMD & Browser WebGPU Architecture (v1.0.0)
+## GPU, Multi-Threaded SIMD & Browser WebGPU Architecture (v0.6.0)
 
 The `gpu` package and `internal/webgpu` runtime layer provide a unified execution model across every target:
 

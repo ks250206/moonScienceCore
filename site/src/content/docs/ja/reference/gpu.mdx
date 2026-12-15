@@ -3,7 +3,7 @@ title: "gpu — WebGPU コンピュート & GPU 常駐科学計算"
 description: "ks250206/moonScienceCore/gpu の完全 API リファレンス：WebGPU コマンドバッチ化とパイプラインキャッシュ、42 本の WGSL シェーダ、ブラウザ/Deno ブリッジ、タイル化 f32 GEMM・NN 順伝播/逆伝播＋融合 AdamW、2D/3D 格子 PDE（熱・Allen-Cahn・Cahn-Hilliard・波動・FDTD）、任意長 Bluestein ＆実数 1D/2D/3D FFT、並列 PCG32/MD/MCMC/一括 LM フィッティング、Jacobi 前処理 CSR SpMV ＆混合精度 f64 CG/BiCGSTAB、エミュレート倍精度（約 14 桁）GPU 計算。"
 ---
 
-**パッケージ:** `ks250206/moonScienceCore/gpu`（Layer 4、v1.0.0）
+**パッケージ:** `ks250206/moonScienceCore/gpu`（Layer 4、v0.6.0）
 
 `gpu` パッケージは、GPU 常駐の `f32` およびエミュレート倍精度（`hi + lo`）バッファ、N 次元テンソル、WebGPU コマンドバッチ化、自動キャッシュ付きカスタム WGSL コンピュートディスパッチ、ゼロ依存ブラウザ／Deno WebGPU ブリッジに加え、以下の 7 大科学計算ドメインをカバーする **42 本の組み込み WGSL コンピュートシェーダ** を提供します。
 

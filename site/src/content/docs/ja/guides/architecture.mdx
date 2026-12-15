@@ -1,11 +1,11 @@
 ---
 title: 設計原則・アーキテクチャ
-description: moonScienceCore の 4 層（全 31 パッケージ・v1.0.0）非循環依存アーキテクチャ、GPU/マルチスレッド SIMD/ブラウザ WebGPU 実行基盤、設計原則、エラー規約。
+description: moonScienceCore の 4 層（全 31 パッケージ・v0.6.0）非循環依存アーキテクチャ、GPU/マルチスレッド SIMD/ブラウザ WebGPU 実行基盤、設計原則、エラー規約。
 ---
 
 ## 設計原則
 
-| 原則 | `moonScienceCore` v1.0.0 での実装 |
+| 原則 | `moonScienceCore` v0.6.0 での実装 |
 | --- | --- |
 | **ビルド時外部依存ゼロ** | `moonbitlang/core` のみに依存（`native` ターゲットの OpenBLAS/LAPACK/Accelerate および `wgpu-native`/Dawn WebGPU は実行時動的ロード＋マルチスレッド SIMD / Pure MoonBit 自動フォールバック） |
 | **Float64 First（＋GPU `f32`・Double-Float）** | 主要カーネルは IEEE-754 倍精度、`gpu` は GPU 常駐 `f32`・混合精度 `f64` 反復改良・および `f32` ハードウェア上で約 13〜14 桁精度を達成する **Double-Float（`hi + lo`）GPU エミュレーション**（`GpuDoubleFloatBuffer`）を提供 |
@@ -14,16 +14,16 @@ description: moonScienceCore の 4 層（全 31 パッケージ・v1.0.0）非�
 | **Numerical Diagnostics** | 収束状態・残差・条件数・共分散・AIC/BIC・プロファイル信頼区間・BCa ブートストラップ信頼区間・MCMC 統計を標準返却 |
 | **Cross-Platform** | `wasm-gc` / `wasm` / `js` / `native` 全 4 ターゲットで `--deny-warn` & テスト通過、さらに `web/moonsci_webgpu_bridge.js` でブラウザ／Deno WebGPU 実行に対応 |
 
-## 4 層レイヤー構成（全 31 パッケージ・v1.0.0）
+## 4 層レイヤー構成（全 31 パッケージ・v0.6.0）
 
-| Layer | 役割 | パッケージ | v1.0.0 主なハイライト |
+| Layer | 役割 | パッケージ | v0.6.0 主なハイライト |
 | --- | --- | --- | --- |
 | **Layer 1** | 数学的データ型・単位 | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | `NumericError`, Kahan/Neumaier 補償和, `ComplexMatrix`, `MatrixView`, `Quaternion`, CODATA SI 単位系 |
 | **Layer 2** | 数値計算アルゴリズム | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | `linalg`（`rsvd`, `qz`）、`signal`（`lomb_scargle`, 1D NUFFT, 2D モルフォロジー/大津二値化/連結成分）、`stats`（`adjust_pvalues_bh`, `adjust_pvalues_holm`, `bootstrap_bca_ci`） |
 | **Layer 3** | 高度な科学技術計算・制御・物理シミュレーション | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | `bayes`（`SparseGaussianProcess`, `constrained_bo` EFI, `suggest_batch_kriging_believer`）、HMC/NUTS、`TensorTape`、Radau/BVP/DAE、FEM/スペクトル PDE |
 | **Layer 4** | 汎用テンソル・NN 演算・科学技術 I/O・WebGPU | `tensor`, `io`, `gpu` | `io`（`.npy`, `.npz`＋`crc32`, `.safetensors`）、`gpu`（**42 WGSL シェーダ**、コマンドバッチング、Double-Float GPU、マルチスレッド SIMD CPU フォールバック） |
 
-## GPU・マルチスレッド SIMD・ブラウザ WebGPU 基盤（v1.0.0）
+## GPU・マルチスレッド SIMD・ブラウザ WebGPU 基盤（v0.6.0）
 
 `gpu` パッケージおよび `internal/webgpu` ランタイム層は、全ターゲットにわたる統一的な計算バックエンドを構成します。
 
