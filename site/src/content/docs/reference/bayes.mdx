@@ -1,51 +1,541 @@
 ---
-title: bayes — Gaussian Process, BayesOpt, TPE & MCMC
-description: API reference for ks250206/moonScienceCore/bayes covering Gaussian Process Regression (RBF/Matern), Bayesian Optimization (EI/LCB), Optuna-style TPE, and Metropolis-Hastings MCMC.
+title: bayes — Gaussian Processes, Bayesian Optimization, MOBO (EHVI/ParEGO) & TPE
+description: Complete API reference for ks250206/moonScienceCore/bayes covering exact Gaussian Process Regression with analytic-gradient LML auto-tuning (fit_auto), incremental-Cholesky Bayesian Optimization (EI/LCB), Multi-Objective BO (exact 2D EHVI, ParEGO, Pareto front, 2D hypervolume), Optuna-style univariate/multivariate/mixed-space TPE with MedianPruner & SuccessiveHalvingPruner, and Metropolis-Hastings MCMC.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/bayes`
 
-The `bayes` package provides probabilistic surrogate modeling and black-box optimization: exact Cholesky **Gaussian Process Regression** (`Rbf`, `Matern32`, `Matern52`), **Bayesian Optimization** (`ExpectedImprovement`, `LowerConfidenceBound`), Optuna-style **Tree-structured Parzen Estimator (TPE)**, and general **Metropolis–Hastings MCMC** sampling.
+The `bayes` package provides a complete pure-MoonBit toolkit for **Bayesian surrogate modeling, black-box optimization, multi-objective optimization, and MCMC inference**. It implements exact **Gaussian Process Regression** (`GaussianProcess`) with RBF, Matérn-3/2, and Matérn-5/2 kernels and **multi-start analytic-gradient Log Marginal Likelihood (LML) hyperparameter tuning (`fit_auto`)**; $O(n^2)$ incremental-Cholesky **Bayesian Optimization (`bayesian_optimize`)**; **Multi-Objective Bayesian Optimization (`multi_objective_bo`)** with exact analytical 2D **Expected Hypervolume Improvement (EHVI)** and ParEGO Chebyshev scalarization for $M \ge 2$ objectives; Optuna-style **Tree-structured Parzen Estimators (`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`)** supporting linear/log floats, integers, categoricals, full-covariance multivariate KDE, and early-stopping pruners (`MedianPruner`, `SuccessiveHalvingPruner`); and a general **Metropolis–Hastings MCMC** sampler.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, deterministic with explicit seeds) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Notes
+
+- **Gaussian Process Regression**: Given covariance matrix $K_{ij} = k(\mathbf{x}_i, \mathbf{x}_j) + \sigma_n^2 \delta_{ij}$ with Cholesky factorization $K = L L^\top$, posterior mean and variance at query $\mathbf{x}_*$ are:
+  $$\mu_* = \mathbf{k}_*^\top \boldsymbol{\alpha}, \qquad \sigma_*^2 = k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{v}\|_2^2, \qquad L\mathbf{v} = \mathbf{k}_*, \quad \boldsymbol{\alpha} = K^{-1}\mathbf{y}$$
+  The exact log marginal likelihood is $\ln p(\mathbf{y} \mid X) = -\frac{1}{2}\mathbf{y}^\top\boldsymbol{\alpha} - \sum_i \ln L_{ii} - \frac{n}{2}\ln(2\pi)$. `GaussianProcess::fit_auto` maximizes this via multi-start `@optimize.l_bfgs_b` in log-hyperparameter space using the exact analytic gradient $\frac{\partial \ln p}{\partial \theta} = \frac{1}{2}\operatorname{tr}\!\bigl((\boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1})\frac{\partial K}{\partial \theta}\bigr)$.
+- **Incremental Cholesky BO**: `bayesian_optimize` and `multi_objective_bo` append each new observation to the strided Cholesky factor $L$ in $O(n^2)$ instead of $O(n^3)$ full refactorization, scoring candidates with zero per-candidate heap allocations.
+- **Exact Analytical 2D EHVI**: For 2 objectives with `use_ehvi=true`, `multi_objective_bo` decomposes the non-dominated region relative to reference point $(r_0, r_1)$ into $P + 1$ disjoint strips and evaluates exact analytical 2D Expected Hypervolume Improvement using closed-form truncated Gaussian expectations $\Psi(u, \mu, \sigma) = \mathbb{E}[\max(0, u - Y)]$.
+- **Multivariate & Mixed TPE**: Splits observed trials into top-$\gamma$ good observations $l(\mathbf{x})$ and remaining bad observations $g(\mathbf{x})$, maximizing the density ratio $l(\mathbf{x}) / g(\mathbf{x})$. Multivariate TPE models numeric dimensions jointly with a pre-whitened full-covariance Cholesky Gaussian mixture KDE (Scott's rule bandwidth + dimension floors) and categorical dimensions with Dirichlet-smoothed probability tables ($\alpha = 1$).
 
 ## Quick Start
 
 ```moonbit
-fn bayes_example() -> Unit raise @numeric.NumericError {
-  let obj = fn(p : Array[Double]) {
-    (p[0] - 0.7) * (p[0] - 0.7) + (p[1] + 0.3) * (p[1] + 0.3)
-  }
-  // GP Bayesian Optimization (Expected Improvement)
-  let bo = @bayes.bayesian_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_init=8, n_iter=20)
-  // Optuna-style TPE optimization
-  let tpe = @bayes.tpe_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_trials=80)
-  println("BO best = \{bo.best_y}, TPE best = \{tpe.best_y}")
+fn bayes_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. Gaussian Process with automatic LML hyperparameter optimization
+  let x_tr = [[0.0], [1.0], [2.0], [3.0], [4.0]]
+  let y_tr = [0.0, 0.8415, 0.9093, 0.1411, -0.7568]
+  let gp = @bayes.GaussianProcess::fit_auto(x_tr, y_tr, family=@bayes.Matern52Family)
+  let (mu, sd) = gp.predict_one([1.5])
+
+  // 2. Single-objective GP Bayesian Optimization
+  let bo = @bayes.bayesian_optimize(
+    fn(x) { (x[0] - 1.5) * (x[0] - 1.5) + (x[1] + 0.5) * (x[1] + 0.5) },
+    [-3.0, -3.0],
+    [3.0, 3.0],
+    n_init=6,
+    n_iter=15,
+  )
+
+  // 3. Multi-objective BO with exact 2D EHVI
+  let mobo = @bayes.multi_objective_bo(
+    fn(x) { [x[0] * x[0], (x[0] - 2.0) * (x[0] - 2.0)] },
+    [-1.0],
+    [3.0],
+    2,
+    n_init=6,
+    n_iter=12,
+  )
+
+  // 4. Mixed-space multivariate TPE (log-float + int + categorical)
+  let space = [
+    @bayes.SearchDim::Float(1.0e-4, 1.0, true), // log-scale learning rate
+    @bayes.SearchDim::Int(1, 5),                // layer count
+    @bayes.SearchDim::Categorical(3),           // activation choice
+  ]
+  let tpe = @bayes.tpe_optimize_mixed(
+    space,
+    fn(p) {
+      let lr = p[0].as_float()
+      let n = p[1].as_int()
+      let act = p[2].as_cat()
+      (@math.ln(lr) + 4.0) * (@math.ln(lr) + 4.0) +
+        (n - 3).to_double() * (n - 3).to_double() +
+        (if act == 1 { 0.0 } else { 0.5 })
+    },
+    n_trials=30,
+  )
+
+  println(
+    "GP(1.5)=\{mu} +/- \{sd}, BO best=\{bo.best_y}, MOBO HV=\{mobo.hypervolume}, TPE best=\{tpe.best_y}",
+  )
 }
 ```
 
-## Reference
+---
 
-| Symbol | Description |
-| --- | --- |
-| `GaussianProcess::fit(x_train, y_train, kernel?, noise_var?)` | Exact Cholesky GP regression (`Rbf`, `Matern32`, `Matern52`) with `predict_one`, `predict`, and `log_marginal_likelihood`. |
-| `GaussianProcess::fit_auto(x_train, y_train, family?, optimize_noise?)` | Automatic hyperparameter tuning (`length_scale`, `signal_var`, `noise_var`) maximizing log marginal likelihood via multi-start Nelder–Mead. |
-| `bayesian_optimize(f, lower, upper, n_init?, n_iter?, kernel?, acquisition?, seed?)` | GP-based black-box minimizer with `ExpectedImprovement` and `LowerConfidenceBound` acquisitions. |
-| `tpe_optimize(f, lower, upper, n_trials?, n_startup?, gamma?, seed?)` | Bergstra / Optuna-style TPE maximizing KDE density ratio $l(x)/g(x)$ with uniform prior mixing and Silverman bandwidths. |
-| `tpe_optimize_multivariate` | Multivariate full-covariance Cholesky Gaussian mixture KDE TPE capturing parameter correlations. |
-| `tpe_optimize_mixed` / `tpe_optimize_pruned` | Mixed continuous (`Float` linear/log) + `Int` + `Categorical` (`SearchDim`) Multivariate TPE with early-stopping `MedianPruner` and `SuccessiveHalvingPruner`. |
-| `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | General MCMC sampler returning `McmcChain { samples, means, stds, acceptance_rate }`. |
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Cause in `bayes` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Empty training set or `x_train` / `y_train` length mismatch (`GaussianProcess::fit`, `fit_auto`), empty or mismatched `lower`/`upper` bounds (`bayesian_optimize`, `tpe_optimize`, `tpe_optimize_multivariate`, `multi_objective_bo`), or `ref_point.length() != 2` in `hypervolume_2d`. |
+| `@numeric.InvalidInput(String)` | `n_objectives < 2` in `multi_objective_bo`, `upper[j] <= lower[j]` in `tpe_optimize_multivariate`, invalid `SearchDim` specification (`Float` `high <= low`, `log_scale` with `low <= 0`, `Int` `high < low`, `Categorical` `n_choices <= 0`, or empty `space`), `max_steps < 1` in `tpe_optimize_pruned`, or invalid `x0`/`step_sizes`/`n_steps <= burn_in` in `metropolis_hastings`. |
+| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | Non-positive-definite covariance matrix during Cholesky factorization or incremental Cholesky append. |
 
 ---
 
-## Multi-Objective Bayesian Optimization (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Description |
-| --- | --- |
-| `pareto_front(xs, ys)` | Extracts the non-dominated Pareto set for arbitrary $M \ge 2$ objectives |
-| `hypervolume_2d(points, ref_point)` | Exact $O(N \log N)$ 2D dominated hypervolume indicator |
-| `multi_objective_bo(f, lower, upper, n_objectives, n_init?, n_iter?, ref_point?, use_ehvi?, n_candidates?, seed?)` | Multi-objective GP surrogate optimization using 2D Monte-Carlo EHVI or ParEGO augmented Chebyshev scalarization -> `MultiObjectiveResult` |
+### `Kernel`
+
+Stationary isotropic covariance kernel for `GaussianProcess`.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Kernel {
+  Rbf(Double, Double)
+  Matern32(Double, Double)
+  Matern52(Double, Double)
+}
+```
+
+| Variant | Parameters | Formula ($r = \|\mathbf{x} - \mathbf{x}'\|_2 / \ell$) |
+| :--- | :--- | :--- |
+| `Rbf(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 \exp(-r^2 / 2)$ ($C^\infty$ infinitely differentiable) |
+| `Matern32(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 (1 + \sqrt{3} r) \exp(-\sqrt{3} r)$ ($C^1$ differentiable) |
+| `Matern52(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 \bigl(1 + \sqrt{5} r + \frac{5}{3} r^2\bigr) \exp(-\sqrt{5} r)$ ($C^2$ differentiable, recommended default) |
+
+### `KernelFamily`
+
+Kernel family selector for automatic hyperparameter optimization in `GaussianProcess::fit_auto`.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum KernelFamily {
+  RbfFamily
+  Matern32Family
+  Matern52Family
+}
+```
+
+### `GaussianProcess`
+
+Exact Cholesky-backed Gaussian Process regression model with cached workspaces for zero-allocation queries.
+
+```moonbit
+#derive(Debug)
+pub struct GaussianProcess {
+  kernel : Kernel
+  noise_var : Double
+  x_train : Array[Array[Double]]
+  alpha : Array[Double]
+  chol : @linalg.CholeskyResult
+  log_marginal_likelihood : Double
+  // private fields
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `kernel` | `Kernel` | Covariance kernel used to build the Gram matrix. |
+| `noise_var` | `Double` | Observation noise variance $\sigma_n^2$ (clamped with minimum jitter `1.0e-10`). |
+| `x_train` | `Array[Array[Double]]` | Copy of training input points. |
+| `alpha` | `Array[Double]` | Precomputed dual weights $(K + \sigma_n^2 I)^{-1} \mathbf{y}$. |
+| `chol` | `@linalg.CholeskyResult` | Cholesky factorization $L L^\top = K + \sigma_n^2 I$. |
+| `log_marginal_likelihood` | `Double` | Exact log marginal likelihood $\ln p(\mathbf{y} \mid X)$. |
+
+### `Acquisition`
+
+Acquisition strategy for single-objective GP Bayesian minimization.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Acquisition {
+  ExpectedImprovement(Double)
+  LowerConfidenceBound(Double)
+}
+```
+
+| Variant | Parameter | Behavior |
+| :--- | :--- | :--- |
+| `ExpectedImprovement(xi)` | Exploration jitter $\xi \ge 0$ | Maximizes $\mathbb{E}[\max(0, y_{\text{best}} - \xi - f(\mathbf{x}))]$ in standardized output units. |
+| `LowerConfidenceBound(kappa)` | Exploration weight $\kappa > 0$ | Minimizes $\mu(\mathbf{x}) - \kappa \sigma(\mathbf{x})$ (equivalently maximizes $-(\mu - \kappa\sigma)$). |
+
+### `BayesOptResult`
+
+Result returned by `bayesian_optimize`, `tpe_optimize`, and `tpe_optimize_multivariate`.
+
+```moonbit
+#derive(Debug)
+pub struct BayesOptResult {
+  best_x : Array[Double]
+  best_y : Double
+  x_history : Array[Array[Double]]
+  y_history : Array[Double]
+}
+```
+
+### `MultiObjectiveResult`
+
+Result returned by `multi_objective_bo`.
+
+```moonbit
+#derive(Debug)
+pub struct MultiObjectiveResult {
+  pareto_x : Array[Array[Double]]
+  pareto_y : Array[Array[Double]]
+  x_history : Array[Array[Double]]
+  y_history : Array[Array[Double]]
+  hypervolume : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `pareto_x` / `pareto_y` | `Array[Array[Double]]` | Non-dominated input vectors and corresponding objective vectors on the Pareto front. |
+| `x_history` / `y_history` | `Array[Array[Double]]` | Full evaluation trace across initial LHS points and BO iterations. |
+| `hypervolume` | `Double` | Exact 2D dominated hypervolume relative to `ref_point` (or automatic reference point) when `n_objectives == 2`; `0.0` for `n_objectives >= 3`. |
+
+### `SearchDim`
+
+Dimension specification for mixed-type search spaces (`tpe_optimize_mixed`, `tpe_optimize_pruned`).
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum SearchDim {
+  Float(Double, Double, Bool)
+  Int(Int, Int)
+  Categorical(Int)
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `Float(low, high, log_scale)` | Continuous float in `[low, high]`; when `log_scale == true`, samples uniformly in log space (requires `low > 0`). |
+| `Int(low, high)` | Discrete integer in inclusive range `[low, high]`. |
+| `Categorical(n_choices)` | Unordered categorical choice in `0 .. n_choices - 1`. |
+
+### `ParamValue`
+
+Typed parameter value corresponding to a `SearchDim`.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum ParamValue {
+  FloatVal(Double)
+  IntVal(Int)
+  CatVal(Int)
+}
+```
+
+### `Pruner`
+
+Early-stopping trial pruner for iterative objectives in `tpe_optimize_pruned`.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Pruner {
+  NoPruner
+  MedianPruner(Int, Int)
+  SuccessiveHalvingPruner(Int, Int)
+}
+```
+
+| Variant | Parameters | Pruning Rule |
+| :--- | :--- | :--- |
+| `NoPruner` | — | Never prunes; every trial runs all `max_steps`. |
+| `MedianPruner(n_startup_trials, n_warmup_steps)` | Startup count, warmup steps | For `step >= n_warmup_steps` once at least `n_startup_trials` prior values exist at `step`, prunes if `val > median(step_history[step])`. |
+| `SuccessiveHalvingPruner(min_resource, reduction_factor)` | Minimum resource $r_{\min}$, factor $\eta \ge 2$ | At rung steps where `step + 1 == min_r * eta^k`, keeps only the top $1/\eta$ fraction of observed trials at that rung and prunes worse trials. |
+
+### `MixedTpeResult`
+
+Result returned by `tpe_optimize_mixed` and `tpe_optimize_pruned`.
+
+```moonbit
+#derive(Debug)
+pub struct MixedTpeResult {
+  best_params : Array[ParamValue]
+  best_y : Double
+  n_completed : Int
+  n_pruned : Int
+  total_step_evals : Int
+  history_params : Array[Array[ParamValue]]
+  history_y : Array[Double]
+  history_pruned : Array[Bool]
+}
+```
+
+### `McmcChain`
+
+Result returned by `metropolis_hastings`.
+
+```moonbit
+#derive(Debug)
+pub struct McmcChain {
+  samples : Array[Array[Double]]
+  means : Array[Double]
+  stds : Array[Double]
+  acceptance_rate : Double
+}
+```
+
+---
+
+## Complete Functions & Methods Reference
+
+### Gaussian Process Regression
+
+#### `GaussianProcess::fit`
+
+```moonbit
+pub fn GaussianProcess::fit(
+  x_train : Array[Array[Double]],
+  y_train : Array[Double],
+  kernel? : Kernel = Kernel::Matern52(1.0, 1.0),
+  noise_var? : Double = 1.0e-6,
+) -> GaussianProcess raise @numeric.NumericError
+```
+
+Fits an exact Gaussian Process via Cholesky factorization with fixed `kernel` and `noise_var`, computing dual weights `alpha` and exact `log_marginal_likelihood`.
+
+- **Raises:** `@numeric.InvalidDimension` if `x_train` is empty or length mismatches `y_train`; `@numeric.NotPositiveDefinite` if $K + \sigma_n^2 I$ fails Cholesky.
+
+#### `GaussianProcess::fit_auto`
+
+```moonbit
+pub fn GaussianProcess::fit_auto(
+  x_train : Array[Array[Double]],
+  y_train : Array[Double],
+  family? : KernelFamily = KernelFamily::Matern52Family,
+  optimize_noise? : Bool = true,
+  fixed_noise_var? : Double = 1.0e-5,
+) -> GaussianProcess raise @numeric.NumericError
+```
+
+Automatically tunes `(length_scale, signal_variance)` — and `noise_var` when `optimize_noise=true` — by maximizing the exact log marginal likelihood over 3 multi-start runs of `@optimize.l_bfgs_b` with exact analytic LML gradients in log-hyperparameter space.
+
+```moonbit
+let gp = @bayes.GaussianProcess::fit_auto(
+  x_train,
+  y_train,
+  family=@bayes.RbfFamily,
+  optimize_noise=true,
+)
+```
+
+#### `GaussianProcess::predict_one` / `GaussianProcess::predict`
+
+```moonbit
+pub fn GaussianProcess::predict_one(self : GaussianProcess, x : Array[Double]) -> (Double, Double)
+pub fn GaussianProcess::predict(self : GaussianProcess, xs : Array[Array[Double]]) -> (Array[Double], Array[Double])
+```
+
+Computes posterior predictive `(mean, std)` at a single point `x` (zero heap allocations) or an array of query points `xs`.
+
+---
+
+### Single-Objective & Multi-Objective Bayesian Optimization
+
+#### `bayesian_optimize`
+
+```moonbit
+pub fn bayesian_optimize(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_init? : Int = 8,
+  n_iter? : Int = 20,
+  kernel? : Kernel = Kernel::Matern52(0.5, 1.0),
+  acquisition? : Acquisition = Acquisition::ExpectedImprovement(0.01),
+  n_candidates? : Int = 256,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+Minimizes expensive black-box objective `f` over box `[lower, upper]`. Initializes with `n_init` Latin Hypercube points, maintains an $O(n^2)$ incremental Cholesky GP on normalized $[0, 1]^d$ inputs and standardized outputs, and maximizes `acquisition` over `n_candidates` candidates (1/3 local Gaussian perturbations around the current best + 2/3 global uniform samples).
+
+#### `pareto_front`
+
+```moonbit
+pub fn pareto_front(
+  xs : Array[Array[Double]],
+  ys : Array[Array[Double]],
+) -> (Array[Array[Double]], Array[Array[Double]])
+```
+
+Extracts the non-dominated Pareto set `(pareto_x, pareto_y)` for minimization. Uses an $O(N \log N)$ sweep when $M = 2$ and pairwise dominance filtering for $M \ge 3$.
+
+#### `hypervolume_2d`
+
+```moonbit
+pub fn hypervolume_2d(
+  points : Array[Array[Double]],
+  ref_point : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+Computes the exact 2D dominated hypervolume (area) of `points` relative to minimization reference point `ref_point = [r0, r1]` in $O(N \log N)$ time. Points not strictly better than `ref_point` in both coordinates are ignored.
+
+- **Raises:** `@numeric.InvalidDimension` if `ref_point.length() != 2`.
+
+#### `multi_objective_bo`
+
+```moonbit
+pub fn multi_objective_bo(
+  f : (Array[Double]) -> Array[Double],
+  lower : Array[Double],
+  upper : Array[Double],
+  n_objectives : Int,
+  n_init? : Int = 8,
+  n_iter? : Int = 24,
+  ref_point? : Array[Double],
+  use_ehvi? : Bool = true,
+  n_candidates? : Int = 192,
+  seed? : UInt64 = 42UL,
+) -> MultiObjectiveResult raise @numeric.NumericError
+```
+
+Multi-objective GP Bayesian minimization for `n_objectives >= 2` sharing one incremental Cholesky factor across objectives:
+- When `n_objectives == 2 && use_ehvi`: maximizes exact analytical 2D **EHVI** over independent standardized GP surrogates.
+- When `n_objectives >= 3 || !use_ehvi`: uses **ParEGO** random-simplex augmented Chebyshev scalarization ($\max_m w_m \tilde{y}_m + 0.05 \sum_m w_m \tilde{y}_m$) + Expected Improvement.
+
+---
+
+### Tree-Structured Parzen Estimators (TPE) & Pruning
+
+#### `tpe_optimize`
+
+```moonbit
+pub fn tpe_optimize(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_trials? : Int = 60,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 24,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+Independent per-dimension Optuna-style TPE minimizer over continuous box `[lower, upper]` using Silverman-bandwidth Gaussian KDE mixed with a uniform prior.
+
+#### `tpe_optimize_multivariate`
+
+```moonbit
+pub fn tpe_optimize_multivariate(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_trials? : Int = 80,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 32,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+Full-covariance multivariate TPE minimizer using Latin Hypercube startup and pre-whitened Cholesky Gaussian mixture KDEs (`l(x)` and `g(x)`) that capture cross-parameter correlations missed by independent 1D TPE.
+
+#### `ParamValue::as_float` / `ParamValue::as_int` / `ParamValue::as_cat`
+
+```moonbit
+pub fn ParamValue::as_float(self : ParamValue) -> Double
+pub fn ParamValue::as_int(self : ParamValue) -> Int
+pub fn ParamValue::as_cat(self : ParamValue) -> Int
+```
+
+Ergonomic accessors converting any `ParamValue` variant to `Double` or `Int` inside objective closures.
+
+#### `tpe_optimize_mixed`
+
+```moonbit
+pub fn tpe_optimize_mixed(
+  space : Array[SearchDim],
+  objective : (Array[ParamValue]) -> Double,
+  n_trials? : Int = 60,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.25,
+  n_candidates? : Int = 24,
+  multivariate? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> MixedTpeResult raise @numeric.NumericError
+```
+
+Optimizes `objective` over heterogeneous `SearchDim` spaces combining linear/log floats, integers, and categoricals. When `multivariate=true`, fits a joint full-covariance KDE across numeric dimensions and Dirichlet-smoothed categorical distributions; when `false`, uses independent diagonal KDEs.
+
+#### `tpe_optimize_pruned`
+
+```moonbit
+pub fn tpe_optimize_pruned(
+  space : Array[SearchDim],
+  step_objective : (Array[ParamValue], Int) -> Double,
+  max_steps : Int,
+  pruner? : Pruner = MedianPruner(5, 2),
+  n_trials? : Int = 60,
+  n_startup? : Int = 10,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 24,
+  multivariate? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> MixedTpeResult raise @numeric.NumericError
+```
+
+Mixed-space multivariate TPE with intermediate-step early stopping (`MedianPruner` or `SuccessiveHalvingPruner`). Calls `step_objective(params, step)` for `step = 0 .. max_steps - 1` (smaller loss is better), terminating unpromising trials early and tracking `n_completed`, `n_pruned`, and `total_step_evals`. Only completed trials feed the TPE surrogate and `best_params`.
+
+```moonbit
+let res = @bayes.tpe_optimize_pruned(
+  [@bayes.SearchDim::Float(0.0, 4.0, false), @bayes.SearchDim::Categorical(2)],
+  fn(p, step) {
+    let x = p[0].as_float()
+    let c = p[1].as_cat()
+    let base = (x - 2.0) * (x - 2.0) + (if c == 0 { 0.0 } else { 1.0 })
+    base + 1.0 / (step + 1).to_double()
+  },
+  10,
+  pruner=@bayes.Pruner::SuccessiveHalvingPruner(2, 2),
+  n_trials=40,
+)
+```
+
+---
+
+### General Metropolis–Hastings MCMC
+
+#### `metropolis_hastings`
+
+```moonbit
+pub fn metropolis_hastings(
+  log_prob : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  step_sizes : Array[Double],
+  n_steps? : Int = 2000,
+  burn_in? : Int = 400,
+  seed? : UInt64 = 42UL,
+) -> McmcChain raise @numeric.NumericError
+```
+
+General random-walk Metropolis–Hastings MCMC sampler for any unnormalized target log-density `log_prob(x)` using independent Gaussian proposals with per-dimension standard deviations `step_sizes`. Non-finite proposals are automatically rejected.
+
+- **Raises:** `@numeric.InvalidInput` if `x0` is empty, `x0.length() != step_sizes.length()`, or `n_steps <= burn_in`.
+
+```moonbit
+let chain = @bayes.metropolis_hastings(
+  fn(x) { -0.5 * (x[0] * x[0] + x[1] * x[1]) },
+  [0.0, 0.0],
+  [0.8, 0.8],
+  n_steps=2000,
+  burn_in=400,
+)
+```

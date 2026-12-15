@@ -1,38 +1,359 @@
 ---
-title: units — SI 単位・次元解析・CODATA 定数
-description: ks250206/moonScienceCore/units の API リファレンス。SI 7 基本次元解析、Quantity、CODATA 2018/2022 物理定数、分光・物理単位変換。
+title: units — SI 単位系・次元解析・CODATA 物理定数
+description: ks250206/moonScienceCore/units パッケージの完全 API リファレンス。CODATA 2018/2022 厳密物理定数、7 基本次元解析 Dimension、次元検査付き物理量 Quantity、主要単位コンストラクタ、分光・温度・角度変換関数。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/units`
 
-`units` パッケージは、SI 7 基本次元による次元整合性チェック付き物理量（`Dimension`, `Quantity`）、CODATA 2018/2022 基礎物理定数、および材料科学・分光で頻出する単位変換関数（eV・Å・nm・cm⁻¹・keV・K/℃・度/ラジアン）を提供します。
+`ks250206/moonScienceCore/units` は、**CODATA 2018/2022 の厳密 SI 物理定数**、**SI 7 基本次元の実行時次元解析**（`Dimension`）、SI 基本単位で正規化保持される次元検査付き物理量（`Quantity`）、主要科学単位の名前付きコンストラクタ（メートル・ナノメートル・オングストローム・電子ボルト・ギガパスカル・オーム・ファラド等）、および分光・温度・角度の直接変換ユーティリティを提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・物理概要
+
+- **SI 7 基本次元ベクトル:** 任意の物理次元を整数指数タプル
+  $$
+  [L, M, T, I, \Theta, N, J] \in \mathbb{Z}^7
+  $$
+  （長さ $\text{m}$、質量 $\text{kg}$、時間 $\text{s}$、電流 $\text{A}$、熱力学温度 $\text{K}$、物質量 $\text{mol}$、光度 $\text{cd}$）で表現します。乗算で指数加算、除算で指数減算、整数べき乗で指数倍を行います。
+- **SI 基本単位による正規化保持:** `Quantity` は常に SI 基本単位での数値と `Dimension` を対で保持します。`angstroms(1.540598)` や `electron_volts(1.5)`、`gigapascals(200.0)` のような名前付きコンストラクタが自動的に SI 基本単位へ換算し、`Quantity::in_unit` で次元一致を検証しながら任意の単位へ取り出せます。
+- **分光換算式:** 光子エネルギー・波長・波数の換算には CODATA 厳密定数 $h, c$ を使用します。
+  $$
+  \lambda = \frac{hc}{E}, \qquad \tilde{\nu} = \frac{E}{hc}
+  $$
 
 ## クイックスタート
 
 ```moonbit
-fn units_example() -> Unit raise @numeric.NumericError {
-  // Ohm * Farad = 時間（秒）の次元解析
-  let tau = @units.ohms(1000.0) * @units.farads(1.0e-6)
-  let ms = tau.in_unit(@units.seconds(1.0)) * 1000.0 // 1.0 ms
-  // Cu K-alpha 1.5406 Å -> 8.0478 keV
-  let kev = @units.wavelength_angstrom_to_kev(1.5406)
-  println("tau = \{ms} ms, Cu Ka = \{kev} keV")
+fn units_demo() -> Unit raise @numeric.NumericError {
+  // 1. 次元解析付き RC 時定数: tau = R * C
+  let r = @units.ohms(1000.0)
+  let c = @units.farads(1.0e-6)
+  let tau = r * c // Dimension == time_dim(), value == 0.001 s
+  let tau_ms = tau.in_unit(@units.seconds(1.0e-3)) // 1.0
+
+  // 2. X 線波長 (Cu Kα1) -> 光子エネルギー (keV)
+  let e_kev = @units.wavelength_angstrom_to_kev(1.540598) // 約 8.0478 keV
+
+  // 3. バンドギャップ (eV) -> 吸収端波長 (nm) と波数 (cm^-1)
+  let wl_nm = @units.ev_to_wavelength_nm(1.12) // 約 1107 nm (Si)
+  let wn = @units.ev_to_wavenumber_cm1(1.0) // 約 8065.54 cm^-1
+
+  println("tau_ms=\{tau_ms}, Cu Ka1=\{e_kev} keV, Si edge=\{wl_nm} nm, 1 eV=\{wn} cm^-1")
 }
 ```
 
 ---
 
-## リファレンス一覧
+## 定数・エラー型
 
-| カテゴリ | シンボル |
-| --- | --- |
-| **次元・物理量** | `Dimension { length, mass, time, current, temperature, amount, luminous }`, `Quantity { value, dim }`（次元検証付き `add`/`sub`/`in_unit` および `Mul`/`Div`/`Neg`） |
-| **単位コンストラクタ** | `meters`, `nanometers`, `angstroms`, `kilograms`, `seconds`, `hertz`, `joules`, `electron_volts`, `pascals`, `gigapascals`, `kelvin`, `ohms`, `farads` |
-| **CODATA 定数** | `SPEED_OF_LIGHT`, `PLANCK_H`, `HBAR`, `ELEMENTARY_CHARGE`, `BOLTZMANN_K`, `AVOGADRO`, `GAS_CONSTANT_R`, `FARADAY`, `ELECTRON_MASS`, `PROTON_MASS`, `ATOMIC_MASS_UNIT`, `VACUUM_PERMITTIVITY`, `BOHR_RADIUS`, `HARTREE_TO_EV` |
-| **直接単位変換** | `ev_to_joule`, `joule_to_ev`, `ev_to_wavelength_nm`, `wavelength_angstrom_to_kev`, `ev_to_wavenumber_cm1`, `celsius_to_kelvin`, `kelvin_to_celsius`, `deg_to_rad`, `rad_to_deg` |
+### CODATA 2018/2022 物理定数・単位換算係数
+
+```moonbit
+pub const SPEED_OF_LIGHT : Double = 299792458.0
+pub const PLANCK_H : Double = 6.62607015e-34
+pub const HBAR : Double = 1.0545718176461565e-34
+pub const ELEMENTARY_CHARGE : Double = 1.602176634e-19
+pub const BOLTZMANN_K : Double = 1.380649e-23
+pub const AVOGADRO : Double = 6.02214076e23
+pub const GAS_CONSTANT_R : Double = 8.31446261815324
+pub const FARADAY : Double = 96485.33212331001
+pub const ELECTRON_MASS : Double = 9.1093837015e-31
+pub const PROTON_MASS : Double = 1.67262192369e-27
+pub const ATOMIC_MASS_UNIT : Double = 1.66053906660e-27
+pub const VACUUM_PERMITTIVITY : Double = 8.8541878128e-12
+pub const BOHR_RADIUS : Double = 5.29177210903e-11
+pub const HARTREE_TO_EV : Double = 27.211386245988
+pub const EV_TO_J : Double = 1.602176634e-19
+pub const ANGSTROM_TO_M : Double = 1.0e-10
+pub const NM_TO_M : Double = 1.0e-9
+pub const BAR_TO_PA : Double = 1.0e5
+pub const ATM_TO_PA : Double = 101325.0
+```
+
+| 定数 | 値 | SI 単位・意味 |
+| :--- | :--- | :--- |
+| `SPEED_OF_LIGHT` | `299792458.0` | $\text{m}\cdot\text{s}^{-1}$ — 真空中の光速 $c$（厳密定義値）。 |
+| `PLANCK_H` | `6.62607015e-34` | $\text{J}\cdot\text{s}$ — プランク定数 $h$（厳密定義値）。 |
+| `HBAR` | `1.0545718176461565e-34` | $\text{J}\cdot\text{s}$ — ディラック定数 $\hbar = h / (2\pi)$。 |
+| `ELEMENTARY_CHARGE` | `1.602176634e-19` | $\text{C}$ — 電気素量 $e$（厳密定義値）。 |
+| `BOLTZMANN_K` | `1.380649e-23` | $\text{J}\cdot\text{K}^{-1}$ — ボルツマン定数 $k_B$（厳密定義値）。 |
+| `AVOGADRO` | `6.02214076e23` | $\text{mol}^{-1}$ — アボガドロ定数 $N_A$（厳密定義値）。 |
+| `GAS_CONSTANT_R` | `8.31446261815324` | $\text{J}\cdot\text{mol}^{-1}\cdot\text{K}^{-1}$ — モル気体定数 $R = N_A k_B$。 |
+| `FARADAY` | `96485.33212331001` | $\text{C}\cdot\text{mol}^{-1}$ — ファラデー定数 $F = N_A e$。 |
+| `ELECTRON_MASS` | `9.1093837015e-31` | $\text{kg}$ — 電子静止質量 $m_e$。 |
+| `PROTON_MASS` | `1.67262192369e-27` | $\text{kg}$ — 陽子静止質量 $m_p$。 |
+| `ATOMIC_MASS_UNIT` | `1.66053906660e-27` | $\text{kg}$ — 統一原子質量単位 $u$（ダルトン $\text{Da}$）。 |
+| `VACUUM_PERMITTIVITY` | `8.8541878128e-12` | $\text{F}\cdot\text{m}^{-1}$ — 真空の誘電率 $\varepsilon_0$。 |
+| `BOHR_RADIUS` | `5.29177210903e-11` | $\text{m}$ — ボーア半径 $a_0$。 |
+| `HARTREE_TO_EV` | `27.211386245988` | $\text{eV}/\text{E}_h$ — ハートリーエネルギーの電子ボルト換算係数。 |
+| `EV_TO_J` | `1.602176634e-19` | $\text{J}/\text{eV}$ — 電子ボルトからジュールへの換算係数。 |
+| `ANGSTROM_TO_M` | `1.0e-10` | $\text{m}/\text{\AA}$ — オングストロームからメートルへの換算係数。 |
+| `NM_TO_M` | `1.0e-9` | $\text{m}/\text{nm}$ — ナノメートルからメートルへの換算係数。 |
+| `BAR_TO_PA` | `1.0e5` | $\text{Pa}/\text{bar}$ — バールからパスカルへの換算係数。 |
+| `ATM_TO_PA` | `101325.0` | $\text{Pa}/\text{atm}$ — 標準大気圧からパスカルへの換算係数。 |
+
+### エラー
+
+本パッケージは独自のエラー型を定義せず、`@numeric.NumericError` を送出します。
+- `InvalidDimension`: `Quantity::add`・`Quantity::sub`・`Quantity::in_unit` における物理次元の不一致。
+- `InvalidInput`: `Quantity::in_unit` へのゼロ基準単位の指定。
+- `OutOfRange`: `ev_to_wavelength_nm`・`wavelength_angstrom_to_kev` への非正エネルギー・波長の入力。
+
+---
+
+## 型リファレンス
+
+### `Dimension`
+
+SI 7 基本次元 `[L, M, T, I, Theta, N, J]` の整数指数を保持します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Dimension {
+  length : Int
+  mass : Int
+  time : Int
+  current : Int
+  temperature : Int
+  amount : Int
+  luminous : Int
+}
+```
+
+| フィールド | 型 | SI 基本量（単位） |
+| :--- | :--- | :--- |
+| `length` | `Int` | 長さ $L$（$\text{m}$） |
+| `mass` | `Int` | 質量 $M$（$\text{kg}$） |
+| `time` | `Int` | 時間 $T$（$\text{s}$） |
+| `current` | `Int` | 電流 $I$（$\text{A}$） |
+| `temperature` | `Int` | 熱力学温度 $\Theta$（$\text{K}$） |
+| `amount` | `Int` | 物質量 $N$（$\text{mol}$） |
+| `luminous` | `Int` | 光度 $J$（$\text{cd}$） |
+
+`Eq`（`==`, `!=`）および `@debug.Debug` を実装します。
+
+### `Quantity`
+
+SI 基本単位で正規化された数値と物理次元 `Dimension` を保持する物理量構造体です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Quantity {
+  value : Double
+  dim : Dimension
+}
+pub impl Mul for Quantity
+pub impl Div for Quantity
+pub impl Neg for Quantity
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `value` | `Double` | SI 基本単位での数値。 |
+| `dim` | `Dimension` | 物理次元指数。 |
+
+#### 実装トレイト・演算子
+
+| トレイト / 演算子 | 意味 |
+| :--- | :--- |
+| `Mul`（`*`） | 数値の積と次元の積（`self.dim.mul(other.dim)`）。 |
+| `Div`（`/`） | 数値の商と次元の商（`self.dim.div(other.dim)`）。 |
+| `Neg`（単項 `-`） | 次元を保ったまま `value` を符号反転。 |
+| `Eq`（`==`, `!=`） | `value` と `dim` の厳密一致判定。 |
+| `@debug.Debug` | 構造的デバッグ出力。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### `Dimension` コンストラクタ・代数演算
+
+#### 基本・組立次元コンストラクタ
+
+```moonbit
+pub fn Dimension::dimensionless() -> Dimension
+pub fn Dimension::length_dim() -> Dimension
+pub fn Dimension::mass_dim() -> Dimension
+pub fn Dimension::time_dim() -> Dimension
+pub fn Dimension::current_dim() -> Dimension
+pub fn Dimension::temperature_dim() -> Dimension
+pub fn Dimension::amount_dim() -> Dimension
+pub fn Dimension::energy_dim() -> Dimension
+pub fn Dimension::force_dim() -> Dimension
+pub fn Dimension::pressure_dim() -> Dimension
+pub fn Dimension::frequency_dim() -> Dimension
+pub fn Dimension::voltage_dim() -> Dimension
+pub fn Dimension::resistance_dim() -> Dimension
+pub fn Dimension::capacitance_dim() -> Dimension
+```
+
+| コンストラクタ | 指数 `[L, M, T, I, Theta, N, J]` | SI 単位 |
+| :--- | :--- | :--- |
+| `dimensionless()` | `[0, 0, 0, 0, 0, 0, 0]` | $1$ |
+| `length_dim()` | `[1, 0, 0, 0, 0, 0, 0]` | $\text{m}$ |
+| `mass_dim()` | `[0, 1, 0, 0, 0, 0, 0]` | $\text{kg}$ |
+| `time_dim()` | `[0, 0, 1, 0, 0, 0, 0]` | $\text{s}$ |
+| `current_dim()` | `[0, 0, 0, 1, 0, 0, 0]` | $\text{A}$ |
+| `temperature_dim()` | `[0, 0, 0, 0, 1, 0, 0]` | $\text{K}$ |
+| `amount_dim()` | `[0, 0, 0, 0, 0, 1, 0]` | $\text{mol}$ |
+| `energy_dim()` | `[2, 1, -2, 0, 0, 0, 0]` | $\text{J}$ |
+| `force_dim()` | `[1, 1, -2, 0, 0, 0, 0]` | $\text{N}$ |
+| `pressure_dim()` | `[-1, 1, -2, 0, 0, 0, 0]` | $\text{Pa}$ |
+| `frequency_dim()` | `[0, 0, -1, 0, 0, 0, 0]` | $\text{Hz}$ |
+| `voltage_dim()` | `[2, 1, -3, -1, 0, 0, 0]` | $\text{V}$ |
+| `resistance_dim()` | `[2, 1, -3, -2, 0, 0, 0]` | $\Omega$ |
+| `capacitance_dim()` | `[-2, -1, 4, 2, 0, 0, 0]` | $\text{F}$ |
+
+#### `Dimension::is_dimensionless` / `Dimension::mul` / `Dimension::div` / `Dimension::pow`
+
+```moonbit
+pub fn Dimension::is_dimensionless(self : Dimension) -> Bool
+pub fn Dimension::mul(self : Dimension, other : Dimension) -> Dimension
+pub fn Dimension::div(self : Dimension, other : Dimension) -> Dimension
+pub fn Dimension::pow(self : Dimension, exp : Int) -> Dimension
+```
+
+- `is_dimensionless`: 全 7 指数が `0` のとき `true`。
+- `mul` / `div`: 各基本次元指数の和・差。
+- `pow`: 全 7 指数を整数 `exp` 倍します。
+
+```moonbit
+let vel = @units.Dimension::length_dim().div(@units.Dimension::time_dim())
+let ke_dim = @units.Dimension::mass_dim().mul(vel.pow(2))
+let same = ke_dim == @units.Dimension::energy_dim() // true
+let rc_dim = @units.Dimension::resistance_dim().mul(@units.Dimension::capacitance_dim())
+let is_time = rc_dim == @units.Dimension::time_dim() // true
+```
+
+---
+
+### `Quantity` メソッド・名前付き単位コンストラクタ
+
+#### `Quantity::new` / `Quantity::scalar`
+
+```moonbit
+pub fn Quantity::new(value : Double, dim : Dimension) -> Quantity
+pub fn Quantity::scalar(value : Double) -> Quantity
+```
+
+次元指定または無次元（`Dimension::dimensionless()`）の `Quantity` を生成します。
+
+#### 名前付き SI 単位コンストラクタ
+
+```moonbit
+pub fn meters(v : Double) -> Quantity
+pub fn nanometers(v : Double) -> Quantity
+pub fn angstroms(v : Double) -> Quantity
+pub fn kilograms(v : Double) -> Quantity
+pub fn seconds(v : Double) -> Quantity
+pub fn hertz(v : Double) -> Quantity
+pub fn joules(v : Double) -> Quantity
+pub fn electron_volts(v : Double) -> Quantity
+pub fn pascals(v : Double) -> Quantity
+pub fn gigapascals(v : Double) -> Quantity
+pub fn kelvin(v : Double) -> Quantity
+pub fn ohms(v : Double) -> Quantity
+pub fn farads(v : Double) -> Quantity
+```
+
+SI 基本単位に自動換算された `Quantity` を生成します。
+- `meters`・`kilograms`・`seconds`・`hertz`・`joules`・`pascals`・`kelvin`・`ohms`・`farads`: 値 `v` をそのまま対応次元で格納します。
+- `nanometers(v)`: `v * NM_TO_M`（`length_dim()`）。
+- `angstroms(v)`: `v * ANGSTROM_TO_M`（`length_dim()`）。
+- `electron_volts(v)`: `v * EV_TO_J`（`energy_dim()`）。
+- `gigapascals(v)`: `v * 1.0e9`（`pressure_dim()`）。
+
+#### `Quantity::add` / `Quantity::sub` / `Quantity::scale` / `Quantity::in_unit`
+
+```moonbit
+pub fn Quantity::add(self : Quantity, other : Quantity) -> Quantity raise @numeric.NumericError
+pub fn Quantity::sub(self : Quantity, other : Quantity) -> Quantity raise @numeric.NumericError
+pub fn Quantity::scale(self : Quantity, s : Double) -> Quantity
+pub fn Quantity::in_unit(self : Quantity, unit_ref : Quantity) -> Double raise @numeric.NumericError
+```
+
+- `add` / `sub`: 次元一致を検査した加減算。`self.dim != other.dim` で `@numeric.InvalidDimension` を送出します。
+- `scale`: 次元を保ったまま無次元スカラー `s` 倍します。
+- `in_unit`: 基準単位 `unit_ref` で表した数値（`self.value / unit_ref.value`）を返します。次元不一致で `@numeric.InvalidDimension`、`unit_ref.value == 0.0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let d1 = @units.angstroms(5.43)
+let d2 = @units.nanometers(0.1)
+let total_a = d1.add(d2).in_unit(@units.angstroms(1.0)) // 6.43
+let stress_pa = @units.gigapascals(120.0).in_unit(@units.pascals(1.0)) // 1.2e11
+```
+
+---
+
+### 分光・温度・角度の直接変換関数
+
+#### `ev_to_joule` / `joule_to_ev`
+
+```moonbit
+pub fn ev_to_joule(ev : Double) -> Double
+pub fn joule_to_ev(j : Double) -> Double
+```
+
+厳密定数 `EV_TO_J` を用いて電子ボルトとジュールを相互変換します。
+
+#### `ev_to_wavelength_nm`
+
+```moonbit
+pub fn ev_to_wavelength_nm(ev : Double) -> Double raise @numeric.NumericError
+```
+
+光子エネルギー（$\text{eV}$）を真空波長（$\text{nm}$）へ変換します（$\lambda_{\text{nm}} = \frac{hc}{E \cdot \text{EV\_TO\_J}} \times 10^9$）。`ev <= 0.0` で `@numeric.OutOfRange` を送出します。
+
+#### `wavelength_angstrom_to_kev`
+
+```moonbit
+pub fn wavelength_angstrom_to_kev(lambda_a : Double) -> Double raise @numeric.NumericError
+```
+
+X 線波長（$\text{\AA}$）を光子エネルギー（$\text{keV}$）へ変換します（$E_{\text{keV}} = \frac{hc}{\lambda_{\text{\AA}} \cdot 10^{-10} \cdot \text{EV\_TO\_J} \cdot 10^3}$）。`lambda_a <= 0.0` で `@numeric.OutOfRange` を送出します。
+
+#### `ev_to_wavenumber_cm1`
+
+```moonbit
+pub fn ev_to_wavenumber_cm1(ev : Double) -> Double
+```
+
+光子エネルギー（$\text{eV}$）を分光波数（$\text{cm}^{-1}$）へ変換します（$\tilde{\nu} = \frac{E \cdot \text{EV\_TO\_J}}{100\,hc}$）。
+
+#### `celsius_to_kelvin` / `kelvin_to_celsius`
+
+```moonbit
+pub fn celsius_to_kelvin(c : Double) -> Double
+pub fn kelvin_to_celsius(k : Double) -> Double
+```
+
+厳密オフセット `273.15` を用いて摂氏（${}^\circ\text{C}$）とケルビン（$\text{K}$）を相互変換します。
+
+#### `deg_to_rad` / `rad_to_deg`
+
+```moonbit
+pub fn deg_to_rad(deg : Double) -> Double
+pub fn rad_to_deg(rad : Double) -> Double
+```
+
+度数法（$\text{deg}$）と弧度法（$\text{rad}$）を相互変換します。
+
+```moonbit
+let j = @units.ev_to_joule(1.0) // 1.602176634e-19
+let ev = @units.joule_to_ev(j) // 1.0
+let wl = @units.ev_to_wavelength_nm(2.0) // 約 619.92 nm
+let kev = @units.wavelength_angstrom_to_kev(0.709319) // 約 17.479 keV (Mo Kα1)
+let wn = @units.ev_to_wavenumber_cm1(0.1) // 約 806.55 cm^-1
+let k = @units.celsius_to_kelvin(25.0) // 298.15
+let rad = @units.deg_to_rad(180.0) // PI
+```

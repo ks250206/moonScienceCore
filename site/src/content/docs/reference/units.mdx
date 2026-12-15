@@ -1,36 +1,359 @@
 ---
-title: units — SI Dimensions, CODATA & Conversions
-description: API reference for ks250206/moonScienceCore/units covering SI 7-base dimensional analysis, Quantity, CODATA 2018/2022 constants, and spectroscopy/physics unit conversions.
+title: units — SI Units, Dimensional Analysis & CODATA Constants
+description: Complete API reference for ks250206/moonScienceCore/units covering CODATA 2018/2022 physical constants, 7-base SI Dimension arithmetic, dimension-checked Quantity values, named SI unit constructors, and spectroscopy/physics conversions.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/units`
 
-The `units` package provides runtime-checked SI dimensional analysis (`Dimension`, `Quantity`), exact CODATA 2018/2022 fundamental physical constants, and direct scientific unit converters (eV, Å, nm, cm⁻¹, keV, K/°C, degrees/radians).
+The `units` package provides **exact CODATA 2018/2022 SI physical constants**, runtime **7-base SI dimensional analysis** (`Dimension`), dimension-checked physical quantities (`Quantity`) stored canonically in SI base units, named constructors for common scientific units (meters, nanometers, angstroms, electron-volts, gigapascals, ohms, farads, etc.), and direct spectroscopy/thermodynamics/angle conversion helpers.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Physical Overview
+
+- **7-base SI dimension vector:** Every physical dimension is represented by the integer exponent tuple
+  $$
+  [L, M, T, I, \Theta, N, J] \in \mathbb{Z}^7
+  $$
+  corresponding to length ($\text{m}$), mass ($\text{kg}$), time ($\text{s}$), electric current ($\text{A}$), thermodynamic temperature ($\text{K}$), amount of substance ($\text{mol}$), and luminous intensity ($\text{cd}$). Multiplication adds exponents, division subtracts exponents, and integer exponentiation scales exponents.
+- **Canonical SI storage:** Every `Quantity` stores its numerical magnitude in SI base units alongside its `Dimension`. Named constructors (e.g., `angstroms(1.540598)`, `electron_volts(1.5)`, `gigapascals(200.0)`) automatically scale into SI base units, and `Quantity::in_unit(ref)` converts back while verifying dimensional compatibility.
+- **Spectroscopy relations:** Photon conversions use the exact CODATA constants $h$ and $c$:
+  $$
+  \lambda = \frac{hc}{E}, \qquad \tilde{\nu} = \frac{E}{hc}.
+  $$
 
 ## Quick Start
 
 ```moonbit
-fn units_example() -> Unit raise @numeric.NumericError {
-  // Ohm * Farad = Time (seconds)
-  let tau = @units.ohms(1000.0) * @units.farads(1.0e-6)
-  let ms = tau.in_unit(@units.seconds(1.0)) * 1000.0 // 1.0 ms
-  // Cu K-alpha 1.5406 A -> 8.0478 keV
-  let kev = @units.wavelength_angstrom_to_kev(1.5406)
-  println("tau = \{ms} ms, Cu Ka = \{kev} keV")
+fn units_demo() -> Unit raise @numeric.NumericError {
+  // 1. Dimension-checked RC time constant: tau = R * C
+  let r = @units.ohms(1000.0)
+  let c = @units.farads(1.0e-6)
+  let tau = r * c // Dimension == time_dim(), value == 0.001 s
+  let tau_ms = tau.in_unit(@units.seconds(1.0e-3)) // 1.0
+
+  // 2. X-ray photon wavelength (Cu K-alpha1) -> energy in keV
+  let e_kev = @units.wavelength_angstrom_to_kev(1.540598) // ~ 8.0478 keV
+
+  // 3. Band-gap energy (eV) -> absorption edge wavelength (nm) & wavenumber (cm^-1)
+  let wl_nm = @units.ev_to_wavelength_nm(1.12) // ~ 1107 nm (Si)
+  let wn = @units.ev_to_wavenumber_cm1(1.0) // ~ 8065.54 cm^-1
+
+  println("tau_ms=\{tau_ms}, Cu Ka1=\{e_kev} keV, Si edge=\{wl_nm} nm, 1 eV=\{wn} cm^-1")
 }
 ```
 
-## Reference
+---
 
-| Category | Symbols |
-| --- | --- |
-| **Dimensional Types** | `Dimension { length, mass, time, current, temperature, amount, luminous }`, `Quantity { value, dim }` with dimension-checked `add`/`sub`/`in_unit` and `Mul`/`Div`/`Neg` |
-| **Unit Constructors** | `meters`, `nanometers`, `angstroms`, `kilograms`, `seconds`, `hertz`, `joules`, `electron_volts`, `pascals`, `gigapascals`, `kelvin`, `ohms`, `farads` |
-| **CODATA Constants** | `SPEED_OF_LIGHT`, `PLANCK_H`, `HBAR`, `ELEMENTARY_CHARGE`, `BOLTZMANN_K`, `AVOGADRO`, `GAS_CONSTANT_R`, `FARADAY`, `ELECTRON_MASS`, `PROTON_MASS`, `ATOMIC_MASS_UNIT`, `VACUUM_PERMITTIVITY`, `BOHR_RADIUS`, `HARTREE_TO_EV` |
-| **Direct Converters** | `ev_to_joule`, `joule_to_ev`, `ev_to_wavelength_nm`, `wavelength_angstrom_to_kev`, `ev_to_wavenumber_cm1`, `celsius_to_kelvin`, `kelvin_to_celsius`, `deg_to_rad`, `rad_to_deg` |
+## Constants & Errors
+
+### CODATA 2018/2022 Physical Constants & Conversion Factors
+
+```moonbit
+pub const SPEED_OF_LIGHT : Double = 299792458.0
+pub const PLANCK_H : Double = 6.62607015e-34
+pub const HBAR : Double = 1.0545718176461565e-34
+pub const ELEMENTARY_CHARGE : Double = 1.602176634e-19
+pub const BOLTZMANN_K : Double = 1.380649e-23
+pub const AVOGADRO : Double = 6.02214076e23
+pub const GAS_CONSTANT_R : Double = 8.31446261815324
+pub const FARADAY : Double = 96485.33212331001
+pub const ELECTRON_MASS : Double = 9.1093837015e-31
+pub const PROTON_MASS : Double = 1.67262192369e-27
+pub const ATOMIC_MASS_UNIT : Double = 1.66053906660e-27
+pub const VACUUM_PERMITTIVITY : Double = 8.8541878128e-12
+pub const BOHR_RADIUS : Double = 5.29177210903e-11
+pub const HARTREE_TO_EV : Double = 27.211386245988
+pub const EV_TO_J : Double = 1.602176634e-19
+pub const ANGSTROM_TO_M : Double = 1.0e-10
+pub const NM_TO_M : Double = 1.0e-9
+pub const BAR_TO_PA : Double = 1.0e5
+pub const ATM_TO_PA : Double = 101325.0
+```
+
+| Constant | Value | SI Unit / Meaning |
+| :--- | :--- | :--- |
+| `SPEED_OF_LIGHT` | `299792458.0` | $\text{m}\cdot\text{s}^{-1}$ — exact speed of light in vacuum $c$. |
+| `PLANCK_H` | `6.62607015e-34` | $\text{J}\cdot\text{s}$ — exact Planck constant $h$. |
+| `HBAR` | `1.0545718176461565e-34` | $\text{J}\cdot\text{s}$ — reduced Planck constant $\hbar = h / (2\pi)$. |
+| `ELEMENTARY_CHARGE` | `1.602176634e-19` | $\text{C}$ — exact elementary charge $e$. |
+| `BOLTZMANN_K` | `1.380649e-23` | $\text{J}\cdot\text{K}^{-1}$ — exact Boltzmann constant $k_B$. |
+| `AVOGADRO` | `6.02214076e23` | $\text{mol}^{-1}$ — exact Avogadro constant $N_A$. |
+| `GAS_CONSTANT_R` | `8.31446261815324` | $\text{J}\cdot\text{mol}^{-1}\cdot\text{K}^{-1}$ — molar gas constant $R = N_A k_B$. |
+| `FARADAY` | `96485.33212331001` | $\text{C}\cdot\text{mol}^{-1}$ — Faraday constant $F = N_A e$. |
+| `ELECTRON_MASS` | `9.1093837015e-31` | $\text{kg}$ — electron rest mass $m_e$. |
+| `PROTON_MASS` | `1.67262192369e-27` | $\text{kg}$ — proton rest mass $m_p$. |
+| `ATOMIC_MASS_UNIT` | `1.66053906660e-27` | $\text{kg}$ — unified atomic mass unit $u$ ($\text{Da}$). |
+| `VACUUM_PERMITTIVITY` | `8.8541878128e-12` | $\text{F}\cdot\text{m}^{-1}$ — vacuum electric permittivity $\varepsilon_0$. |
+| `BOHR_RADIUS` | `5.29177210903e-11` | $\text{m}$ — Bohr radius $a_0$. |
+| `HARTREE_TO_EV` | `27.211386245988` | $\text{eV}/\text{E}_h$ — Hartree energy in electron-volts. |
+| `EV_TO_J` | `1.602176634e-19` | $\text{J}/\text{eV}$ — electron-volt to joule conversion factor. |
+| `ANGSTROM_TO_M` | `1.0e-10` | $\text{m}/\text{\AA}$ — Angstrom to meter conversion factor. |
+| `NM_TO_M` | `1.0e-9` | $\text{m}/\text{nm}$ — nanometer to meter conversion factor. |
+| `BAR_TO_PA` | `1.0e5` | $\text{Pa}/\text{bar}$ — bar to pascal conversion factor. |
+| `ATM_TO_PA` | `101325.0` | $\text{Pa}/\text{atm}$ — standard atmosphere to pascal conversion factor. |
+
+### Errors
+
+This package defines no custom error type; invalid operations raise `@numeric.NumericError`:
+- `InvalidDimension`: mismatched physical dimensions in `Quantity::add`, `Quantity::sub`, or `Quantity::in_unit`.
+- `InvalidInput`: zero unit reference passed to `Quantity::in_unit`.
+- `OutOfRange`: non-positive energy or wavelength passed to `ev_to_wavelength_nm` or `wavelength_angstrom_to_kev`.
+
+---
+
+## Complete Types Reference
+
+### `Dimension`
+
+Integer exponents of the 7 SI base dimensions `[L, M, T, I, Theta, N, J]`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Dimension {
+  length : Int
+  mass : Int
+  time : Int
+  current : Int
+  temperature : Int
+  amount : Int
+  luminous : Int
+}
+```
+
+| Field | Type | SI Base Quantity (Unit) |
+| :--- | :--- | :--- |
+| `length` | `Int` | Length $L$ ($\text{m}$). |
+| `mass` | `Int` | Mass $M$ ($\text{kg}$). |
+| `time` | `Int` | Time $T$ ($\text{s}$). |
+| `current` | `Int` | Electric current $I$ ($\text{A}$). |
+| `temperature` | `Int` | Thermodynamic temperature $\Theta$ ($\text{K}$). |
+| `amount` | `Int` | Amount of substance $N$ ($\text{mol}$). |
+| `luminous` | `Int` | Luminous intensity $J$ ($\text{cd}$). |
+
+Implements `Eq` (`==`, `!=`) and `@debug.Debug`.
+
+### `Quantity`
+
+A physical quantity storing its magnitude canonically in SI base units paired with its `Dimension`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Quantity {
+  value : Double
+  dim : Dimension
+}
+pub impl Mul for Quantity
+pub impl Div for Quantity
+pub impl Neg for Quantity
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `value` | `Double` | Numerical value in canonical SI base units. |
+| `dim` | `Dimension` | Physical dimension exponents. |
+
+#### Implemented Traits & Operators
+
+| Trait / Operator | Semantics |
+| :--- | :--- |
+| `Mul` (`*`) | Multiplies values and adds dimension exponents (`self.dim.mul(other.dim)`). |
+| `Div` (`/`) | Divides values and subtracts dimension exponents (`self.dim.div(other.dim)`). |
+| `Neg` (unary `-`) | Negates `value`, preserving `dim`. |
+| `Eq` (`==`, `!=`) | Exact equality of both `value` and `dim`. |
+| `@debug.Debug` | Structural debug representation. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### `Dimension` Constructors & Algebra
+
+#### Base & Derived Dimension Constructors
+
+```moonbit
+pub fn Dimension::dimensionless() -> Dimension
+pub fn Dimension::length_dim() -> Dimension
+pub fn Dimension::mass_dim() -> Dimension
+pub fn Dimension::time_dim() -> Dimension
+pub fn Dimension::current_dim() -> Dimension
+pub fn Dimension::temperature_dim() -> Dimension
+pub fn Dimension::amount_dim() -> Dimension
+pub fn Dimension::energy_dim() -> Dimension
+pub fn Dimension::force_dim() -> Dimension
+pub fn Dimension::pressure_dim() -> Dimension
+pub fn Dimension::frequency_dim() -> Dimension
+pub fn Dimension::voltage_dim() -> Dimension
+pub fn Dimension::resistance_dim() -> Dimension
+pub fn Dimension::capacitance_dim() -> Dimension
+```
+
+| Constructor | Exponents `[L, M, T, I, Theta, N, J]` | SI Derived Unit |
+| :--- | :--- | :--- |
+| `dimensionless()` | `[0, 0, 0, 0, 0, 0, 0]` | $1$ |
+| `length_dim()` | `[1, 0, 0, 0, 0, 0, 0]` | $\text{m}$ |
+| `mass_dim()` | `[0, 1, 0, 0, 0, 0, 0]` | $\text{kg}$ |
+| `time_dim()` | `[0, 0, 1, 0, 0, 0, 0]` | $\text{s}$ |
+| `current_dim()` | `[0, 0, 0, 1, 0, 0, 0]` | $\text{A}$ |
+| `temperature_dim()` | `[0, 0, 0, 0, 1, 0, 0]` | $\text{K}$ |
+| `amount_dim()` | `[0, 0, 0, 0, 0, 1, 0]` | $\text{mol}$ |
+| `energy_dim()` | `[2, 1, -2, 0, 0, 0, 0]` | $\text{J}$ |
+| `force_dim()` | `[1, 1, -2, 0, 0, 0, 0]` | $\text{N}$ |
+| `pressure_dim()` | `[-1, 1, -2, 0, 0, 0, 0]` | $\text{Pa}$ |
+| `frequency_dim()` | `[0, 0, -1, 0, 0, 0, 0]` | $\text{Hz}$ |
+| `voltage_dim()` | `[2, 1, -3, -1, 0, 0, 0]` | $\text{V}$ |
+| `resistance_dim()` | `[2, 1, -3, -2, 0, 0, 0]` | $\Omega$ |
+| `capacitance_dim()` | `[-2, -1, 4, 2, 0, 0, 0]` | $\text{F}$ |
+
+#### `Dimension::is_dimensionless` / `Dimension::mul` / `Dimension::div` / `Dimension::pow`
+
+```moonbit
+pub fn Dimension::is_dimensionless(self : Dimension) -> Bool
+pub fn Dimension::mul(self : Dimension, other : Dimension) -> Dimension
+pub fn Dimension::div(self : Dimension, other : Dimension) -> Dimension
+pub fn Dimension::pow(self : Dimension, exp : Int) -> Dimension
+```
+
+- `is_dimensionless`: `true` iff all 7 exponents equal `0`.
+- `mul` / `div`: component-wise addition or subtraction of dimension exponents.
+- `pow`: multiplies all 7 exponents by integer `exp`.
+
+```moonbit
+let vel = @units.Dimension::length_dim().div(@units.Dimension::time_dim())
+let ke_dim = @units.Dimension::mass_dim().mul(vel.pow(2))
+let same = ke_dim == @units.Dimension::energy_dim() // true
+let rc_dim = @units.Dimension::resistance_dim().mul(@units.Dimension::capacitance_dim())
+let is_time = rc_dim == @units.Dimension::time_dim() // true
+```
+
+---
+
+### `Quantity` Methods & Named Unit Constructors
+
+#### `Quantity::new` / `Quantity::scalar`
+
+```moonbit
+pub fn Quantity::new(value : Double, dim : Dimension) -> Quantity
+pub fn Quantity::scalar(value : Double) -> Quantity
+```
+
+Constructs a `Quantity` with explicit `dim` or with `Dimension::dimensionless()`.
+
+#### Named SI Unit Constructors
+
+```moonbit
+pub fn meters(v : Double) -> Quantity
+pub fn nanometers(v : Double) -> Quantity
+pub fn angstroms(v : Double) -> Quantity
+pub fn kilograms(v : Double) -> Quantity
+pub fn seconds(v : Double) -> Quantity
+pub fn hertz(v : Double) -> Quantity
+pub fn joules(v : Double) -> Quantity
+pub fn electron_volts(v : Double) -> Quantity
+pub fn pascals(v : Double) -> Quantity
+pub fn gigapascals(v : Double) -> Quantity
+pub fn kelvin(v : Double) -> Quantity
+pub fn ohms(v : Double) -> Quantity
+pub fn farads(v : Double) -> Quantity
+```
+
+Constructs a canonical SI `Quantity` scaled appropriately:
+- `meters(v)`, `kilograms(v)`, `seconds(v)`, `hertz(v)`, `joules(v)`, `pascals(v)`, `kelvin(v)`, `ohms(v)`, `farads(v)`: stores `v` directly in the corresponding SI base/derived dimension.
+- `nanometers(v)`: stores `v * NM_TO_M` with `length_dim()`.
+- `angstroms(v)`: stores `v * ANGSTROM_TO_M` with `length_dim()`.
+- `electron_volts(v)`: stores `v * EV_TO_J` with `energy_dim()`.
+- `gigapascals(v)`: stores `v * 1.0e9` with `pressure_dim()`.
+
+#### `Quantity::add` / `Quantity::sub` / `Quantity::scale` / `Quantity::in_unit`
+
+```moonbit
+pub fn Quantity::add(self : Quantity, other : Quantity) -> Quantity raise @numeric.NumericError
+pub fn Quantity::sub(self : Quantity, other : Quantity) -> Quantity raise @numeric.NumericError
+pub fn Quantity::scale(self : Quantity, s : Double) -> Quantity
+pub fn Quantity::in_unit(self : Quantity, unit_ref : Quantity) -> Double raise @numeric.NumericError
+```
+
+- `add` / `sub`: dimension-checked addition/subtraction; raises `@numeric.InvalidDimension` if `self.dim != other.dim`.
+- `scale`: scales `value` by dimensionless factor `s`, preserving `dim`.
+- `in_unit`: expresses `self` in multiples of `unit_ref` (`self.value / unit_ref.value`); raises `@numeric.InvalidDimension` if dimensions differ and `@numeric.InvalidInput` if `unit_ref.value == 0.0`.
+
+```moonbit
+let d1 = @units.angstroms(5.43)
+let d2 = @units.nanometers(0.1)
+let total_a = d1.add(d2).in_unit(@units.angstroms(1.0)) // 6.43
+let stress_pa = @units.gigapascals(120.0).in_unit(@units.pascals(1.0)) // 1.2e11
+```
+
+---
+
+### Direct Spectroscopy, Temperature & Angle Conversions
+
+#### `ev_to_joule` / `joule_to_ev`
+
+```moonbit
+pub fn ev_to_joule(ev : Double) -> Double
+pub fn joule_to_ev(j : Double) -> Double
+```
+
+Converts between electron-volts and joules using exact `EV_TO_J`.
+
+#### `ev_to_wavelength_nm`
+
+```moonbit
+pub fn ev_to_wavelength_nm(ev : Double) -> Double raise @numeric.NumericError
+```
+
+Converts photon energy in $\text{eV}$ to vacuum wavelength in $\text{nm}$ via $\lambda_{\text{nm}} = \frac{h c}{E \cdot \text{EV\_TO\_J}} \times 10^9$. Raises `@numeric.OutOfRange` if `ev <= 0.0`.
+
+#### `wavelength_angstrom_to_kev`
+
+```moonbit
+pub fn wavelength_angstrom_to_kev(lambda_a : Double) -> Double raise @numeric.NumericError
+```
+
+Converts X-ray photon wavelength in $\text{\AA}$ to energy in $\text{keV}$ via $E_{\text{keV}} = \frac{h c}{\lambda_{\text{\AA}} \cdot 10^{-10} \cdot \text{EV\_TO\_J} \cdot 10^3}$. Raises `@numeric.OutOfRange` if `lambda_a <= 0.0`.
+
+#### `ev_to_wavenumber_cm1`
+
+```moonbit
+pub fn ev_to_wavenumber_cm1(ev : Double) -> Double
+```
+
+Converts photon energy in $\text{eV}$ to spectroscopic wavenumber in $\text{cm}^{-1}$ via $\tilde{\nu} = \frac{E \cdot \text{EV\_TO\_J}}{100\,h c}$.
+
+#### `celsius_to_kelvin` / `kelvin_to_celsius`
+
+```moonbit
+pub fn celsius_to_kelvin(c : Double) -> Double
+pub fn kelvin_to_celsius(k : Double) -> Double
+```
+
+Converts between Celsius and Kelvin using the exact offset `273.15`.
+
+#### `deg_to_rad` / `rad_to_deg`
+
+```moonbit
+pub fn deg_to_rad(deg : Double) -> Double
+pub fn rad_to_deg(rad : Double) -> Double
+```
+
+Converts between degrees and radians ($\pi / 180$ and $180 / \pi$).
+
+```moonbit
+let j = @units.ev_to_joule(1.0) // 1.602176634e-19
+let ev = @units.joule_to_ev(j) // 1.0
+let wl = @units.ev_to_wavelength_nm(2.0) // ~ 619.92 nm
+let kev = @units.wavelength_angstrom_to_kev(0.709319) // ~ 17.479 keV (Mo Ka1)
+let wn = @units.ev_to_wavenumber_cm1(0.1) // ~ 806.55 cm^-1
+let k = @units.celsius_to_kelvin(25.0) // 298.15
+let rad = @units.deg_to_rad(180.0) // PI
+```

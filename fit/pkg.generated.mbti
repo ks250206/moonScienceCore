@@ -41,11 +41,15 @@ pub fn fit_with_autodiff((Array[Double], Array[@autodiff.Dual]) -> Array[@autodi
 
 pub fn gaussian_model(prefix? : String) -> Model
 
+pub fn hmc_sample((Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError, Array[Double], n_samples? : Int32, n_warmup? : Int32, step_size? : Double, n_leapfrog? : Int32, adapt_step_size? : Bool, seed? : UInt64) -> HmcResult raise @numeric.NumericError
+
 pub fn linear_model(prefix? : String) -> Model
 
 pub fn lorentzian_model(prefix? : String) -> Model
 
 pub fn mcmc_uncertainty(Model, Array[Double], Array[Double], Parameters, n_steps? : Int32, burn_in? : Int32, sigma_obs? : Double, proposal_scale? : Double, seed? : UInt64) -> McmcResult raise @numeric.NumericError
+
+pub fn nuts_sample((Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError, Array[Double], n_samples? : Int32, n_warmup? : Int32, init_step_size? : Double, max_tree_depth? : Int32, target_accept? : Double, seed? : UInt64) -> HmcResult raise @numeric.NumericError
 
 pub fn polynomial_model(Int32, prefix? : String) -> Model
 
@@ -119,6 +123,15 @@ pub struct FitResult {
   n_iter : Int32
   n_fev : Int32
   converged : Bool
+}
+
+#derive(@debug.Debug)
+pub struct HmcResult {
+  samples : Array[Array[Double]]
+  log_probs : Array[Double]
+  accept_rate : Double
+  step_size : Double
+  n_divergences : Int32
 }
 
 #derive(@debug.Debug)

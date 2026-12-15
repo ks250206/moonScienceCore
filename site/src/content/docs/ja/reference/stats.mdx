@@ -1,46 +1,741 @@
 ---
-title: stats — 確率分布・回帰・PCA・KDE・仮説検定
-description: ks250206/moonScienceCore/stats の API リファレンス。記述統計、相関・共分散行列、KDE、正規/t/χ²/F 分布、単回帰・重回帰 OLS、SVD PCA、パラメトリックおよびノンパラメトリック仮説検定。
+title: stats — 統計解析・確率分布・回帰・スペクトル分離・クラスタリング・機械学習
+description: ks250206/moonScienceCore/stats パッケージの完全 API リファレンス。記述統計、単変量・多変量確率分布、仮説検定、KDE、OLS/Ridge/Lasso/ElasticNet/PLS、PCA/NMF/FastICA、K-Means++/DBSCAN/GMM、v0.3.0 カーネルリッジ・ロジスティック回帰、スケーラ、交差検証、評価指標、ML 数値プリミティブ、Welford/EMA オンライン統計。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/stats`
 
-`stats` パッケージは記述統計、相関・共分散行列、ガウスカーネル密度推定（KDE）、連続確率分布（正規・Student-$t$・$\chi^2$・$F$ 分布）、単回帰・多変量重回帰（OLS）、SVD ベースの主成分分析（PCA）、およびパラメトリック / ノンパラメトリック仮説検定を提供します。
+`ks250206/moonScienceCore/stats` は、純粋 MoonBit で実装された包括的な統計解析・ケモメトリクス・古典機械学習パッケージです。
+- **記述統計・相関**: 誤差補償 `mean`, `variance`, `std_dev`、$O(N)$ Quickselect `quantile` / `median`、`covariance`, `pearson_r`, `spearman_r`, `cov_matrix`。
+- **単変量・多変量確率分布**: 正規・Student-$t$・$\chi^2$・$F$・ガンマ・ベータ・ワイブル・対数正規・ポアソン・二項分布（PDF/PMF・CDF・PPF/SF）に加え、v0.3.0 の Cholesky ベース多変量対数密度（`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`）。
+- **仮説検定・密度推定**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`、および二分探索窓付き 1 次元ガウス `kde_1d`。
+- **線形・正則化・教師あり機械学習**: `linregress`, 単一 SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`、および v0.3.0 の `krr_fit`（`KrrModel`）・L-BFGS-B 二値/多クラス `logistic_regression_fit`（`LogisticModel`）。
+- **次元削減・スペクトル分離・クラスタリング**: `pca`, HALS `nmf`, SVD 白色化 `fast_ica`, Hamerly 高速化 `kmeans`（K-Means++）, KD-Tree `dbscan`, フル共分散 EM `gmm_fit`。
+- **ML 数値プリミティブ・前処理・交差検証・評価指標・ストリーミング（v0.3.0）**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`、`StandardScaler` / `MinMaxScaler` / `RobustScaler`、`kfold_split` / `stratified_kfold_split`、`r2_score` / `mae_score` / `rmse_score` / `accuracy_score` / `f1_score` / `confusion_matrix` / `roc_auc_score`、および Welford/Chan `OnlineStats`・`EmaTracker`。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部依存なし） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数学モデル・アルゴリズム概要
+
+- **単一 SVD の OLS（`ols`）と縦長行列高速 PCA（`pca`）**: `ols` は $X^T X$ を陽に構成せず 1 回の Thin SVD から $\hat{\beta}$、標準誤差、$t$ 統計量、$R^2$、自由度調整済み $R^2$、全体 $F$ 検定を算出します。`pca` は $n \ge 4p$ で $O(np^2 + p^3)$ の対称固有値分解へ自動切替します。
+- **スペクトル分離（`nmf`, `fast_ica`）**: `nmf` は BLAS 高速化 HALS（Hierarchical Alternating Least Squares）により $W \ge 0, H \ge 0$ の下で $\|V - W H\|_F$ を最小化します。`fast_ica` は平均中心化・SVD 白色化・対称 `logcosh`（$g(u) = \tanh u$）更新と対称無相関化 $(W W^T)^{-1/2} W$ を実行します。
+- **厳密ストリーミング統計（`OnlineStats`）**: Welford の 1 パス分散更新と Chan の並列マージ公式を実装し、分割ストリームの厳密統合が可能です。
 
 ## クイックスタート
 
 ```moonbit
 fn stats_example() -> Unit raise @numeric.NumericError {
-  let lr = @stats.linregress([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0])
-  let tt = @stats.ttest_ind([1.0, 1.1, 0.9], [5.0, 5.1, 4.9])
-  let data = @matrix.Matrix::from_rows([[-2.0, -4.0], [0.0, 0.0], [2.0, 4.0]])
-  let p = @stats.pca(data, n_components=2)
-  println("slope = \{lr.slope}, p_val = \{tt.p_value}, PC1 ratio = \{p.explained_variance_ratio[0]}")
+  // 1. 標準化＋カーネルリッジ回帰＋R^2/RMSE 評価
+  let x = @matrix.Matrix::from_2d([[0.0], [1.0], [2.0], [3.0], [4.0]])
+  let y = [0.0, 1.0, 4.0, 9.0, 16.0]
+  let scaler = @stats.StandardScaler::fit(x)
+  let x_s = scaler.transform(x)
+  let model = @stats.krr_fit(x_s, y, @spatial.KernelKind::Rbf(1.5), alpha=1.0e-3)
+  let preds = model.predict(x_s)
+  let r2 = @stats.r2_score(y, preds)
+  let rmse = @stats.rmse_score(y, preds)
+
+  // 2. Welford オンライン統計
+  let tracker = @stats.OnlineStats::new()
+  for v in y { tracker.update(v) }
+  println("KRR R^2=\{r2}, RMSE=\{rmse}, mean=\{tracker.mean()}, std=\{tracker.std()}")
 }
 ```
 
-## リファレンス
+---
 
-| カテゴリ | 関数 |
-| --- | --- |
-| **記述統計・相関・密度推定** | `mean`, `variance(ddof?)`, `std_dev(ddof?)`, `quantile`, `median`, `covariance`, `pearson_r`, `spearman_r`, `cov_matrix(Matrix)`, `kde_1d` |
-| **確率分布** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
-| **回帰・PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
-| **仮説検定** | `ttest_1samp`, `ttest_ind`（Welch）, `chi2_test`, `mann_whitney_u`, `ks_2samp`（いずれも `TestResult { statistic, p_value, dof }` を返却） |
+## 定数・エラー型
+
+`stats` パッケージ固有の定数・エラー型はなく、失敗し得るすべての関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `stats` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 空の配列・行列、`X`/`y`/`x_test` のサンプル数または特徴量数不一致、`ols` で `n <= p`、多変量対数密度の非正方共分散/スケール行列。 |
+| `@numeric.InvalidInput(String)` | 空入力、`length <= ddof`、`pearson_r`/`linregress` の分散ゼロ、`nmf` の負要素、`roc_auc_score` の非二値ラベル、`logistic_regression_fit` のクラス数 `< 2`、`dirichlet_logpdf` の単体総和違反、空の `OnlineStats`/`EmaTracker` 読み出し。 |
+| `@numeric.OutOfRange(String)` | 範囲外の確率・非正の `sigma`/`shape`/`scale`/`dof`/`bandwidth`、不正な `alpha`/`l1_ratio`/`n_components`/`k`、`feature_min >= feature_max`、負クラスラベル、`wishart_logpdf` の `df <= p - 1`。 |
+| `@numeric.BoundsError(String)` | `confusion_matrix` で `[0, n_classes)` 外のラベルが与えられた場合。 |
+| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散・スケール行列が正定値でない、または `fast_ica` のデータ行列がランク落ちの場合。 |
 
 ---
 
-## 拡張確率分布・正則化回帰・PLS・クラスタリング（`v0.2.0`）
+## 型リファレンス
 
-| カテゴリ | 関数 / メソッド |
-| --- | --- |
-| **確率分布** | `gamma_pdf`/`cdf`/`ppf`, `beta_pdf`/`cdf`/`ppf`, `weibull_pdf`/`cdf`/`ppf`, `lognormal_pdf`/`cdf`/`ppf`, `poisson_pmf`/`cdf`, `binomial_pmf`/`cdf` |
-| **正則化回帰** | `ridge`, `lasso`, `elastic_net`（`RegularizedRegressionResult::predict`） |
-| **ケモメトリクス（PLS）** | `pls_regression(x, y, n_components)`（NIPALS 法 PLS1、`PlsResult::predict`） |
-| **クラスタリング・混合モデル** | `kmeans`（K-Means++、`KMeansResult::predict`）, `dbscan`（`@spatial.KdTree` による $O(N \log N)$ 近傍探索）, `gmm_fit`（`GmmResult::predict`, `predict_proba`, `score_samples`） |
+### `LinRegressResult`
+
+単回帰 $y = \text{slope} \cdot x + \text{intercept}$ の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LinRegressResult {
+  slope : Double
+  intercept : Double
+  r_value : Double
+  p_value : Double
+  std_err : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `slope`, `intercept` | `Double` | 最小二乗傾き・切片。 |
+| `r_value` | `Double` | ピアソン相関係数 $r \in [-1, 1]$。 |
+| `p_value` | `Double` | 帰無仮説 $H_0: \text{slope} = 0$ の両側 $p$ 値。 |
+| `std_err` | `Double` | 推定傾きの標準誤差。 |
+
+### `OlsResult`
+
+重回帰 OLS（$y = X \beta + \varepsilon$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OlsResult {
+  coefficients : Array[Double]
+  std_errors : Array[Double]
+  t_stats : Array[Double]
+  r_squared : Double
+  adj_r_squared : Double
+  f_statistic : Double
+  f_p_value : Double
+  residual_std : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `coefficients`, `std_errors`, `t_stats` | `Array[Double]` | 回帰係数 $\hat{\beta}$、標準誤差、および $t$ 統計量。 |
+| `r_squared`, `adj_r_squared` | `Double` | 決定係数 $R^2$ および自由度調整済み $R^2$。 |
+| `f_statistic`, `f_p_value` | `Double` | モデル全体の $F$ 統計量および上側 $p$ 値。 |
+| `residual_std` | `Double` | 残差標準偏差 $\sqrt{\mathrm{SS}_{\text{res}} / (n - p)}$。 |
+
+### `RegularizedRegressionResult`
+
+`ridge`, `lasso`, `elastic_net` の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RegularizedRegressionResult {
+  coefficients : Array[Double]
+  intercept : Double
+  r_squared : Double
+  n_iter : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `coefficients`, `intercept` | `Array[Double]`, `Double` | 特徴量重み $w$ および切片 $b$（`fit_intercept=false` で `0.0`）。 |
+| `r_squared`, `n_iter` | `Double`, `Int` | 学習 $R^2$ および反復回数（`ridge` は `1`）。 |
+
+### `PlsResult`
+
+NIPALS 部分的最小二乗法（`pls_regression`）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PlsResult {
+  coefficients : Array[Double]
+  intercept : Double
+  x_scores : @matrix.Matrix
+  x_loadings : @matrix.Matrix
+  x_weights : @matrix.Matrix
+  y_loadings : Array[Double]
+  r_squared : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `coefficients`, `intercept` | `Array[Double]`, `Double` | 元特徴空間における予測係数・切片。 |
+| `x_scores`, `x_loadings`, `x_weights` | `@matrix.Matrix` | 潜在スコア $T$（$n \times k$）、ローディング $P$、重み $W$（$p \times k$）。 |
+| `y_loadings`, `r_squared` | `Array[Double]`, `Double` | 目的変数ローディング $q$ および学習 $R^2$。 |
+
+### `PcaResult`
+
+主成分分析（`pca`）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PcaResult {
+  components : @matrix.Matrix
+  explained_variance : Array[Double]
+  explained_variance_ratio : Array[Double]
+  mean : Array[Double]
+  transformed : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `components` | `@matrix.Matrix` | 寄与率降順の $k \times p$ 主成分軸（行単位ベクトル）。 |
+| `explained_variance`, `explained_variance_ratio` | `Array[Double]` | 各主成分の標本分散および寄与率。 |
+| `mean`, `transformed` | `Array[Double]`, `@matrix.Matrix` | 特徴量平均および $n \times k$ 射影スコア。 |
+
+### `NmfResult` & `IcaResult`（v0.3.0）
+
+`nmf` および `fast_ica` の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct NmfResult {
+  w : @matrix.Matrix
+  h : @matrix.Matrix
+  reconstruction_err : Double
+  iterations : Int
+}
+
+#derive(@debug.Debug)
+pub struct IcaResult {
+  sources : @matrix.Matrix
+  mixing : @matrix.Matrix
+  unmixing : @matrix.Matrix
+  mean : Array[Double]
+  iterations : Int
+}
+```
+
+| 型・フィールド | 説明 |
+| :--- | :--- |
+| `NmfResult` | 非負因子行列 `w`（$m \times k$）・`h`（$k \times n$）、フロベニウス再構成誤差 `reconstruction_err`、反復数 `iterations`。 |
+| `IcaResult` | 独立成分 `sources`（$n \times k$）、混合行列 `mixing`（$p \times k$）、分離行列 `unmixing`（$k \times p$）、中心化平均 `mean`、`iterations`。 |
+
+### `TestResult`
+
+全仮説検定関数の統一結果構造体です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct TestResult {
+  statistic : Double
+  p_value : Double
+  dof : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `statistic` | `Double` | 検定統計量（$t$, $\chi^2$, $U_1$, KS $D$）。 |
+| `p_value` | `Double` | $p$ 値（$[0, 1]$）。 |
+| `dof` | `Double` | 自由度（Welch $t$ 検定では非整数）。 |
+
+### `KMeansResult` & `GmmResult`
+
+クラスタリングおよびガウス混合モデルの結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct KMeansResult {
+  centroids : Array[Array[Double]]
+  labels : Array[Int]
+  inertia : Double
+  n_iter : Int
+}
+
+#derive(@debug.Debug)
+pub struct GmmResult {
+  weights : Array[Double]
+  means : Array[Array[Double]]
+  covariances : Array[@matrix.Matrix]
+  responsibilities : @matrix.Matrix
+  labels : Array[Int]
+  log_likelihood : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+### `KrrModel` & `LogisticModel`（v0.3.0）
+
+学習済みカーネルリッジ回帰およびロジスティック回帰モデルです。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct KrrModel {
+  x_train : @matrix.Matrix
+  dual_coef : Array[Double]
+  kernel : @spatial.KernelKind
+  alpha : Double
+}
+
+#derive(@debug.Debug)
+pub struct LogisticModel {
+  weights : @matrix.Matrix
+  intercepts : Array[Double]
+  n_classes : Int
+  n_features : Int
+  fit_intercept : Bool
+  n_iter : Int
+  converged : Bool
+}
+```
+
+### `StandardScaler`, `MinMaxScaler`, `RobustScaler`（v0.3.0）
+
+特徴量スケーリング変換器です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct StandardScaler {
+  mean : Array[Double]
+  scale : Array[Double]
+}
+
+#derive(@debug.Debug)
+pub struct MinMaxScaler {
+  data_min : Array[Double]
+  data_max : Array[Double]
+  feature_min : Double
+  feature_max : Double
+}
+
+#derive(@debug.Debug)
+pub struct RobustScaler {
+  center : Array[Double]
+  scale : Array[Double]
+}
+```
+
+### `OnlineStats` & `EmaTracker`（v0.3.0）
+
+ストリーミング 1 パス統計アキュムレータです。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OnlineStats {
+  mut n : Int
+  mut mean_val : Double
+  mut m2 : Double
+  mut min_val : Double
+  mut max_val : Double
+}
+
+#derive(@debug.Debug)
+pub struct EmaTracker {
+  alpha : Double
+  mut initialized : Bool
+  mut mean_val : Double
+  mut var_val : Double
+}
+```
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 記述統計・相関
+
+```moonbit
+pub fn mean(xs : Array[Double]) -> Double raise @numeric.NumericError
+pub fn variance(xs : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn std_dev(xs : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn quantile(xs : Array[Double], q : Double) -> Double raise @numeric.NumericError
+pub fn median(xs : Array[Double]) -> Double raise @numeric.NumericError
+pub fn covariance(x : Array[Double], y : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn pearson_r(x : Array[Double], y : Array[Double]) -> Double raise @numeric.NumericError
+pub fn spearman_r(x : Array[Double], y : Array[Double]) -> Double raise @numeric.NumericError
+pub fn cov_matrix(data : @matrix.Matrix, ddof? : Int = 1) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Neumaier 補償和による平均・分散・標準偏差、$O(N)$ Quickselect 線形補間分位点（`quantile`/`median`）、共分散、ピアソン相関、同順位処理付きスピアマン順位相関、および $p \times p$ 標本共分散行列を計算します。
+
+```moonbit
+let mu = @stats.mean([1.0, 2.0, 3.0, 4.0])
+let q75 = @stats.quantile([1.0, 2.0, 3.0, 4.0], 0.75)
+let rho = @stats.spearman_r([1.0, 2.0, 3.0], [10.0, 20.0, 50.0])
+```
+
+---
+
+### 単変量確率分布
+
+#### 正規・Student-$t$・カイ二乗・$F$ 分布
+
+```moonbit
+pub fn normal_pdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn normal_cdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn normal_ppf(p : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn student_t_cdf(t : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn chi2_cdf(x : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn chi2_sf(x : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn f_cdf(x : Double, d1 : Double, d2 : Double) -> Double raise @numeric.NumericError
+```
+
+#### ガンマ・ベータ・ワイブル・対数正規分布
+
+```moonbit
+pub fn gamma_pdf(x : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn gamma_cdf(x : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn gamma_ppf(p : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+
+pub fn beta_pdf(x : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+pub fn beta_cdf(x : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+pub fn beta_ppf(p : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+
+pub fn weibull_pdf(x : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn weibull_cdf(x : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn weibull_ppf(p : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+
+pub fn lognormal_pdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn lognormal_cdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn lognormal_ppf(p : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+```
+
+#### ポアソン・二項分布
+
+```moonbit
+pub fn poisson_pmf(k : Int, lam : Double) -> Double raise @numeric.NumericError
+pub fn poisson_cdf(k : Int, lam : Double) -> Double raise @numeric.NumericError
+pub fn binomial_pmf(k : Int, n : Int, p : Double) -> Double raise @numeric.NumericError
+pub fn binomial_cdf(k : Int, n : Int, p : Double) -> Double raise @numeric.NumericError
+```
+
+```moonbit
+let z95 = @stats.normal_ppf(0.975)
+let p_chi = @stats.chi2_sf(10.0, 4.0)
+let p_pois = @stats.poisson_pmf(3, 2.5)
+```
+
+---
+
+### 多変量対数確率密度（v0.3.0）
+
+```moonbit
+pub fn mvnormal_logpdf(
+  x : Array[Double],
+  mean : Array[Double],
+  cov : @matrix.Matrix,
+) -> Double raise @numeric.NumericError
+
+pub fn dirichlet_logpdf(
+  x : Array[Double],
+  alpha : Array[Double],
+) -> Double raise @numeric.NumericError
+
+pub fn wishart_logpdf(
+  x : @matrix.Matrix,
+  df : Double,
+  scale : @matrix.Matrix,
+) -> Double raise @numeric.NumericError
+
+pub fn mvstudent_t_logpdf(
+  x : Array[Double],
+  mean : Array[Double],
+  scale : @matrix.Matrix,
+  df : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Cholesky 分解を用いた多変量正規 $\mathcal{N}(\mu, \Sigma)$、確率単体上のディリクレ $\operatorname{Dir}(\alpha)$、ウィシャート $W_p(\nu, S)$（$\nu > p - 1$）、および多変量 Student-$t_\nu(\mu, \Sigma)$ の対数確率密度を評価します。
+
+```moonbit
+let cov = @matrix.Matrix::identity(2)
+let lp_norm = @stats.mvnormal_logpdf([0.0, 0.0], [0.0, 0.0], cov)
+let lp_dir = @stats.dirichlet_logpdf([0.2, 0.3, 0.5], [2.0, 2.0, 2.0])
+let lp_w = @stats.wishart_logpdf(cov, 5.0, cov)
+let lp_t = @stats.mvstudent_t_logpdf([0.5, -0.5], [0.0, 0.0], cov, 4.0)
+```
+
+---
+
+### 仮説検定・カーネル密度推定
+
+```moonbit
+pub fn ttest_1samp(x : Array[Double], popmean : Double) -> TestResult raise @numeric.NumericError
+pub fn ttest_ind(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn chi2_test(observed : Array[Double], expected : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn mann_whitney_u(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn ks_2samp(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+
+pub fn kde_1d(
+  samples : Array[Double],
+  eval_xs : Array[Double],
+  bandwidth? : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+1 標本 $t$ 検定、Welch 不等分散 2 標本 $t$ 検定、Pearson カイ二乗適合度検定、連続補正付き Mann–Whitney $U$ 検定、2 標本 Kolmogorov–Smirnov 検定、および Silverman 自動バンド幅付き 1 次元ガウス KDE（`[x - 8.5h, x + 8.5h]` 二分探索高速評価）を提供します。
+
+---
+
+### 回帰・教師あり機械学習モデル
+
+#### `linregress`, `ols`, `ridge`, `lasso`, `elastic_net`, `pls_regression`
+
+```moonbit
+pub fn linregress(x : Array[Double], y : Array[Double]) -> LinRegressResult raise @numeric.NumericError
+pub fn ols(x_design : @matrix.Matrix, y : Array[Double]) -> OlsResult raise @numeric.NumericError
+
+pub fn ridge(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  fit_intercept? : Bool = true,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn lasso(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  fit_intercept? : Bool = true,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn elastic_net(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  l1_ratio? : Double = 0.5,
+  fit_intercept? : Bool = true,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn RegularizedRegressionResult::predict(
+  self : RegularizedRegressionResult,
+  x : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+
+pub fn pls_regression(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  n_components : Int,
+) -> PlsResult raise @numeric.NumericError
+
+pub fn PlsResult::predict(
+  self : PlsResult,
+  x : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+#### `krr_fit` & `KrrModel::predict`（v0.3.0）
+
+```moonbit
+pub fn krr_fit(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  kernel : @spatial.KernelKind,
+  alpha? : Double = 1.0,
+) -> KrrModel raise @numeric.NumericError
+
+pub fn KrrModel::predict(
+  self : KrrModel,
+  x_test : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+任意の `@spatial.KernelKind` に対し $(K + \alpha I) c = y$ を Cholesky 分解（自動 LU フォールバック付き）で解くカーネルリッジ回帰です。
+
+#### `logistic_regression_fit`, `LogisticModel::predict_proba`, `LogisticModel::predict`（v0.3.0）
+
+```moonbit
+pub fn logistic_regression_fit(
+  x : @matrix.Matrix,
+  y : Array[Int],
+  alpha? : Double = 1.0,
+  fit_intercept? : Bool = true,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+) -> LogisticModel raise @numeric.NumericError
+
+pub fn LogisticModel::predict_proba(
+  self : LogisticModel,
+  x : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn LogisticModel::predict(
+  self : LogisticModel,
+  x : @matrix.Matrix,
+) -> Array[Int] raise @numeric.NumericError
+```
+
+解析勾配付き `@optimize.l_bfgs_b` で学習する L2 正則化二値／多クラスソフトマックスロジスティック回帰（クラスラベルは `0 ..< n_classes`）。
+
+```moonbit
+let lr = @stats.logistic_regression_fit(x_train, [0, 0, 1, 1], alpha=0.1)
+let probs = lr.predict_proba(x_test)
+let preds = lr.predict(x_test)
+```
+
+---
+
+### 次元削減・スペクトル分離・クラスタリング
+
+```moonbit
+pub fn pca(data : @matrix.Matrix, n_components? : Int) -> PcaResult raise @numeric.NumericError
+
+pub fn nmf(
+  v : @matrix.Matrix,
+  n_components : Int,
+  max_iter? : Int = 300,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> NmfResult raise @numeric.NumericError
+
+pub fn fast_ica(
+  x : @matrix.Matrix,
+  n_components : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> IcaResult raise @numeric.NumericError
+
+pub fn kmeans(
+  data : Array[Array[Double]],
+  k : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> KMeansResult raise @numeric.NumericError
+
+pub fn KMeansResult::predict(self : KMeansResult, data : Array[Array[Double]]) -> Array[Int] raise @numeric.NumericError
+
+pub fn dbscan(
+  data : Array[Array[Double]],
+  eps : Double,
+  min_samples? : Int = 5,
+) -> Array[Int] raise @numeric.NumericError
+
+pub fn gmm_fit(
+  data : Array[Array[Double]],
+  k : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  reg_covar? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> GmmResult raise @numeric.NumericError
+
+pub fn GmmResult::score_samples(self : GmmResult, data : Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+pub fn GmmResult::predict_proba(self : GmmResult, data : Array[Array[Double]]) -> @matrix.Matrix raise @numeric.NumericError
+pub fn GmmResult::predict(self : GmmResult, data : Array[Array[Double]]) -> Array[Int] raise @numeric.NumericError
+```
+
+`pca`, HALS `nmf`, 対称 `fast_ica`, K-Means++＋Hamerly 加速 `kmeans`, `@spatial.KdTree` 加速 `dbscan`（ノイズ点 `-1`）、およびフル共分散 EM `gmm_fit` を備えます。
+
+---
+
+### 数値安定 ML プリミティブ（v0.3.0）
+
+```moonbit
+pub fn logsumexp(xs : Array[Double]) -> Double
+pub fn softmax(xs : Array[Double]) -> Array[Double]
+pub fn log_softmax(xs : Array[Double]) -> Array[Double]
+pub fn sigmoid(x : Double) -> Double
+pub fn softplus(x : Double) -> Double
+pub fn cross_entropy(logits : Array[Double], target_probs : Array[Double]) -> Double raise @numeric.NumericError
+pub fn kl_divergence(p : Array[Double], q : Array[Double]) -> Double raise @numeric.NumericError
+```
+
+オーバーフロー安全な対数領域集約・活性化関数・情報量損失関数です（空配列の `logsumexp` は `-infinity`、`p[i] > 0 && q[i] == 0` の `kl_divergence` は `+infinity`）。
+
+```moonbit
+let probs = @stats.softmax([2.0, 1.0, 0.1])
+let ce = @stats.cross_entropy([2.0, 1.0, 0.1], [1.0, 0.0, 0.0])
+let kl = @stats.kl_divergence([0.5, 0.5], [0.25, 0.75])
+```
+
+---
+
+### 特徴量スケーラ・交差検証・評価指標（v0.3.0）
+
+#### `StandardScaler`, `MinMaxScaler`, `RobustScaler` メソッド
+
+```moonbit
+pub fn StandardScaler::fit(x : @matrix.Matrix) -> StandardScaler raise @numeric.NumericError
+pub fn StandardScaler::transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::inverse_transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn MinMaxScaler::fit(x : @matrix.Matrix, feature_min? : Double = 0.0, feature_max? : Double = 1.0) -> MinMaxScaler raise @numeric.NumericError
+pub fn MinMaxScaler::transform(self : MinMaxScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn MinMaxScaler::inverse_transform(self : MinMaxScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn RobustScaler::fit(x : @matrix.Matrix) -> RobustScaler raise @numeric.NumericError
+pub fn RobustScaler::transform(self : RobustScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn RobustScaler::inverse_transform(self : RobustScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+#### `kfold_split` & `stratified_kfold_split`
+
+```moonbit
+pub fn kfold_split(
+  n : Int,
+  k : Int,
+  shuffle? : Bool = false,
+  seed? : UInt64 = 42UL,
+) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError
+
+pub fn stratified_kfold_split(
+  labels : Array[Int],
+  k : Int,
+  seed? : UInt64 = 42UL,
+) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError
+```
+
+`k` 分割の `(train_indices, test_indices)` を生成します（`stratified_kfold_split` は各フォールドのクラス比率を維持）。
+
+#### 回帰・分類評価指標
+
+```moonbit
+pub fn r2_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn mae_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn rmse_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn accuracy_score(y_true : Array[Int], y_pred : Array[Int]) -> Double raise @numeric.NumericError
+pub fn f1_score(y_true : Array[Int], y_pred : Array[Int], positive_label? : Int = 1) -> Double raise @numeric.NumericError
+pub fn confusion_matrix(y_true : Array[Int], y_pred : Array[Int], n_classes : Int) -> Array[Array[Int]] raise @numeric.NumericError
+pub fn roc_auc_score(y_true : Array[Int], y_scores : Array[Double]) -> Double raise @numeric.NumericError
+```
+
+```moonbit
+let folds = @stats.stratified_kfold_split([0, 0, 1, 1, 0, 1], 3)
+let f1 = @stats.f1_score([0, 1, 1, 0], [0, 1, 0, 0])
+let cm = @stats.confusion_matrix([0, 1, 2, 1], [0, 2, 2, 1], 3)
+let auc = @stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8])
+```
+
+---
+
+### ストリーミング／オンライン統計（v0.3.0）
+
+#### `OnlineStats` メソッド
+
+```moonbit
+pub fn OnlineStats::new() -> OnlineStats
+pub fn OnlineStats::update(self : OnlineStats, x : Double) -> Unit
+pub fn OnlineStats::count(self : OnlineStats) -> Int
+pub fn OnlineStats::mean(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::variance(self : OnlineStats, ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn OnlineStats::std(self : OnlineStats, ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn OnlineStats::min(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::max(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::merge(self : OnlineStats, other : OnlineStats) -> OnlineStats
+```
+
+#### `EmaTracker` メソッド
+
+```moonbit
+pub fn EmaTracker::new(alpha : Double) -> EmaTracker raise @numeric.NumericError
+pub fn EmaTracker::update(self : EmaTracker, x : Double) -> Unit
+pub fn EmaTracker::mean(self : EmaTracker) -> Double raise @numeric.NumericError
+pub fn EmaTracker::variance(self : EmaTracker) -> Double raise @numeric.NumericError
+pub fn EmaTracker::std(self : EmaTracker) -> Double raise @numeric.NumericError
+```
+
+```moonbit
+let a = @stats.OnlineStats::new()
+let b = @stats.OnlineStats::new()
+a.update(1.0); a.update(3.0)
+b.update(5.0); b.update(7.0)
+let merged = a.merge(b) // mean == 4.0, count == 4
+
+let ema = @stats.EmaTracker::new(0.2)
+ema.update(10.0); ema.update(12.0)
+let m = ema.mean()
+```

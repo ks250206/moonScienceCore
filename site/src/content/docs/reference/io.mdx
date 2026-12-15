@@ -1,37 +1,295 @@
 ---
-title: io — Pure MoonBit NumPy .npy & Scientific CSV/TSV
-description: API reference for ks250206/moonScienceCore/io covering zero-dependency NumPy .npy v1.0/v2.0 binary tensor/matrix encoding & decoding and scientific CSV/TSV parsing & formatting.
+title: io — Scientific CSV/TSV & NumPy .npy Binary I/O
+description: Complete language-reference API documentation for ks250206/moonScienceCore/io covering RFC-4180 CSV/TSV matrix & table parsing/formatting and pure MoonBit NumPy .npy (v1.0/v2.0/v3.0) real and complex binary encoding/decoding.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/io`
 
-The `io` package provides 100% pure MoonBit scientific data serialization with zero C/Python/JS runtime dependencies: byte-exact **NumPy `.npy` v1.0/v2.0** encoding/decoding (compatible with `numpy.save` / `numpy.load`, supporting `<f8`, `>f8`, `<f4`, `>f4`, C-order and Fortran-order) and scientific **CSV/TSV** matrix/table parsing & formatting.
+The `io` package provides zero-FFI scientific data serialization and parsing in pure MoonBit: a single-pass RFC-4180 CSV/TSV parser and formatter for numeric matrices and headered tables (`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`), and a 100% byte-compatible **NumPy `.npy` (v1.0 / v2.0 / v3.0)** binary encoder/decoder for `@tensor.Tensor`, `@matrix.Matrix`, and `@matrix.ComplexMatrix` (`encode_npy_*` / `decode_npy_*`) supporting both C-order and Fortran-order arrays across all targets (WebAssembly, JavaScript, and Native).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit (`Bytes` & `String`) |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C/Python FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Format Compatibility & Parser Details
+
+### CSV / TSV Engine
+
+- **Single-pass scanner:** Avoids intermediate line-splitting allocations; handles `\n` and `\r\n`, blank lines, and comment lines (even with leading whitespace before the `comment` character).
+- **RFC-4180 quoting:** Properly tracks quoted cells (including delimiters and newlines inside double quotes) and unescapes `""` pairs in header names.
+- **Numeric parsing:** Exact single-rounding IEEE-754 fast path for decimals with up to 15 significant digits and exponent in `[-22, 22]`, falling back to `@string.parse_double` for arbitrary precision or extreme exponents. Supports `nan` / `NaN` / `NAN`, `inf` / `Inf` / `INF`, `+inf` / `+Inf` / `+INF`, and `-inf` / `-Inf` / `-INF`.
+
+### NumPy `.npy` Binary Format
+
+| Direction | Supported Versions | Supported `descr` (Dtypes) | Memory Layouts |
+| :--- | :--- | :--- | :--- |
+| **Encode (Real)** | v1.0 (auto v2.0 if header exceeds 65,000 bytes), 64-byte aligned | `<f8` (IEEE-754 little-endian `float64`) | C-contiguous (`fortran_order: False`) |
+| **Encode (Complex)** | v1.0 / v2.0, 64-byte aligned | `<c16` (interleaved little-endian `[re, im]` `float64`) | C-contiguous (`fortran_order: False`) |
+| **Decode (Real)** | v1.0, v2.0, v3.0 | `<f8`, `=f8`, `f8`, `>f8`, `<f4`, `=f4`, `f4`, `>f4`, `<i4`, `=i4`, `i4`, `>i4`, `<i8`, `=i8`, `i8`, `>i8`, `<u4`, `=u4`, `u4`, `<u8`, `=u8`, `u8`, `\|u1`, `<u1`, `u1` | C-order and Fortran-order (auto-transposed to C-order) |
+| **Decode (Complex)** | v1.0, v2.0, v3.0 | `<c16`, `=c16`, `c16`, `>c16`, `<c8`, `=c8`, `c8`, `>c8`, plus automatic promotion of any real dtype above | C-order and Fortran-order |
+
+<Aside type="note">
+To guard against malformed or hostile `.npy` payloads, the decoders enforce a **16 MiB** header-length limit (`16,777,216` bytes) and a **$2^{28}$** (`268,435,456`) element count limit. Scalar 0-D `.npy` shapes `()` are promoted to 1-D shape `[1]` when decoded into `@tensor.Tensor`.
+</Aside>
 
 ## Quick Start
 
 ```moonbit
-fn io_example() -> Unit raise @numeric.NumericError {
-  // NumPy .npy roundtrip (byte-identical with numpy.load / numpy.save)
-  let t = @tensor.Tensor::new([2, 3], [1.25, -2.5, 3.75, 0.0, 42.125, -1.0e-9])
-  let npy_bytes = @io.encode_npy_tensor(t)
-  let decoded = @io.decode_npy_tensor(npy_bytes)
+fn io_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. Parse headered scientific CSV with comments
+  let csv =
+    #|# XRD scan export
+    #|two_theta,intensity
+    #|20.0,125.5
+    #|20.5,412.0
+    #|21.0,98.25
+  let table = @io.parse_csv_table(csv)
+  let tsv = @io.format_csv_matrix(table.data, delimiter="\t", headers=table.headers)
 
-  // Scientific CSV table with comments & headers
-  let csv = "# XRD scan\ntwo_theta,intensity\n20.0, 125.5\n20.5, 340.25\n"
-  let tbl = @io.parse_csv_table(csv)
-  println("decoded shape = \{decoded.shape}, headers = \{tbl.headers}")
+  // 2. Round-trip Matrix & ComplexMatrix via NumPy .npy binary bytes
+  let npy_bytes = @io.encode_npy_matrix(table.data)
+  let restored = @io.decode_npy_matrix(npy_bytes)
+
+  let cm = @matrix.ComplexMatrix::from_real(table.data)
+  let c_bytes = @io.encode_npy_complex_matrix(cm)
+  let cm_restored = @io.decode_npy_complex_matrix(c_bytes)
+
+  println(
+    "headers = \{table.headers}, restored = \{restored.rows()}x\{restored.cols()}, c_bytes = \{c_bytes.length()}",
+  )
+  ignore(tsv)
+  ignore(cm_restored)
 }
 ```
 
-## Reference
+---
 
-| Category | Functions / Types |
-| --- | --- |
-| **NumPy `.npy` Binary** | `encode_npy_tensor(t)` (`<f8`), `decode_npy_tensor(bytes)` (`f8`/`f4`/`i4`/`i8`/`u4`/`u8`/`u1`), `encode_npy_matrix(m)`, `decode_npy_matrix(bytes)`, `encode_npy_complex_matrix(cm)` (`<c16`), `decode_npy_complex_matrix(bytes)` (`c16`/`c8`/real) |
-| **CSV / TSV Tables** | `CsvTable`, `parse_csv_matrix(text, delimiter?, skip_rows?, comment?)`, `parse_csv_table(text, delimiter?, comment?)`, `format_csv_matrix(m, delimiter?, headers?)` |
+## Constants & Errors
+
+This package defines no package-local constants or custom error types. All fallible parsers, formatters, and decoders raise `@numeric.NumericError`.
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `io` |
+| :--- | :--- |
+| `InvalidInput(String)` | Unparseable floating-point token or empty numeric data in `parse_csv_matrix` / `parse_csv_table`; missing magic header (`\x93NUMPY`), unsupported `.npy` version, truncated header/payload, header exceeding 16 MiB, missing/malformed `descr` or `shape`, or unsupported dtype in `decode_npy_*`. |
+| `InvalidDimension(String)` | Inconsistent row column count in `parse_csv_matrix`, row length mismatching header count in `parse_csv_table`, `headers.length() != m.cols()` in `format_csv_matrix`, negative shape dimension or element count exceeding $2^{28}$ in `decode_npy_*`, or non-2D / non-positive shape in `decode_npy_matrix` / `decode_npy_complex_matrix`. |
+
+---
+
+## Complete Types Reference
+
+### `CsvTable`
+
+Parsed tabular dataset pairing column header names with a numeric `@matrix.Matrix` body, returned by `parse_csv_table`.
+
+```moonbit
+#derive(Debug)
+pub struct CsvTable {
+  headers : Array[String]
+  data : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `headers` | `Array[String]` | Unescaped column names parsed from the first non-blank, non-comment line. |
+| `data` | `@matrix.Matrix` | Numeric matrix of shape `(n_rows, headers.length())` containing all subsequent non-blank, non-comment rows. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### CSV / TSV Parsing & Formatting
+
+#### `parse_csv_matrix`
+
+```moonbit
+pub fn parse_csv_matrix(
+  text : String,
+  delimiter? : Char = ',',
+  skip_rows? : Int = 0,
+  comment? : Char = '#',
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Parses delimited numeric text (CSV, TSV, semicolon-separated, etc.) into a `@matrix.Matrix`. Automatically skips empty/whitespace-only lines and lines whose first non-whitespace character matches `comment`, then skips the first `skip_rows` remaining non-comment lines before parsing rectangular numeric rows.
+
+- **Parameters:**
+  - `text`: Input CSV/TSV text.
+  - `delimiter` *(default `','`)*: Field separator character (e.g., `'\t'` for TSV).
+  - `skip_rows` *(default `0`)*: Number of non-blank, non-comment lines (such as a header row) to skip before reading numeric data.
+  - `comment` *(default `'#'`)*: Leading comment marker character.
+- **Returns:** `@matrix.Matrix` of parsed `Double` values.
+- **Raises:** `@numeric.InvalidInput` if no numeric rows are found or any cell fails float parsing; `@numeric.InvalidDimension` if rows have inconsistent column counts.
+
+```moonbit
+let data = "x,y\n1.0,2.5\n3.0,4.5\n"
+let m = @io.parse_csv_matrix(data, skip_rows=1) // 2x2 Matrix
+```
+
+#### `parse_csv_table`
+
+```moonbit
+pub fn parse_csv_table(
+  text : String,
+  delimiter? : Char = ',',
+  comment? : Char = '#',
+) -> CsvTable raise @numeric.NumericError
+```
+
+Parses a delimited text table whose first non-blank, non-comment line contains column headers (supporting RFC-4180 quoted header strings with `""` escape sequences) and whose remaining non-blank, non-comment lines contain numeric rows matching the header column count.
+
+- **Parameters:**
+  - `text`: Input CSV/TSV text with header row.
+  - `delimiter` *(default `','`)*: Field separator character.
+  - `comment` *(default `'#'`)*: Comment line prefix character.
+- **Returns:** `CsvTable` with `headers` and `data`.
+- **Raises:** `@numeric.InvalidInput` if either header or numeric rows are missing, or a numeric cell is invalid; `@numeric.InvalidDimension` if any row length differs from `headers.length()`.
+
+```moonbit
+let tbl = @io.parse_csv_table("t;voltage\n0.0;1.2\n0.1;0.9\n", delimiter=';')
+```
+
+#### `format_csv_matrix`
+
+```moonbit
+pub fn format_csv_matrix(
+  m : @matrix.Matrix,
+  delimiter? : String = ",",
+  headers? : Array[String],
+) -> String raise @numeric.NumericError
+```
+
+Formats a `@matrix.Matrix` into newline-terminated delimited text with an optional header row.
+
+- **Parameters:**
+  - `m`: Matrix to serialize.
+  - `delimiter` *(default `","`)*: Separator string inserted between columns (e.g. `"\t"`, `", "`).
+  - `headers` *(optional)*: Optional column names; when provided, `headers.length()` must equal `m.cols()`.
+- **Returns:** Formatted CSV/TSV string ending with `'\n'`.
+- **Raises:** `@numeric.InvalidDimension` if `headers` is `Some(h)` and `h.length() != m.cols()`.
+
+```moonbit
+let m = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let out = @io.format_csv_matrix(m, headers=["a", "b"])
+```
+
+---
+
+### NumPy `.npy` Binary Encoding
+
+#### `encode_npy_tensor`
+
+```moonbit
+pub fn encode_npy_tensor(t : @tensor.Tensor) -> Bytes
+```
+
+Encodes an N-dimensional `@tensor.Tensor` into NumPy `.npy` binary bytes (format v1.0, automatically upgrading to v2.0 if the header exceeds 65,000 bytes; 64-byte aligned) with `descr: '<f8'` (little-endian IEEE-754 `float64`) and `fortran_order: False`. Directly readable by Python's `numpy.load`.
+
+```moonbit
+let t = @tensor.Tensor::new([2, 3, 4], Array::make(24, 1.0))
+let bytes = @io.encode_npy_tensor(t)
+```
+
+#### `encode_npy_matrix`
+
+```moonbit
+pub fn encode_npy_matrix(m : @matrix.Matrix) -> Bytes
+```
+
+Encodes a 2D `@matrix.Matrix` of shape `(m.rows(), m.cols())` directly into NumPy `.npy` binary bytes (`descr: '<f8'`, C-contiguous).
+
+```moonbit
+let m = @matrix.Matrix::eye(4)
+let bytes = @io.encode_npy_matrix(m)
+```
+
+#### `encode_npy_complex_matrix`
+
+```moonbit
+pub fn encode_npy_complex_matrix(m : @matrix.ComplexMatrix) -> Bytes
+```
+
+Encodes a 2D `@matrix.ComplexMatrix` into NumPy `.npy` v1.0/v2.0 binary bytes with `descr: '<c16'` (interleaved little-endian IEEE-754 `[re, im]` `float64` pairs, C-contiguous), 100% compatible with `numpy.load` as `complex128`.
+
+```moonbit
+let cm = @matrix.ComplexMatrix::zeros(3, 3)
+let bytes = @io.encode_npy_complex_matrix(cm)
+```
+
+---
+
+### NumPy `.npy` Binary Decoding
+
+#### `decode_npy_tensor`
+
+```moonbit
+pub fn decode_npy_tensor(data : Bytes) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+Decodes NumPy `.npy` (v1.0, v2.0, or v3.0) binary bytes into a C-contiguous `@tensor.Tensor` of `Double` elements. Supports float64 (`<f8`, `=f8`, `f8`, `>f8`), float32 (`<f4`, `=f4`, `f4`, `>f4`), int32 (`<i4`, `=i4`, `i4`, `>i4`), int64 (`<i8`, `=i8`, `i8`, `>i8`), uint32 (`<u4`, `=u4`, `u4`), uint64 (`<u8`, `=u8`, `u8`), and uint8 (`|u1`, `<u1`, `u1`), converting Fortran-order payloads into C-order automatically.
+
+- **Parameters:** `data` — raw `.npy` byte buffer.
+- **Returns:** C-contiguous `@tensor.Tensor` (scalar `()` arrays are returned with shape `[1]`).
+- **Raises:** `@numeric.InvalidInput` on truncated input, bad magic bytes, unsupported version, malformed header, header `> 16 MiB`, unsupported dtype, or truncated payload; `@numeric.InvalidDimension` on negative dimensions or element count `> 268435456`.
+
+```moonbit
+let t = @io.decode_npy_tensor(bytes)
+println("shape = \{t.shape}")
+```
+
+#### `decode_npy_matrix`
+
+```moonbit
+pub fn decode_npy_matrix(data : Bytes) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Decodes a 2D real NumPy `.npy` buffer directly into a `@matrix.Matrix` by invoking `decode_npy_tensor(data)` followed by `.to_matrix()`.
+
+- **Parameters:** `data` — raw 2D `.npy` byte buffer.
+- **Returns:** `@matrix.Matrix`.
+- **Raises:** `@numeric.InvalidInput` (from `decode_npy_tensor`) or `@numeric.InvalidDimension` if the decoded tensor is not 2-dimensional.
+
+```moonbit
+let m = @io.decode_npy_matrix(bytes)
+```
+
+#### `decode_npy_complex_matrix`
+
+```moonbit
+pub fn decode_npy_complex_matrix(
+  data : Bytes,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+Decodes a 2D complex NumPy `.npy` buffer (`<c16`, `=c16`, `c16`, `>c16`, `<c8`, `=c8`, `c8`, `>c8`, both C-order and Fortran-order) into a `@matrix.ComplexMatrix`. If the file's dtype is a supported real numeric dtype (such as `<f8` or `<f4`), automatically decodes via `decode_npy_matrix` and promotes the result with `@matrix.ComplexMatrix::from_real`.
+
+- **Parameters:** `data` — raw 2D complex or real `.npy` byte buffer.
+- **Returns:** `@matrix.ComplexMatrix`.
+- **Raises:** `@numeric.InvalidInput` on malformed/truncated `.npy` stream or unsupported dtype; `@numeric.InvalidDimension` if the array is not 2D, has non-positive dimensions, or exceeds `268435456` elements.
+
+```moonbit
+let cm = @io.decode_npy_complex_matrix(c_bytes)
+```

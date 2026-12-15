@@ -1,37 +1,318 @@
 ---
-title: geometry — クォータニオン・回転・座標変換
-description: ks250206/moonScienceCore/geometry の API リファレンス。単位クォータニオン（SLERP・Shepperd 変換）、Rodrigues 回転行列、Transform3D、球面/円筒座標変換。
+title: geometry — クォータニオン・3D 変換・座標系変換
+description: ks250206/moonScienceCore/geometry パッケージの完全 API リファレンス。単位クォータニオン（ハミルトン積・Shepperd 行列変換・SLERP）、ロドリゲス回転、3D 剛体・アフィン変換 Transform3D、球面・円筒座標変換。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/geometry`
 
-`geometry` パッケージは、`@vector.Vec3`・`@matrix.Mat3` 上に構築された 3D 姿勢・座標変換プリミティブ（単位クォータニオン、SLERP 球面線形補間、Rodrigues 回転行列、剛体/アフィン変換 `Transform3D`、球面・円筒座標変換）を提供します。
+`ks250206/moonScienceCore/geometry` は、`@vector.Vec3` および `@matrix.Mat3` 上に構築された 3 次元回転・座標変換プリミティブを提供します。ハミルトン積・軸角／ZYX オイラー角生成・**Shepperd 法による数値安定な回転行列変換**・最短経路 **SLERP** 補間を備えた **クォータニオン**（`Quaternion`）、**ロドリゲス回転行列**、**3D 剛体・アフィン変換**（`Transform3D`）、および双方向の **球面座標・円筒座標変換** を収録しています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム概要
+
+- **単位クォータニオン回転:** 単位軸 $\hat{u}$ まわりの角度 $\theta$ 回転は
+  $$
+  q = \cos\frac{\theta}{2} + \sin\frac{\theta}{2}\,\left(u_x i + u_y j + u_z k\right), \qquad \|q\| = 1
+  $$
+  で表されます。`rotate_vec3` は行列を生成せず外積恒等式（$t = 2(\mathbf{u} \times v)$, $v' = v + wt + \mathbf{u} \times t$）で直接回転を適用します。
+- **Shepperd 法（`from_rotation_matrix`）:** $\{\operatorname{tr}(R), R_{00}, R_{11}, R_{22}\}$ の最大対角成分をピボットに選ぶことで $\theta \approx \pi$ 近傍での微小除算による数値不安定性を回避し、結果を正規化します。
+- **最短経路 SLERP:** 内積 $q_0 \cdot q_1 < 0$ のとき $q_1 \leftarrow -q_1$ と反転して $S^3$ 上の最短測地線を選択し、$|q_0 \cdot q_1| > 0.9995$ の近接姿勢では正規化線形補間（NLERP）へ切り替えて $0/0$ 特異点を防ぎます。
+- **剛体・アフィン変換（`Transform3D`）:** $T(x) = A x + b$ の合成と逆変換は
+  $$
+  (T_1 \circ T_2)(x) = (A_1 A_2)x + (A_1 b_2 + b_1), \qquad T^{-1}(x) = A^{-1}x - A^{-1}b
+  $$
+  で与えられます。
+- **物理規約の曲線座標:**
+  - 球面座標 $(r, \theta, \phi)$: $+z$ 軸からの極角 $\theta \in [0, \pi]$、$xy$ 平面の方位角 $\phi \in (-\pi, \pi]$ を用い、$(r\sin\theta\cos\phi,\; r\sin\theta\sin\phi,\; r\cos\theta)$。
+  - 円筒座標 $(\rho, \phi, z)$: 動径 $\rho = \sqrt{x^2 + y^2}$、方位角 $\phi = \operatorname{atan2}(y, x)$、高さ $z$。
 
 ## クイックスタート
 
 ```moonbit
-fn geometry_example() -> Unit raise @numeric.NumericError {
+fn geometry_demo() -> Unit raise @numeric.NumericError {
+  // 1. クォータニオンで Z 軸まわりに 90 度回転
   let q = @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_z(), @numeric.PI * 0.5)
-  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // ~= (0, 1, 0)
-  let mid_q = @geometry.Quaternion::identity().slerp(q, 0.5)
-  let tf = @geometry.Transform3D::from_rotation_translation(mid_q, @vector.Vec3::new(1.0, 2.0, 3.0))
-  let p = tf.apply(rotated)
-  println("p = (\{p.x}, \{p.y}, \{p.z})")
+  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // 約 (0, 1, 0)
+
+  // 2. SLERP による中間姿勢（Z 軸まわり 45 度）
+  let half = @geometry.Quaternion::identity().slerp(q, 0.5)
+
+  // 3. 3D 剛体変換とその逆変換
+  let tf = @geometry.Transform3D::from_rotation_translation(
+    q,
+    @vector.Vec3::new(1.0, 2.0, 3.0),
+  )
+  let p = @vector.Vec3::new(4.0, 0.0, 0.0)
+  let back = tf.inverse().apply(tf.apply(p)) // 約 p
+
+  // 4. 球面座標の往復変換
+  let (r, theta, phi) = @geometry.cartesian_to_spherical(p)
+  let p2 = @geometry.spherical_to_cartesian(r, theta, phi)
+
+  println("rotated=\{rotated}, half=\{half}, back=\{back}, p2=\{p2}")
 }
 ```
 
 ---
 
-## 型・関数一覧
+## 定数・エラー型
 
-| シンボル | 説明 |
-| --- | --- |
-| **`Quaternion`** | `new`, `identity`, `norm`, `normalize`, `conj`, `inv`, `Mul`（Hamilton 積）, `from_axis_angle`, `from_euler_zyx`, `from_rotation_matrix`（Shepperd 法）, `to_rotation_matrix`, `rotate_vec3`, `slerp` |
-| **`Transform3D`** | `identity`, `from_rotation_translation`, `apply`, `compose`, `inverse`（$x' = A x + t$） |
-| **回転・座標変換** | `rodrigues_rotation(axis, angle)`, `spherical_to_cartesian`, `cartesian_to_spherical`, `cylindrical_to_cartesian`, `cartesian_to_cylindrical` |
+本パッケージに独自の定数・エラー型はありません。ゼロクォータニオンやゼロ回転軸の正規化で `@numeric.InvalidInput`、特異な `linear` 行列を持つ `Transform3D` の逆変換で `@numeric.SingularMatrix` を送出します。
+
+---
+
+## 型リファレンス
+
+### `Quaternion`
+
+3D 回転・姿勢表現のための 4 成分クォータニオン $q = w + xi + yj + zk$ です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Quaternion {
+  w : Double
+  x : Double
+  y : Double
+  z : Double
+}
+pub impl Mul for Quaternion
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `w` | `Double` | スカラー（実）成分。 |
+| `x` | `Double` | 虚数 $i$ 成分。 |
+| `y` | `Double` | 虚数 $j$ 成分。 |
+| `z` | `Double` | 虚数 $k$ 成分。 |
+
+#### 実装トレイト・演算子
+
+| トレイト / 演算子 | 意味 |
+| :--- | :--- |
+| `Mul`（`*`） | ハミルトン積 $q_1 q_2$（回転合成では $q_2$ を適用した後に $q_1$ を適用）。 |
+| `Eq`（`==`, `!=`） | 厳密な成分一致判定（$q$ と $-q$ は同一の 3D 回転を表しますが、成分としては異なる点に注意）。 |
+| `@debug.Debug` | 構造的デバッグ出力。 |
+
+### `Transform3D`
+
+3 次元の剛体変換・アフィン変換 $x' = \text{linear} \cdot x + \text{translation}$ を表します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Transform3D {
+  linear : @matrix.Mat3
+  translation : @vector.Vec3
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `linear` | `@matrix.Mat3` | 3×3 線形変換部（回転・反転・せん断・拡大縮小）。 |
+| `translation` | `@vector.Vec3` | 線形変換後に加算される 3D 並進ベクトル。 |
+
+`Eq` および `@debug.Debug` を実装します。
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### `Quaternion` コンストラクタ・変換
+
+#### `Quaternion::new` / `Quaternion::identity`
+
+```moonbit
+pub fn Quaternion::new(w : Double, x : Double, y : Double, z : Double) -> Quaternion
+pub fn Quaternion::identity() -> Quaternion
+```
+
+`{ w, x, y, z }` または恒等回転 `(1, 0, 0, 0)` を生成します。
+
+#### `Quaternion::from_axis_angle`
+
+```moonbit
+pub fn Quaternion::from_axis_angle(
+  axis : @vector.Vec3,
+  angle : Double,
+) -> Quaternion raise @numeric.NumericError
+```
+
+回転軸 `axis`（自動正規化）まわりに右手系で `angle` ラジアン回転する単位クォータニオンを生成します。`axis` がゼロベクトルの場合は `@numeric.InvalidInput` を送出します。
+
+#### `Quaternion::from_euler_zyx`
+
+```moonbit
+pub fn Quaternion::from_euler_zyx(yaw : Double, pitch : Double, roll : Double) -> Quaternion
+```
+
+内在 Z–Y–X オイラー角（ラジアン：`yaw` = $Z$ 軸、`pitch` = $Y$ 軸、`roll` = $X$ 軸）から単位クォータニオン $q_z(\text{yaw})\,q_y(\text{pitch})\,q_x(\text{roll})$ を生成します。
+
+#### `Quaternion::from_rotation_matrix`
+
+```moonbit
+pub fn Quaternion::from_rotation_matrix(
+  m : @matrix.Mat3,
+) -> Quaternion raise @numeric.NumericError
+```
+
+固有回転行列 `m`（$\det(m) = +1$, $m^T m = I$）から Shepperd 法により単位クォータニオンを生成し正規化します。退化入力でゼロノルムとなった場合は `@numeric.InvalidInput` を送出します。
+
+#### `Quaternion::to_rotation_matrix`
+
+```moonbit
+pub fn Quaternion::to_rotation_matrix(
+  self : Quaternion,
+) -> @matrix.Mat3 raise @numeric.NumericError
+```
+
+`self` を正規化した上で等価な 3×3 回転行列 `@matrix.Mat3` へ変換します。ゼロクォータニオンで `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let q1 = @geometry.Quaternion::from_euler_zyx(@numeric.PI * 0.5, 0.0, 0.0)
+let r = q1.to_rotation_matrix()
+let q2 = @geometry.Quaternion::from_rotation_matrix(r)
+```
+
+---
+
+### `Quaternion` 代数演算・回転適用・補間
+
+#### `Quaternion::norm` / `Quaternion::normalize` / `Quaternion::conj` / `Quaternion::inv`
+
+```moonbit
+pub fn Quaternion::norm(self : Quaternion) -> Double
+pub fn Quaternion::normalize(self : Quaternion) -> Quaternion raise @numeric.NumericError
+pub fn Quaternion::conj(self : Quaternion) -> Quaternion
+pub fn Quaternion::inv(self : Quaternion) -> Quaternion raise @numeric.NumericError
+```
+
+- `norm`: ユークリッドノルム $\sqrt{w^2 + x^2 + y^2 + z^2}$。
+- `normalize`: 単位クォータニオン $q / \|q\|$（ゼロで `@numeric.InvalidInput`）。
+- `conj`: 共役 $w - xi - yj - zk$（単位クォータニオンでは逆元に一致）。
+- `inv`: 乗法逆元 $\bar{q} / \|q\|^2$（ゼロで `@numeric.InvalidInput`）。
+
+#### `Quaternion::rotate_vec3`
+
+```moonbit
+pub fn Quaternion::rotate_vec3(
+  self : Quaternion,
+  v : @vector.Vec3,
+) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+`self` を正規化し、3D ベクトル `v` を回転した結果を返します。ゼロクォータニオンで `@numeric.InvalidInput` を送出します。
+
+#### `Quaternion::slerp`
+
+```moonbit
+pub fn Quaternion::slerp(
+  self : Quaternion,
+  other : Quaternion,
+  t : Double,
+) -> Quaternion raise @numeric.NumericError
+```
+
+`self`（`t = 0.0`）から `other`（`t = 1.0`）への最短経路球面線形補間（SLERP）を計算します。両端を正規化し、内積が負なら符号反転し、$|q_0 \cdot q_1| > 0.9995$ では正規化線形補間へフォールバックします。いずれかがゼロクォータニオンの場合は `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let qa = @geometry.Quaternion::identity()
+let qb = @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_y(), @numeric.PI * 0.5)
+let qm = qa.slerp(qb, 0.5)
+let v = qm.rotate_vec3(@vector.Vec3::unit_x()) // Y 軸まわりに 45 度回転
+let id = qb * qb.inv() // 恒等クォータニオン
+```
+
+---
+
+### ロドリゲス回転・`Transform3D` メソッド
+
+#### `rodrigues_rotation`
+
+```moonbit
+pub fn rodrigues_rotation(
+  axis : @vector.Vec3,
+  angle : Double,
+) -> @matrix.Mat3 raise @numeric.NumericError
+```
+
+軸 `axis` まわりに `angle` ラジアン回転する 3×3 回転行列を返します（`Quaternion::from_axis_angle(axis, angle).to_rotation_matrix()` と等価）。ゼロ軸で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let rot_x = @geometry.rodrigues_rotation(@vector.Vec3::unit_x(), @numeric.PI * 0.5)
+let v = rot_x.mul_vec3(@vector.Vec3::unit_y()) // 約 (0, 0, 1)
+```
+
+#### `Transform3D::identity` / `Transform3D::from_rotation_translation`
+
+```moonbit
+pub fn Transform3D::identity() -> Transform3D
+pub fn Transform3D::from_rotation_translation(
+  q : Quaternion,
+  translation : @vector.Vec3,
+) -> Transform3D raise @numeric.NumericError
+```
+
+恒等変換（$I_3, \mathbf{0}$）または回転クォータニオン `q` と並進 `translation` からの剛体変換を生成します。`q` がゼロの場合は `@numeric.InvalidInput` を送出します。
+
+#### `Transform3D::apply` / `Transform3D::compose` / `Transform3D::inverse`
+
+```moonbit
+pub fn Transform3D::apply(self : Transform3D, p : @vector.Vec3) -> @vector.Vec3
+pub fn Transform3D::compose(self : Transform3D, other : Transform3D) -> Transform3D
+pub fn Transform3D::inverse(self : Transform3D) -> Transform3D raise @numeric.NumericError
+```
+
+- `apply`: `self.linear.mul_vec3(p) + self.translation` を計算します。
+- `compose`: `(a.compose(b)).apply(p) == a.apply(b.apply(p))` となる合成変換 $T_{\text{self}} \circ T_{\text{other}}$ を返します。
+- `inverse`: 逆変換 $T^{-1}(x) = A^{-1}x - A^{-1}b$ を返します（`linear` が特異な場合は `@numeric.SingularMatrix`）。
+
+```moonbit
+let t1 = @geometry.Transform3D::from_rotation_translation(
+  @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_z(), @numeric.PI * 0.5),
+  @vector.Vec3::new(0.0, 1.0, 0.0),
+)
+let t2 = @geometry.Transform3D::{
+  linear: @matrix.Mat3::diag(2.0, 2.0, 2.0),
+  translation: @vector.Vec3::new(1.0, 0.0, 0.0),
+}
+let combined = t1.compose(t2)
+let inv = combined.inverse()
+```
+
+---
+
+### 座標系変換
+
+#### `spherical_to_cartesian` / `cartesian_to_spherical`
+
+```moonbit
+pub fn spherical_to_cartesian(r : Double, theta : Double, phi : Double) -> @vector.Vec3
+pub fn cartesian_to_spherical(v : @vector.Vec3) -> (Double, Double, Double)
+```
+
+物理規約の球面座標 `(r, theta, phi)`（`theta`: $+z$ からの極角 $[0, \pi]$、`phi`: 方位角 $(-\pi, \pi]$）と直交座標 `@vector.Vec3` を相互変換します。原点（`r == 0.0`）では `cartesian_to_spherical` は `(0.0, 0.0, 0.0)` を返します。
+
+#### `cylindrical_to_cartesian` / `cartesian_to_cylindrical`
+
+```moonbit
+pub fn cylindrical_to_cartesian(rho : Double, phi : Double, z : Double) -> @vector.Vec3
+pub fn cartesian_to_cylindrical(v : @vector.Vec3) -> (Double, Double, Double)
+```
+
+円筒座標 `(rho, phi, z)`（`rho = hypot(x, y)`, `phi = atan2(y, x)`）と直交座標 `@vector.Vec3` を相互変換します。
+
+```moonbit
+let p = @geometry.spherical_to_cartesian(2.0, @numeric.PI * 0.5, @numeric.PI * 0.5) // 約 (0, 2, 0)
+let (r, theta, phi) = @geometry.cartesian_to_spherical(p)
+let (rho, az, z) = @geometry.cartesian_to_cylindrical(p) // (2.0, pi/2, 0.0)
+let p_back = @geometry.cylindrical_to_cartesian(rho, az, z)
+```

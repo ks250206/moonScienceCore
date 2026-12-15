@@ -1,38 +1,495 @@
 ---
-title: random — Xoshiro256**, Distributions, LHS & Sobol
-description: API reference for ks250206/moonScienceCore/random covering deterministic Xoshiro256** PRNG, continuous/discrete distributions, Latin Hypercube Sampling, and Sobol quasi-random sequences.
+title: random — Xoshiro256**, Distributions, Multivariate Samplers, LHS & Sobol
+description: Complete API reference for ks250206/moonScienceCore/random covering deterministic SplitMix64-seeded Xoshiro256** PRNG, univariate continuous/discrete distributions, multivariate Normal/Dirichlet/Wishart samplers, Latin Hypercube Sampling (LHS), and 32-bit Gray-code Sobol quasi-random sequences.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/random`
 
-The `random` package implements reproducible scientific random number generation: SplitMix64-seeded **Xoshiro256\*\***, Box–Muller normal, Marsaglia–Tsang Gamma/Beta, Exponential, Poisson, Bernoulli, Fisher–Yates shuffle, **Latin Hypercube Sampling (LHS)**, and 32-bit Gray-code **Sobol low-discrepancy sequences** (Joe–Kuo direction numbers up to 10D).
+The `random` package provides reproducible, bit-exact scientific random and quasi-random sampling across all MoonBit compilation targets. It implements a SplitMix64-seeded **Xoshiro256\*\*** pseudorandom number generator, 53-bit uniform variates, **Box–Muller** normal sampling (with cached spare variate), **Marsaglia–Tsang** Gamma and Beta variates, Exponential, Poisson, and Bernoulli samplers, Fisher–Yates in-place shuffling, **multivariate** distributions (Multivariate Normal via Cholesky, Dirichlet with small-$\alpha$ underflow protection, and Wishart via Bartlett decomposition), **Latin Hypercube Sampling (LHS)**, and 32-bit Gray-code **Sobol low-discrepancy sequences** (Joe–Kuo direction numbers up to 10 dimensions).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit, deterministic across all targets |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, bit-exact reproducibility) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Notes
+
+- **PRNG Core (`Xoshiro256**`)**: Seeded from a single 64-bit integer via four steps of SplitMix64 (`0x9e3779b97f4a7c15`). Period $2^{256} - 1$. Floating-point uniform variates use the top 53 bits multiplied by $2^{-53}$, yielding uniform draws in $[0, 1)$ with full IEEE-754 double mantissa precision.
+- **Univariate Distributions**:
+  - **Normal**: Box–Muller transform generating independent pairs $(Z_1, Z_2) \sim \mathcal{N}(0, 1)$ with the second variate cached in `spare_normal`.
+  - **Gamma**: Marsaglia–Tsang rejection method for shape $k \ge 1$, extended to $0 < k < 1$ via $G(k) = G(k+1) \cdot U^{1/k}$.
+  - **Poisson**: Exact Knuth product algorithm for $\lambda < 30$ and rounded Gaussian approximation for $\lambda \ge 30$.
+- **Multivariate Distributions**:
+  - **Multivariate Normal**: $\mathbf{x} = \boldsymbol{\mu} + L\mathbf{z}$ where $\Sigma = L L^\top$ is the Cholesky factor and $\mathbf{z} \sim \mathcal{N}(\mathbf{0}, I_d)$.
+  - **Dirichlet**: $X_i = Y_i / \sum_j Y_j$ with $Y_i \sim \operatorname{Gamma}(\alpha_i, 1)$, falling back to log-space sampling $\ln(U_i)/\alpha_i$ when all $\alpha_i$ are so small that $Y_i$ underflows to zero.
+  - **Wishart** $W_p(\nu, V)$: Bartlett decomposition $W = L A A^\top L^\top$ where $V = L L^\top$, $A_{ii} \sim \sqrt{\chi^2_{\nu - i}}$, and $A_{ij} \sim \mathcal{N}(0, 1)$ for $i > j$, explicitly symmetrized.
+- **Quasi-Monte Carlo**:
+  - **LHS**: Divides each axis into $N$ equal strata $[i/N, (i+1)/N)$, randomly permutes stratum indices per dimension, and jitters within each stratum.
+  - **Sobol Sequence**: 32-bit Gray-code recurrence $x_{n} = x_{n-1} \oplus v_{c(n-1)}$ where $c(k)$ is the index of the rightmost zero bit of $k$, using Joe–Kuo primitive polynomials and direction numbers for $1 \le d \le 10$.
 
 ## Quick Start
 
 ```moonbit
-fn random_example() -> Unit raise @numeric.NumericError {
+fn random_quickstart() -> Unit raise @numeric.NumericError {
   let rng = @random.Rng::new(42UL)
-  let samples = rng.normal_array(1000, mean=0.0, std=1.0)
-  let lhs = @random.latin_hypercube(32, 3, rng)
-  let sobol = @random.SobolSeq::new(2)
-  let qmc = sobol.take(512)
-  println("normal = \{samples.length()}, lhs = \{lhs.length()}, sobol = \{qmc.length()}")
+
+  // Univariate distributions
+  let normals = rng.normal_array(1000, mean=5.0, std=2.0)
+  let g = rng.gamma(2.5, scale=1.0)
+  let k = rng.poisson(4.2)
+
+  // Multivariate Normal, Dirichlet, and Wishart
+  let cov = @matrix.Matrix::from_rows([[1.0, 0.6], [0.6, 2.0]])
+  let mv = rng.mvnormal([0.0, 1.0], cov)
+  let probs = rng.dirichlet([2.0, 5.0, 3.0])
+  let wishart_mat = rng.wishart(6.0, cov)
+
+  // Experimental design & Quasi-Monte Carlo
+  let lhs_pts = @random.latin_hypercube(32, 3, rng)
+  let sobol = @random.SobolSeq::new(4)
+  let qmc_pts = sobol.take(256)
+
+  println(
+    "normals=\{normals.length()}, gamma=\{g}, poisson=\{k}, mv=\{mv}, dir=\{probs}, W00=\{wishart_mat.get(0, 0)}, lhs=\{lhs_pts.length()}, sobol=\{qmc_pts.length()}",
+  )
 }
 ```
 
-## Reference
+---
 
-| Type / Function | Description |
-| --- | --- |
-| `Rng::new(seed)` | Seeded Xoshiro256\*\* generator. |
-| `uniform`, `uniform_range`, `int_range`, `uniform_array` | Uniform variates with 53-bit mantissa precision. |
-| `normal`, `normal_array`, `exponential`, `gamma`, `beta`, `poisson`, `bernoulli` | Standard scientific probability distributions. |
-| `shuffle` | In-place Fisher–Yates permutation. |
-| `latin_hypercube(n_samples, dim, rng)` | Stratified LHS design in $[0, 1)^d$. |
-| `SobolSeq::new(dim)` / `next()` / `take(n)` | Low-discrepancy Sobol quasi-Monte Carlo sequence ($1 \le d \le 10$). |
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError` from `ks250206/moonScienceCore/numeric`:
+
+| Variant | Cause in `random` |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | Invalid interval bounds (`low >= high` in `uniform_range` or `int_range`), or non-positive `n_samples` / `dim` in `latin_hypercube`. |
+| `@numeric.OutOfRange(String)` | Out-of-domain distribution parameters (`rate <= 0`, `shape <= 0`, `scale <= 0`, `lam < 0`, `p` outside `[0, 1]`, non-positive/non-finite Dirichlet `alpha`, Wishart `df <= p - 1` or non-finite, or Sobol `dim` outside `[1, 10]`). |
+| `@numeric.InvalidDimension(String)` | Empty or mismatched dimensions in `mvnormal`, `mvnormal_from_chol`, `dirichlet`, or `wishart`. |
+| `@numeric.NotPositiveDefinite(String)` | Raised via `@linalg.cholesky` when `cov` in `mvnormal` or `scale` in `wishart` is not symmetric positive-definite. |
+
+---
+
+## Complete Types Reference
+
+### `Rng`
+
+Seeded deterministic Xoshiro256\*\* PRNG with a cached Box–Muller spare standard normal variate.
+
+```moonbit
+pub struct Rng {
+  mut s0 : UInt64
+  mut s1 : UInt64
+  mut s2 : UInt64
+  mut s3 : UInt64
+  mut spare_normal : Double?
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `s0`, `s1`, `s2`, `s3` | `UInt64` | 256-bit internal state of the Xoshiro256\*\* generator (initialized via SplitMix64). |
+| `spare_normal` | `Double?` | Cached second standard normal variate $\mathcal{N}(0, 1)$ produced by the Box–Muller transform. |
+
+### `SobolSeq`
+
+Stateful 32-bit Gray-code Sobol low-discrepancy sequence generator supporting dimensions $1 \le d \le 10$.
+
+```moonbit
+pub struct SobolSeq {
+  dim : Int
+  mut index : UInt
+  x : FixedArray[UInt]
+  v : Array[FixedArray[UInt]]
+  // private fields
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `dim` | `Int` | Dimensionality of the generated points ($1 \le \text{dim} \le 10$). |
+| `index` | `UInt` | Current 0-based Gray-code sequence index. |
+| `x` | `FixedArray[UInt]` | Current 32-bit unsigned integer coordinate vector (divided by $2^{32}$ on output). |
+| `v` | `Array[FixedArray[UInt]]` | Direction numbers `v[d][i]` (32 direction numbers per dimension `d`). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### PRNG Construction & Raw / Uniform Variates
+
+#### `Rng::new`
+
+```moonbit
+pub fn Rng::new(seed : UInt64) -> Rng
+```
+
+Creates a new deterministic `Rng` seeded from `seed` via four SplitMix64 mixing rounds. Any 64-bit seed (including `0UL`) produces a well-mixed non-zero initial state.
+
+```moonbit
+let rng = @random.Rng::new(12345UL)
+```
+
+#### `Rng::next_u64`
+
+```moonbit
+pub fn Rng::next_u64(self : Rng) -> UInt64
+```
+
+Advances the Xoshiro256\*\* state and returns the next uniformly distributed 64-bit unsigned integer.
+
+```moonbit
+let raw = rng.next_u64()
+```
+
+#### `Rng::uniform`
+
+```moonbit
+pub fn Rng::uniform(self : Rng) -> Double
+```
+
+Returns a uniform floating-point variate in $[0.0, 1.0)$ with full 53-bit mantissa precision (`(next_u64() >> 11) * 2^-53`).
+
+```moonbit
+let u = rng.uniform()
+```
+
+#### `Rng::uniform_range`
+
+```moonbit
+pub fn Rng::uniform_range(
+  self : Rng,
+  low : Double,
+  high : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Returns a uniform floating-point variate in $[\text{low}, \text{high})$.
+
+- **Raises:** `@numeric.InvalidInput` if `low >= high`.
+
+```moonbit
+let x = rng.uniform_range(-2.5, 7.5)
+```
+
+#### `Rng::int_range`
+
+```moonbit
+pub fn Rng::int_range(
+  self : Rng,
+  low : Int,
+  high : Int,
+) -> Int raise @numeric.NumericError
+```
+
+Returns a uniform integer in the half-open interval $[\text{low}, \text{high})$.
+
+- **Raises:** `@numeric.InvalidInput` if `low >= high`.
+
+```moonbit
+let die = rng.int_range(1, 7) // 1..=6
+```
+
+#### `Rng::uniform_array`
+
+```moonbit
+pub fn Rng::uniform_array(self : Rng, n : Int) -> Array[Double]
+```
+
+Generates an array of `n` independent uniform variates in $[0.0, 1.0)$. Returns `[]` if `n <= 0`.
+
+```moonbit
+let us = rng.uniform_array(100)
+```
+
+---
+
+### Univariate Continuous & Discrete Distributions
+
+#### `Rng::normal`
+
+```moonbit
+pub fn Rng::normal(
+  self : Rng,
+  mean? : Double = 0.0,
+  std? : Double = 1.0,
+) -> Double
+```
+
+Draws a Gaussian variate $X \sim \mathcal{N}(\text{mean}, \text{std}^2)$ using the Box–Muller transform (caching the spare variate for the next call).
+
+```moonbit
+let z = rng.normal()
+let x = rng.normal(mean=10.0, std=0.5)
+```
+
+#### `Rng::normal_array`
+
+```moonbit
+pub fn Rng::normal_array(
+  self : Rng,
+  n : Int,
+  mean? : Double = 0.0,
+  std? : Double = 1.0,
+) -> Array[Double]
+```
+
+Generates `n` independent Gaussian variates $\mathcal{N}(\text{mean}, \text{std}^2)$ in a tight paired Box–Muller loop, consuming any cached `spare_normal` first and storing any leftover variate for odd `n`. Returns `[]` if `n <= 0`.
+
+```moonbit
+let noise = rng.normal_array(500, mean=0.0, std=0.1)
+```
+
+#### `Rng::exponential`
+
+```moonbit
+pub fn Rng::exponential(
+  self : Rng,
+  rate? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+Draws from the exponential distribution with rate parameter $\lambda = \text{rate} > 0$ (mean $1/\lambda$, density $f(x) = \lambda e^{-\lambda x}$ for $x \ge 0$).
+
+- **Raises:** `@numeric.OutOfRange` if `rate <= 0.0`.
+
+```moonbit
+let wait_time = rng.exponential(rate=2.0)
+```
+
+#### `Rng::gamma`
+
+```moonbit
+pub fn Rng::gamma(
+  self : Rng,
+  shape : Double,
+  scale? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+Draws from $\operatorname{Gamma}(k=\text{shape}, \theta=\text{scale})$ with mean $k\theta$ and variance $k\theta^2$, using the Marsaglia–Tsang rejection algorithm (with shape-boosting for $0 < k < 1$).
+
+- **Raises:** `@numeric.OutOfRange` if `shape <= 0.0` or `scale <= 0.0`.
+
+```moonbit
+let g = rng.gamma(3.0, scale=2.0)
+```
+
+#### `Rng::beta`
+
+```moonbit
+pub fn Rng::beta(
+  self : Rng,
+  alpha : Double,
+  beta_p : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Draws from $\operatorname{Beta}(\alpha, \beta)$ on $(0, 1)$ via the ratio $X / (X + Y)$ of independent $\operatorname{Gamma}(\alpha, 1)$ and $\operatorname{Gamma}(\beta, 1)$ variates.
+
+- **Raises:** `@numeric.OutOfRange` if `alpha <= 0.0` or `beta_p <= 0.0`.
+
+```moonbit
+let p = rng.beta(2.0, 5.0)
+```
+
+#### `Rng::poisson`
+
+```moonbit
+pub fn Rng::poisson(
+  self : Rng,
+  lam : Double,
+) -> Int raise @numeric.NumericError
+```
+
+Draws a non-negative count from $\operatorname{Poisson}(\lambda)$. Returns `0` for `lam == 0.0`, uses Knuth's exact algorithm for $0 < \lambda < 30$, and uses a rounded Gaussian approximation clamped at `0` for $\lambda \ge 30$.
+
+- **Raises:** `@numeric.OutOfRange` if `lam < 0.0`.
+
+```moonbit
+let counts = rng.poisson(12.5)
+```
+
+#### `Rng::bernoulli`
+
+```moonbit
+pub fn Rng::bernoulli(
+  self : Rng,
+  p : Double,
+) -> Bool raise @numeric.NumericError
+```
+
+Performs a Bernoulli trial returning `true` with probability `p` and `false` with probability $1 - p$.
+
+- **Raises:** `@numeric.OutOfRange` if `p < 0.0` or `p > 1.0`.
+
+```moonbit
+let hit = rng.bernoulli(0.25)
+```
+
+---
+
+### Permutation
+
+#### `Rng::shuffle`
+
+```moonbit
+pub fn[T] Rng::shuffle(self : Rng, arr : Array[T]) -> Unit
+```
+
+Randomly permutes `arr` in place using the unbiased Fisher–Yates (Knuth) shuffle.
+
+```moonbit
+let items = [1, 2, 3, 4, 5]
+rng.shuffle(items)
+```
+
+---
+
+### Multivariate Distributions
+
+#### `Rng::mvnormal_from_chol`
+
+```moonbit
+pub fn Rng::mvnormal_from_chol(
+  self : Rng,
+  mean : Array[Double],
+  chol_l : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Samples a $d$-dimensional vector from $\mathcal{N}(\boldsymbol{\mu}, L L^\top)$ given the precomputed lower-triangular Cholesky factor `chol_l` ($d \times d$). Preferred over `mvnormal` when drawing many samples from the same covariance matrix to avoid redundant Cholesky factorizations.
+
+- **Raises:** `@numeric.InvalidDimension` if `mean` is empty or `chol_l` is not $d \times d$.
+
+```moonbit
+let chol = @linalg.cholesky(cov)
+let sample = rng.mvnormal_from_chol([0.0, 1.0], chol.l)
+```
+
+#### `Rng::mvnormal`
+
+```moonbit
+pub fn Rng::mvnormal(
+  self : Rng,
+  mean : Array[Double],
+  cov : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Samples a $d$-dimensional vector from $\mathcal{N}(\boldsymbol{\mu}, \Sigma)$ by computing `@linalg.cholesky(cov)` and delegating to `mvnormal_from_chol`.
+
+- **Raises:** `@numeric.InvalidDimension` if `mean` is empty or `cov` is not $d \times d$; `@numeric.NotPositiveDefinite` if `cov` is not symmetric positive-definite.
+
+```moonbit
+let cov = @matrix.Matrix::from_rows([[2.0, 0.8], [0.8, 1.5]])
+let x = rng.mvnormal([1.0, -1.0], cov)
+```
+
+#### `Rng::dirichlet`
+
+```moonbit
+pub fn Rng::dirichlet(
+  self : Rng,
+  alpha : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Samples a $K$-dimensional probability vector on the simplex ($\sum_i x_i = 1$, $x_i \ge 0$) from $\operatorname{Dir}(\boldsymbol{\alpha})$ via normalized independent $\operatorname{Gamma}(\alpha_i, 1)$ variates, with an automatic log-space fallback when extremely small concentration parameters underflow.
+
+- **Raises:** `@numeric.InvalidDimension` if `alpha` is empty; `@numeric.OutOfRange` if any `alpha[i] <= 0.0` or non-finite.
+
+```moonbit
+let weights = rng.dirichlet([0.5, 1.5, 3.0])
+```
+
+#### `Rng::wishart`
+
+```moonbit
+pub fn Rng::wishart(
+  self : Rng,
+  df : Double,
+  scale : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Samples a $p \times p$ symmetric positive-definite matrix from the Wishart distribution $W_p(\nu = \text{df}, V = \text{scale})$ using the Bartlett decomposition $W = L A A^\top L^\top$ (where $V = L L^\top$, $A_{ii} \sim \sqrt{\chi^2_{\nu - i}}$, and $A_{ij} \sim \mathcal{N}(0, 1)$ for $i > j$). The returned matrix is explicitly symmetrized to remove floating-point asymmetry.
+
+- **Raises:** `@numeric.InvalidDimension` if `scale` is empty or non-square; `@numeric.OutOfRange` if `df <= p - 1` or non-finite; `@numeric.NotPositiveDefinite` if `scale` fails Cholesky factorization.
+
+```moonbit
+let scale = @matrix.Matrix::identity(3)
+let w = rng.wishart(5.0, scale)
+```
+
+---
+
+### Experimental Design & Quasi-Monte Carlo
+
+#### `latin_hypercube`
+
+```moonbit
+pub fn latin_hypercube(
+  n_samples : Int,
+  dim : Int,
+  rng : Rng,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+Generates a stratified Latin Hypercube Sampling (LHS) design of `n_samples` points in $[0, 1)^{\text{dim}}$ where every 1D marginal projection has exactly one point in each stratum $[k/N, (k+1)/N)$.
+
+- **Raises:** `@numeric.InvalidInput` if `n_samples <= 0` or `dim <= 0`.
+
+```moonbit
+let design = @random.latin_hypercube(20, 4, rng)
+```
+
+#### `SobolSeq::new`
+
+```moonbit
+pub fn SobolSeq::new(dim : Int) -> SobolSeq raise @numeric.NumericError
+```
+
+Constructs a 32-bit Gray-code Sobol quasi-random sequence generator in `dim` dimensions using Joe–Kuo primitive polynomials and direction numbers.
+
+- **Raises:** `@numeric.OutOfRange` if `dim < 1` or `dim > 10`.
+
+<Aside type="note">
+`SobolSeq::next` yields the origin `[0.0, ..., 0.0]` on its very first call (`index == 0`), whereas `SobolSeq::take` automatically skips the origin if the sequence is still at index `0`.
+</Aside>
+
+```moonbit
+let seq = @random.SobolSeq::new(3)
+```
+
+#### `SobolSeq::next`
+
+```moonbit
+pub fn SobolSeq::next(self : SobolSeq) -> Array[Double]
+```
+
+Advances the Sobol generator by one Gray-code step and returns the next point in $[0, 1)^{\text{dim}}$. The very first call returns the origin `[0.0, ..., 0.0]`.
+
+```moonbit
+let origin = seq.next()
+let first_nonzero = seq.next()
+```
+
+#### `SobolSeq::take`
+
+```moonbit
+pub fn SobolSeq::take(self : SobolSeq, n : Int) -> Array[Array[Double]]
+```
+
+Generates `n` consecutive Sobol points in $[0, 1)^{\text{dim}}$. If called when `self.index == 0`, the origin is skipped automatically so all returned points lie strictly inside $(0, 1)^{\text{dim}}$ (after the first shift).
+
+```moonbit
+let seq = @random.SobolSeq::new(2)
+let pts = seq.take(128)
+```

@@ -1,52 +1,805 @@
 ---
-title: interpolate — Linear, Cubic Spline, PCHIP & Bilinear
-description: API reference for ks250206/moonScienceCore/interpolate covering piecewise linear interpolation, C2 Cubic Spline (Natural/NotAKnot/Clamped) with derivatives and integration, monotone PCHIP, and 2D Bilinear grid interpolation.
+title: interpolate — 1D, 2D, N-D & Scattered Interpolation
+description: Complete API reference for ks250206/moonScienceCore/interpolate covering piecewise linear, CubicSpline (Natural/Not-a-Knot/Clamped), shape-preserving PCHIP and Akima1D, Reinsch smoothing UnivariateSpline, clamped B-spline basis functions, Bilinear/Bicubic 2D grids, N-D RegularGridInterpolator, and scattered N-D RbfInterpolator.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/interpolate`
 
-The `interpolate` package provides $O(\log N)$ binary-searched 1D and 2D interpolation: piecewise linear, $C^2$ **Cubic Spline** (with `Natural`, `NotAKnot`, and `Clamped` boundaries solved in $O(N)$ via tridiagonal systems, supporting exact `deriv`, `deriv2`, and `integrate`), shape-preserving monotone **PCHIP** (Fritsch–Carlson, zero overshoot for spectroscopy), and 2D **Bilinear** grid interpolation.
+The `interpolate` package provides high-performance 1D, 2D, $N$-dimensional regular-grid, and scattered-data interpolation in pure MoonBit. It includes piecewise linear interpolation, $O(N)$ tridiagonal $C^2$ cubic splines (`CubicSpline`), shape-preserving monotone **PCHIP** (Fritsch–Carlson) and **Akima (1970)** $C^1$ local splines, penalized Reinsch smoothing cubic splines (`UnivariateSpline`), clamped uniform **B-spline** basis evaluation (Piegl & Tiller Algorithm A2.2), 2D bilinear and precomputed tensor-product bicubic splines (`BilinearInterpolator`, `BicubicInterpolator`), arbitrary-dimension rectilinear grids (`RegularGridInterpolator`), and scattered $N$-D **Radial Basis Functions** (`RbfInterpolator`) with linear polynomial trend augmentation.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, zero external dependencies) |
+| **`wasm` (linear)** | ✅ Supported | All linear-memory WebAssembly runtimes |
+| **`js`** | ✅ Supported | Browser / Node.js / Deno / Bun |
+| **`native`** | ✅ Supported | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## Mathematical & Algorithmic Overview
+
+- **Cubic Spline (`CubicSpline`)**: On each interval $[x_i, x_{i+1}]$, constructs the $C^2$ cubic polynomial
+  $$
+  S_i(x) = a_i + b_i (x - x_i) + c_i (x - x_i)^2 + d_i (x - x_i)^3
+  $$
+  by solving the tridiagonal system for nodal second derivatives $M_i = S''(x_i)$ in $O(N)$ time, supporting `Natural` ($M_0 = M_{n-1} = 0$), `Clamped` (prescribed endpoint slopes), and `NotAKnot` (continuous third derivative at $x_1$ and $x_{n-2}$). Batch queries (`eval_array`) use galloping interval hints for $O(1)$ amortized lookup on sorted/local grids.
+- **Shape-Preserving 1D Splines (`PchipInterpolator`, `Akima1DInterpolator`)**: Construct $C^1$ piecewise cubic Hermite polynomials whose nodal derivatives suppress Gibbs ringing and overshoot near sharp steps or experimental spectral peaks.
+- **Penalized Smoothing Spline (`UnivariateSpline`)**: Minimizes the Reinsch functional
+  $$
+  \sum_{i=0}^{n-1} w_i^2 \bigl(y_i - s(x_i)\bigr)^2 + \lambda \int_{x_0}^{x_{n-1}} \bigl(s''(x)\bigr)^2 \, dx
+  $$
+  via a zero-allocation symmetric pentadiagonal $LDL^T$ solver, supporting either an explicit penalty `lam` or a SciPy-style target weighted residual sum `s` solved via safeguarded Illinois secant iteration on $1/\sqrt{\mathrm{RSS}(1/p)}$.
+- **Tensor-Product & Scattered $N$-D Interpolation**:
+  - `BicubicInterpolator` precomputes the 16 tensor-product cubic polynomial coefficients per cell once in `new()`, achieving zero-allocation $O(\log n_x + \log n_y)$ evaluation in 15 FMAs.
+  - `RegularGridInterpolator` supports arbitrary dimension $D \ge 1$ with specialized unrolled fast paths for $D \in \{1, 2, 3\}$ under both `Linear` (multilinear) and `Cubic` (4-point Lagrange stencil) modes.
+  - `RbfInterpolator` solves the augmented saddle-point system $\begin{bmatrix} \Phi + \lambda I & P \\ P^T & 0 \end{bmatrix} \begin{bmatrix} w \\ c \end{bmatrix} = \begin{bmatrix} y \\ 0 \end{bmatrix}$ so conditionally positive-definite kernels (`ThinPlateSpline`, `Cubic`) are unconditionally well-posed.
 
 ## Quick Start
 
 ```moonbit
 fn interpolate_example() -> Unit raise @numeric.NumericError {
-  let xs = [0.0, 1.0, 2.5, 4.0, 5.0]
-  let ys = xs.map(fn(x) { x * x * x - 2.0 * x })
+  // 1. C^2 Not-a-Knot cubic spline with evaluation, derivatives, and integration
+  let xs = [0.0, 1.0, 2.0, 3.0, 4.0]
+  let ys = [0.0, 1.0, 0.0, -1.0, 0.0]
   let sp = @interpolate.CubicSpline::new(xs, ys, bc=@interpolate.SplineBoundary::NotAKnot)
-  let val = sp.eval(1.7)
-  let slope = sp.deriv(1.7)
-  let area = sp.integrate(0.0, 4.0)
+  let val = sp.eval(1.5)
+  let slope = sp.deriv(1.5)
+  let area = sp.integrate(0.0, 2.0)
 
-  let pchip = @interpolate.PchipInterpolator::new(xs, ys)
-  println("spline = \{val}, deriv = \{slope}, integral = \{area}, pchip = \{pchip.eval(1.7)}")
+  // 2. Penalized smoothing spline targeting residual sum s = 0.05
+  let smooth = @interpolate.UnivariateSpline::new(xs, ys, s=0.05)
+  let y_sm = smooth.eval(1.5)
+
+  // 3. Scattered 2D RBF interpolation
+  let pts = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+  let vals = [0.0, 1.0, 1.0, 2.0]
+  let rbf = @interpolate.RbfInterpolator::new(pts, vals, kernel=@interpolate.RbfKernel::ThinPlateSpline)
+  let z = rbf.eval([0.5, 0.5])
+
+  println("sp(1.5)=\{val}, sp'(1.5)=\{slope}, area=\{area}, smooth=\{y_sm}, rbf=\{z}")
 }
 ```
 
-## Reference
+---
 
-| Type / Function | Description |
-| --- | --- |
-| `interp1d_linear(xs, ys, x)` / `interp1d_linear_array` | Piecewise linear 1D interpolation. |
-| `CubicSpline::new(xs, ys, bc?)` | $O(N)$ $C^2$ cubic spline (`Natural`, `NotAKnot`, `Clamped(d0, dn)`) with `eval`, `eval_array`, `deriv`, `deriv2`, `integrate`. |
-| `PchipInterpolator::new(xs, ys)` | Fritsch–Carlson monotone shape-preserving piecewise cubic Hermite interpolation (`eval`, `eval_array`). |
-| `BilinearInterpolator::new(xs, ys, z)` | 2D rectilinear grid bilinear interpolation (`eval(x, y)`). |
-| `BicubicInterpolator::new(xs, ys, z)` | 2D separable Not-a-Knot bicubic spline interpolation (`eval(x, y)`). |
-| `RbfInterpolator::new(points, values, kernel?, smoothing?)` | $N$-D scattered Radial Basis Function interpolation (`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`) with affine polynomial augmentation. |
-| `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | Clamped Cox–de Boor B-spline basis evaluation and design matrix construction (used e.g. for EXAFS AUTOBK backgrounds). |
+## Constants & Errors
+
+The `interpolate` package defines no package-local constants or error types. All fallible constructors and evaluators raise `@numeric.NumericError`:
+
+| Variant | When Raised in `interpolate` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Length mismatch between `xs`/`ys`, `weights`, grid `z` rows/columns, flattened `values` vs grid product, or mismatched query point dimension in `RbfInterpolator`/`RegularGridInterpolator`. |
+| `@numeric.InvalidInput(String)` | Fewer than required grid points (e.g. `< 2` or `< 3` for `UnivariateSpline`), non-finite or non-strictly-increasing axis coordinates, negative `degree` / `lam` / `s`, non-positive `weights`, or `n_basis < degree + 1`. |
+| `@numeric.OutOfRange(String)` | Query coordinate falls outside grid bounds in `RegularGridInterpolator::eval` when `bounds_error=true`. |
+| `@numeric.SingularMatrix(String)` | Underlying tridiagonal or linear solve encounters degeneracy. |
 
 ---
 
-## Multidimensional, Akima & Smoothing Spline Interpolation (`v0.2.0`)
+## Complete Types Reference
 
-| Type / Method | Description |
-| --- | --- |
-| `RegularGridInterpolator::new(grids, values, kind?, bounds_error?, fill_value?)` | Arbitrary $D$-dimensional rectilinear grid interpolation (`GridInterpMethod::Linear` or tensor-product `NotAKnot` `Cubic`); `eval(point)`, `eval_batch(points)` |
-| `Akima1DInterpolator::new(xs, ys)` | Overshoot-free local $C^1$ Akima (1970) spline matching `scipy.interpolate.Akima1DInterpolator`; `eval`, `deriv`, `eval_array` |
-| `UnivariateSpline::new(xs, ys, weights?, lam?, s?)` | Penalized Reinsch cubic smoothing spline minimizing $\sum w_i^2(y_i - s(x_i))^2 + \lambda \int (s'')^2 dx$; `eval`, `deriv`, `eval_array` |
+### `SplineBoundary`
+
+Boundary condition options for `CubicSpline::new`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum SplineBoundary {
+  Natural
+  NotAKnot
+  Clamped(Double, Double)
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `Natural` | Zero second derivative at both endpoints: $S''(x_0) = S''(x_{n-1}) = 0$. |
+| `NotAKnot` | Third derivative $S'''(x)$ is continuous across the first and last interior knots ($x_1$ and $x_{n-2}$); reproduces cubic polynomials exactly. |
+| `Clamped(Double, Double)` | Prescribes endpoint first derivatives `(d0, dn)` such that $S'(x_0) = d_0$ and $S'(x_{n-1}) = d_n$. |
+
+### `RbfKernel`
+
+Radial Basis Function kernel family $\phi(r)$ for `RbfInterpolator`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum RbfKernel {
+  ThinPlateSpline
+  Multiquadric(Double)
+  Gaussian(Double)
+  Cubic
+}
+```
+
+| Variant | Formula $\phi(r)$ | Notes |
+| :--- | :--- | :--- |
+| `ThinPlateSpline` | $r^2 \ln r$ (with $\phi(0) = 0$) | Parameter-free biharmonic spline; ideal for smooth 2D surfaces. |
+| `Multiquadric(Double)` | $\sqrt{1 + (r / \varepsilon)^2}$ | Shape parameter $\varepsilon$ controls smoothness. |
+| `Gaussian(Double)` | $\exp\bigl(-(r / \varepsilon)^2\bigr)$ | Infinitely smooth localized kernel with width $\varepsilon$. |
+| `Cubic` | $r^3$ | Parameter-free polyharmonic spline. |
+
+### `GridInterpMethod`
+
+Interpolation kernel mode for `RegularGridInterpolator`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum GridInterpMethod {
+  Linear
+  Cubic
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `Linear` | Multilinear interpolation across the $2^D$ vertices of the enclosing hypercube. |
+| `Cubic` | Local 4-point tensor-product cubic Lagrange stencil ($O(4^D)$ per query; automatically narrows to 3-point quadratic or 2-point linear on short axes with fewer than 4 grid points). |
+
+### `CubicSpline`
+
+Piecewise $C^2$ cubic spline $S_i(x) = a_i + b_i (x - x_i) + c_i (x - x_i)^2 + d_i (x - x_i)^3$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CubicSpline {
+  xs : Array[Double]
+  a : Array[Double]
+  b : Array[Double]
+  c : Array[Double]
+  d : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | Strictly increasing knot abscissas of length $n$. |
+| `a` | `Array[Double]` | Constant polynomial coefficients $a_i = y_i$ for each segment $i \in [0, n-2]$. |
+| `b` | `Array[Double]` | Linear coefficients $b_i = S_i'(x_i)$ for each segment. |
+| `c` | `Array[Double]` | Quadratic coefficients $c_i = \frac{1}{2} S_i''(x_i)$ for each segment. |
+| `d` | `Array[Double]` | Cubic coefficients $d_i = \frac{1}{6} S_i'''(x_i)$ for each segment. |
+
+### `PchipInterpolator`
+
+Fritsch–Carlson Piecewise Cubic Hermite Interpolating Polynomial that strictly preserves local monotonicity without overshoot.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PchipInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+  // private fields: c2, c3
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | Strictly increasing knot abscissas. |
+| `ys` | `Array[Double]` | Knot function values. |
+| `slopes` | `Array[Double]` | Monotonicity-preserving weighted harmonic-mean nodal slopes $S'(x_i)$. |
+
+### `Akima1DInterpolator`
+
+Akima (1970) 1D local piecewise-cubic $C^1$ interpolator resistant to Gibbs oscillation near sharp transitions.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Akima1DInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+  // private fields: c2, c3
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | Strictly increasing knot abscissas. |
+| `ys` | `Array[Double]` | Knot function values. |
+| `slopes` | `Array[Double]` | Locally weighted Akima nodal derivatives $S'(x_i)$. |
+
+### `UnivariateSpline`
+
+Penalized natural cubic smoothing spline (Reinsch formulation).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct UnivariateSpline {
+  spline : CubicSpline
+  lam : Double
+  residual_sum : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `spline` | `CubicSpline` | Resulting natural cubic spline passing through the smoothed nodal values. |
+| `lam` | `Double` | Effective smoothing penalty $\lambda \ge 0$ (either supplied directly or solved from target `s`). |
+| `residual_sum` | `Double` | Achieved weighted residual sum of squares $\sum_i w_i^2 (y_i - s(x_i))^2$. |
+
+### `BilinearInterpolator`
+
+2D rectilinear grid bilinear interpolator on `(xs, ys, z[iy][ix])`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BilinearInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  z : Array[Array[Double]]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | Strictly increasing $x$-axis coordinates of length $n_x$. |
+| `ys` | `Array[Double]` | Strictly increasing $y$-axis coordinates of length $n_y$. |
+| `z` | `Array[Array[Double]]` | Grid value matrix indexed as `z[iy][ix]` ($n_y$ rows, each of length $n_x$). |
+
+### `BicubicInterpolator`
+
+2D rectilinear grid bicubic interpolator using separable Not-a-Knot cubic splines with precomputed 16-coefficient cell polynomials.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BicubicInterpolator {
+  ys : Array[Double]
+  row_splines : Array[CubicSpline]
+  // private fields: xs_f, ys_f, coeffs, nx_cells
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `ys` | `Array[Double]` | Strictly increasing $y$-axis coordinates of length $n_y$. |
+| `row_splines` | `Array[CubicSpline]` | Precomputed Not-a-Knot cubic spline along `xs` for each row `iy`. |
+
+### `RegularGridInterpolator`
+
+$N$-dimensional rectilinear grid interpolator over C-contiguous flattened array data.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RegularGridInterpolator {
+  grids : Array[Array[Double]]
+  values : FixedArray[Double]
+  shape : Array[Int]
+  strides : Array[Int]
+  kind : GridInterpMethod
+  bounds_error : Bool
+  fill_value : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `grids` | `Array[Array[Double]]` | Strictly increasing coordinate arrays `[x0_axis, x1_axis, ..., x_{D-1}_axis]`. |
+| `values` | `FixedArray[Double]` | C-contiguous flattened grid values of length $\prod_d \text{shape}[d]$. |
+| `shape` | `Array[Int]` | Per-dimension axis lengths. |
+| `strides` | `Array[Int]` | Row-major (C-order) flat index strides per dimension. |
+| `kind` | `GridInterpMethod` | Interpolation method (`Linear` or `Cubic`). |
+| `bounds_error` | `Bool` | If `true`, out-of-bounds queries raise `@numeric.OutOfRange`; if `false`, return `fill_value`. |
+| `fill_value` | `Double` | Fallback value returned for out-of-bounds queries when `bounds_error == false` (default `NaN`). |
+
+### `RbfInterpolator`
+
+Scattered $N$-dimensional Radial Basis Function interpolator with linear polynomial trend $c_0 + \sum_{k=1}^d c_k x_k$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RbfInterpolator {
+  centers : Array[Array[Double]]
+  weights : Array[Double]
+  poly_coeffs : Array[Double]
+  kernel : RbfKernel
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `centers` | `Array[Array[Double]]` | Copy of the $n$ input data coordinates (each of length $d$). |
+| `weights` | `Array[Double]` | Solved RBF kernel weights $w_0, \dots, w_{n-1}$. |
+| `poly_coeffs` | `Array[Double]` | Linear polynomial trend coefficients $[c_0, c_1, \dots, c_d]$. |
+| `kernel` | `RbfKernel` | Radial basis kernel $\phi(r)$ used for fitting and evaluation. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### 1D Piecewise Linear Interpolation
+
+#### `interp1d_linear`
+
+```moonbit
+pub fn interp1d_linear(
+  xs : Array[Double],
+  ys : Array[Double],
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates 1D piecewise linear interpolation at a single query coordinate `x`. Extrapolates linearly using the boundary segment when `x` lies outside `[xs[0], xs[n - 1]]`.
+
+- **Parameters:** `xs` — strictly increasing finite abscissas (length $\ge 2$); `ys` — matching values; `x` — query coordinate.
+- **Returns:** Interpolated (or linearly extrapolated) value.
+- **Errors:** Raises `@numeric.InvalidDimension` on length mismatch, or `@numeric.InvalidInput` if `xs` has fewer than 2 points, contains non-finite entries, or is not strictly increasing.
+
+```moonbit
+let y = @interpolate.interp1d_linear([0.0, 2.0, 4.0], [0.0, 4.0, 2.0], 1.0) // 2.0
+```
+
+#### `interp1d_linear_array`
+
+```moonbit
+pub fn interp1d_linear_array(
+  xs : Array[Double],
+  ys : Array[Double],
+  queries : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Vectorized 1D piecewise linear interpolation across an array of `queries`, validating `xs` and `ys` once.
+
+- **Parameters:** `xs`, `ys` — sorted grid and values; `queries` — array of query coordinates.
+- **Returns:** Array of interpolated values of length `queries.length()`.
+- **Errors:** Same validation errors as `interp1d_linear`.
+
+```moonbit
+let ys_q = @interpolate.interp1d_linear_array([0.0, 1.0], [10.0, 20.0], [0.25, 0.75])
+// [12.5, 17.5]
+```
+
+---
+
+### Clamped Uniform B-Spline Basis
+
+#### `bspline_basis_row`
+
+```moonbit
+pub fn bspline_basis_row(
+  u : Double,
+  n_basis : Int,
+  degree? : Int = 3,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Evaluates all `n_basis` clamped uniform-knot B-spline basis functions of polynomial `degree` (default `3`, cubic) at parameter $u \in [0, 1]$ via Piegl & Tiller Algorithm A2.2 in $O(\text{degree}^2)$ time. Coordinates outside $[0, 1]$ are clamped to $[0, 1]$. Basis values are non-negative and form a partition of unity ($\sum_j N_{j,p}(u) = 1$).
+
+- **Parameters:** `u` — parameter in $[0, 1]$; `n_basis` — total number of basis functions (must satisfy `n_basis >= degree + 1`); `degree?` — polynomial degree (default `3`, must be $\ge 0$).
+- **Returns:** Array of length `n_basis` with at most `degree + 1` non-zero entries.
+- **Errors:** Raises `@numeric.InvalidInput` if `degree < 0` or `n_basis < degree + 1`.
+
+```moonbit
+let row = @interpolate.bspline_basis_row(0.5, 8, degree=3)
+```
+
+#### `bspline_basis_matrix`
+
+```moonbit
+pub fn bspline_basis_matrix(
+  us : Array[Double],
+  n_basis : Int,
+  degree? : Int = 3,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Builds the `(us.length() x n_basis)` clamped uniform B-spline design matrix for linear least-squares spline fitting (e.g., XAFS AUTOBK background extraction).
+
+- **Parameters:** `us` — evaluation coordinates in $[0, 1]$; `n_basis` — number of basis columns; `degree?` — polynomial degree (default `3`).
+- **Returns:** Dense `@matrix.Matrix` of shape `(us.length(), n_basis)`.
+- **Errors:** Raises `@numeric.InvalidInput` if `degree < 0` or `n_basis < degree + 1`.
+
+```moonbit
+let design = @interpolate.bspline_basis_matrix([0.0, 0.25, 0.5, 0.75, 1.0], 6)
+```
+
+---
+
+### `CubicSpline` Methods
+
+#### `CubicSpline::new`
+
+```moonbit
+pub fn CubicSpline::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  bc? : SplineBoundary = SplineBoundary::Natural,
+) -> CubicSpline raise @numeric.NumericError
+```
+
+Constructs a $C^2$ cubic spline through `(xs, ys)` in $O(N)$ time via tridiagonal solve. Handles 2-point grids directly (linear for `Natural`/`NotAKnot`, exact cubic Hermite for `Clamped`) and 3-point `NotAKnot` as a unique parabola.
+
+- **Parameters:** `xs`, `ys` — matching arrays of length $\ge 2$ (`xs` finite and strictly increasing); `bc?` — boundary condition (default `SplineBoundary::Natural`).
+- **Returns:** `CubicSpline`.
+- **Errors:** Raises `@numeric.InvalidDimension` on length mismatch; `@numeric.InvalidInput` on invalid `xs`.
+
+```moonbit
+let sp = @interpolate.CubicSpline::new(
+  [0.0, 1.0, 2.0, 3.0],
+  [0.0, 1.0, 8.0, 27.0],
+  bc=@interpolate.SplineBoundary::NotAKnot,
+)
+```
+
+#### `CubicSpline::eval`
+
+```moonbit
+pub fn CubicSpline::eval(self : CubicSpline, x : Double) -> Double
+```
+
+Evaluates $S(x)$ via Horner's method (extrapolating with the boundary polynomial outside `[xs[0], xs[n - 1]]`).
+
+#### `CubicSpline::eval_array`
+
+```moonbit
+pub fn CubicSpline::eval_array(
+  self : CubicSpline,
+  queries : Array[Double],
+) -> Array[Double]
+```
+
+Evaluates $S(x)$ for every element in `queries`, using galloping interval search with previous-interval hints for fast evaluation on sorted or locally coherent query grids.
+
+#### `CubicSpline::deriv`
+
+```moonbit
+pub fn CubicSpline::deriv(self : CubicSpline, x : Double) -> Double
+```
+
+Evaluates the exact first derivative $S'(x) = b_i + 2 c_i (x - x_i) + 3 d_i (x - x_i)^2$.
+
+#### `CubicSpline::deriv2`
+
+```moonbit
+pub fn CubicSpline::deriv2(self : CubicSpline, x : Double) -> Double
+```
+
+Evaluates the exact second derivative $S''(x) = 2 c_i + 6 d_i (x - x_i)$.
+
+#### `CubicSpline::integrate`
+
+```moonbit
+pub fn CubicSpline::integrate(
+  self : CubicSpline,
+  x_a : Double,
+  x_b : Double,
+) -> Double
+```
+
+Computes the exact piecewise analytical definite integral $\int_{x_a}^{x_b} S(x)\,dx$. Reversing limits (`x_b < x_a`) negates the sign; `x_a == x_b` returns `0.0`.
+
+```moonbit
+let y = sp.eval(1.5)
+let ys = sp.eval_array([0.5, 1.5, 2.5])
+let dy = sp.deriv(1.5)
+let d2y = sp.deriv2(1.5)
+let integral = sp.integrate(0.0, 3.0) // ≈ 20.25 for x^3
+```
+
+---
+
+### `PchipInterpolator` Methods
+
+#### `PchipInterpolator::new`
+
+```moonbit
+pub fn PchipInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+) -> PchipInterpolator raise @numeric.NumericError
+```
+
+Constructs a Fritsch–Carlson monotone piecewise cubic Hermite interpolator. Slopes at interior extrema are set to zero to guarantee no overshoot between knots.
+
+- **Errors:** Raises `@numeric.InvalidDimension` on length mismatch; `@numeric.InvalidInput` on non-increasing or insufficient `xs`.
+
+#### `PchipInterpolator::eval`
+
+```moonbit
+pub fn PchipInterpolator::eval(self : PchipInterpolator, x : Double) -> Double
+```
+
+Evaluates the PCHIP interpolant at `x`.
+
+#### `PchipInterpolator::eval_array`
+
+```moonbit
+pub fn PchipInterpolator::eval_array(
+  self : PchipInterpolator,
+  queries : Array[Double],
+) -> Array[Double]
+```
+
+Batch evaluation of the PCHIP interpolant using galloping interval hints.
+
+```moonbit
+let pchip = @interpolate.PchipInterpolator::new([0.0, 1.0, 2.0, 3.0], [0.0, 0.0, 1.0, 1.0])
+let mid = pchip.eval(1.5)          // strictly within [0.0, 1.0]
+let curve = pchip.eval_array([0.5, 1.5, 2.5])
+```
+
+---
+
+### `Akima1DInterpolator` Methods
+
+#### `Akima1DInterpolator::new`
+
+```moonbit
+pub fn Akima1DInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+) -> Akima1DInterpolator raise @numeric.NumericError
+```
+
+Constructs an Akima (1970) 1D local piecewise-cubic interpolator (`scipy.interpolate.Akima1DInterpolator` convention) using weighted adjacent secant differences with 2-point boundary slope extrapolation.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `xs.length() != ys.length()` or `< 2`; `@numeric.InvalidInput` if `xs` is not strictly increasing.
+
+#### `Akima1DInterpolator::eval`
+
+```moonbit
+pub fn Akima1DInterpolator::eval(self : Akima1DInterpolator, x : Double) -> Double
+```
+
+Evaluates the Akima interpolant at `x`.
+
+#### `Akima1DInterpolator::deriv`
+
+```moonbit
+pub fn Akima1DInterpolator::deriv(self : Akima1DInterpolator, x : Double) -> Double
+```
+
+Evaluates the analytical first derivative $S'(x)$ of the Akima interpolant at `x`.
+
+#### `Akima1DInterpolator::eval_array`
+
+```moonbit
+pub fn Akima1DInterpolator::eval_array(
+  self : Akima1DInterpolator,
+  xs : Array[Double],
+) -> Array[Double]
+```
+
+Batch evaluation at query coordinates `xs` with galloping interval hints.
+
+```moonbit
+let akima = @interpolate.Akima1DInterpolator::new([0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 1.0, 1.0, 1.0])
+let y = akima.eval(1.5)
+let dy = akima.deriv(1.5)
+let arr = akima.eval_array([0.5, 1.5, 2.5])
+```
+
+---
+
+### `UnivariateSpline` Methods
+
+#### `UnivariateSpline::new`
+
+```moonbit
+pub fn UnivariateSpline::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  weights? : Array[Double],
+  lam? : Double,
+  s? : Double,
+) -> UnivariateSpline raise @numeric.NumericError
+```
+
+Fits a penalized natural cubic smoothing spline to `(xs, ys)` with optional positive per-point weights `weights?` (default all `1.0`):
+- If `lam` is provided, uses that roughness penalty $\lambda \ge 0$ directly.
+- Else if `s` is provided, automatically solves for $\lambda$ such that $\sum_i w_i^2 (y_i - s(x_i))^2 \approx s$ via Reinsch's safeguarded Illinois secant iteration (`s = 0.0` yields exact interpolation).
+- If neither `lam` nor `s` is specified, defaults to `s = n.to_double()` (SciPy default for unit-variance Gaussian noise).
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `xs.length() != ys.length()`, `< 3`, or `weights` length mismatches; `@numeric.InvalidInput` if `xs` is not strictly increasing, any weight $\le 0$, or `lam < 0` / `s < 0`.
+
+#### `UnivariateSpline::eval`
+
+```moonbit
+pub fn UnivariateSpline::eval(self : UnivariateSpline, x : Double) -> Double
+```
+
+Evaluates the smoothed spline at `x`.
+
+#### `UnivariateSpline::deriv`
+
+```moonbit
+pub fn UnivariateSpline::deriv(self : UnivariateSpline, x : Double) -> Double
+```
+
+Evaluates the first derivative of the smoothed spline at `x`.
+
+#### `UnivariateSpline::eval_array`
+
+```moonbit
+pub fn UnivariateSpline::eval_array(
+  self : UnivariateSpline,
+  xs : Array[Double],
+) -> Array[Double]
+```
+
+Batch evaluation of the smoothed spline across `xs`.
+
+```moonbit
+let sp = @interpolate.UnivariateSpline::new(
+  [0.0, 1.0, 2.0, 3.0, 4.0],
+  [0.1, 0.9, 4.1, 8.9, 16.2],
+  s=0.2,
+)
+let y = sp.eval(2.0)
+let dy = sp.deriv(2.0)
+let ys = sp.eval_array([0.5, 2.0, 3.5])
+```
+
+---
+
+### 2D Grid Interpolators (`BilinearInterpolator` & `BicubicInterpolator`)
+
+#### `BilinearInterpolator::new`
+
+```moonbit
+pub fn BilinearInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  z : Array[Array[Double]],
+) -> BilinearInterpolator raise @numeric.NumericError
+```
+
+Constructs a 2D bilinear interpolator over `(xs, ys, z[iy][ix])`.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `z.length() != ys.length()` or any row `z[r].length() != xs.length()`; `@numeric.InvalidInput` if `xs` or `ys` are invalid.
+
+#### `BilinearInterpolator::eval`
+
+```moonbit
+pub fn BilinearInterpolator::eval(
+  self : BilinearInterpolator,
+  x : Double,
+  y : Double,
+) -> Double
+```
+
+Evaluates bilinear interpolation at `(x, y)` (extrapolating linearly outside the grid boundary).
+
+```moonbit
+let bilin = @interpolate.BilinearInterpolator::new(
+  [0.0, 1.0],
+  [0.0, 2.0],
+  [[0.0, 1.0], [2.0, 3.0]],
+)
+let v = bilin.eval(0.5, 1.0) // 1.5
+```
+
+#### `BicubicInterpolator::new`
+
+```moonbit
+pub fn BicubicInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  z : Array[Array[Double]],
+) -> BicubicInterpolator raise @numeric.NumericError
+```
+
+Constructs a $C^2$ separable Not-a-Knot tensor-product bicubic interpolator and precomputes all 16 polynomial coefficients per grid cell.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `z` dimensions mismatch; `@numeric.InvalidInput` if `xs` or `ys` are not strictly increasing finite arrays of length $\ge 2$.
+
+#### `BicubicInterpolator::eval`
+
+```moonbit
+pub fn BicubicInterpolator::eval(
+  self : BicubicInterpolator,
+  x : Double,
+  y : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates the precomputed bicubic surface at `(x, y)` in $O(\log n_x + \log n_y)$ time with zero heap allocations.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if constructed on an empty cell grid.
+
+```moonbit
+let bicub = @interpolate.BicubicInterpolator::new(xs, ys, z_grid)
+let v = bicub.eval(0.5, 0.5)
+```
+
+---
+
+### $N$-D Regular Grid & Scattered RBF Interpolators
+
+#### `RegularGridInterpolator::new`
+
+```moonbit
+pub fn RegularGridInterpolator::new(
+  grids : Array[Array[Double]],
+  values : Array[Double],
+  kind? : GridInterpMethod = GridInterpMethod::Linear,
+  bounds_error? : Bool = true,
+  fill_value? : Double = 0.0 / 0.0,
+) -> RegularGridInterpolator raise @numeric.NumericError
+```
+
+Constructs an $N$-dimensional rectilinear grid interpolator from axis arrays `grids` and C-order flattened `values`.
+
+- **Parameters:**
+  - `grids` — non-empty array of strictly increasing coordinate arrays (each length $\ge 2$).
+  - `values` — C-contiguous flattened array of length $\prod_d \text{grids}[d].\text{length}()$.
+  - `kind?` — `GridInterpMethod::Linear` (default) or `GridInterpMethod::Cubic`.
+  - `bounds_error?` — raise `@numeric.OutOfRange` on out-of-bounds queries when `true` (default), or return `fill_value` when `false`.
+  - `fill_value?` — value returned out of bounds when `bounds_error=false` (default `NaN`).
+- **Errors:** Raises `@numeric.InvalidDimension` on empty `grids` or `values.length()` mismatch; `@numeric.InvalidInput` if any axis has `< 2` points or is not strictly increasing.
+
+#### `RegularGridInterpolator::eval`
+
+```moonbit
+pub fn RegularGridInterpolator::eval(
+  self : RegularGridInterpolator,
+  point : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates the $N$-D interpolator at a single query `point` of length $D$.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `point.length() != grids.length()`; raises `@numeric.OutOfRange` if out of bounds and `bounds_error == true`.
+
+#### `RegularGridInterpolator::eval_batch`
+
+```moonbit
+pub fn RegularGridInterpolator::eval_batch(
+  self : RegularGridInterpolator,
+  points : Array[Array[Double]],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Evaluates the $N$-D interpolator over an array of query points.
+
+```moonbit
+let rgi = @interpolate.RegularGridInterpolator::new(
+  [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]],
+  [0.0, 1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 3.0],
+  kind=@interpolate.GridInterpMethod::Linear,
+  bounds_error=false,
+  fill_value=-1.0,
+)
+let v = rgi.eval([0.5, 0.5, 0.5]) // 1.5
+let vs = rgi.eval_batch([[0.25, 0.5, 0.75], [2.0, 0.0, 0.0]]) // [1.5, -1.0]
+```
+
+#### `RbfInterpolator::new`
+
+```moonbit
+pub fn RbfInterpolator::new(
+  points : Array[Array[Double]],
+  values : Array[Double],
+  kernel? : RbfKernel = RbfKernel::ThinPlateSpline,
+  smoothing? : Double = 0.0,
+) -> RbfInterpolator raise @numeric.NumericError
+```
+
+Constructs a scattered $N$-dimensional Radial Basis Function interpolator with linear polynomial trend and optional diagonal ridge `smoothing` ($\Phi_{ii} \leftarrow \Phi_{ii} + \text{smoothing}$). Falls back automatically from `@linalg.solve` to minimum-norm `@linalg.lstsq` if points are collinear or near-coplanar.
+
+- **Parameters:** `points` — $n$ scattered coordinate vectors of equal dimension $d$; `values` — $n$ target scalar values; `kernel?` — RBF kernel (default `ThinPlateSpline`); `smoothing?` — non-negative ridge regularization (default `0.0`).
+- **Errors:** Raises `@numeric.InvalidDimension` if `points` is empty, `points.length() != values.length()`, or any point has a mismatched dimension.
+
+#### `RbfInterpolator::eval`
+
+```moonbit
+pub fn RbfInterpolator::eval(
+  self : RbfInterpolator,
+  query : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates $s(x) = c_0 + \sum_{k=1}^d c_k x_k + \sum_{i=0}^{n-1} w_i \phi(\|x - x_i\|_2)$ at `query`.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `query.length()` does not match the training point dimension.
+
+```moonbit
+let rbf = @interpolate.RbfInterpolator::new(
+  [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+  [0.0, 1.0, 1.0, 2.0],
+  kernel=@interpolate.RbfKernel::Gaussian(1.0),
+  smoothing=1.0e-6,
+)
+let pred = rbf.eval([0.5, 0.5])
+```

@@ -1,34 +1,516 @@
 ---
-title: mesh — 構造格子 Grid1D/Grid2D・非構造三角形メッシュ TriMesh2D
-description: ks250206/moonScienceCore/mesh の API リファレンス。Grid1D、Grid2D、Delaunay 生成・一様 1-to-4 細分化・品質診断・VTK 出力を備えた非構造 2D 三角形メッシュ TriMesh2D。
+title: mesh — 1D/2D 格子・2D 三角形メッシュ・3D 四面体メッシュ・品質診断・VTK 出力
+description: ks250206/moonScienceCore/mesh パッケージの完全 API リファレンス。Grid1D・Grid2D、構造・Delaunay TriMesh2D と 1 対 4 均一細分化、整合 Kuhn 分割・Delaunay TetMesh3D、幾何品質診断、ParaView 互換 VTK ASCII 出力。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/mesh`
 
-`mesh` パッケージは `pde` パッケージ向けの 1D/2D 構造格子（`Grid1D`, `Grid2D`）および非構造 2D 三角形メッシュ（`TriMesh2D`）を提供します。境界節点の自動タグ付け、面積計算、Delaunay メッシュ生成、一様 1-to-4 中点細分化、メッシュ品質評価、および ParaView 互換 VTK 出力をサポートします。
+`ks250206/moonScienceCore/mesh` は、`@pde` の FDM・FVM・FEM ソルバへ直接入力できる構造直交格子（`Grid1D`, `Grid2D`）および非構造単体メッシュ（2D 三角形メッシュ `TriMesh2D`、3D 四面体メッシュ `TetMesh3D`）を提供するパッケージです。矩形・直方体 Kuhn 分割メッシュ生成、任意点群からの Delaunay メッシュ生成（`@spatial.delaunay_2d` / `@spatial.delaunay_3d`）、整合 1 対 4 中点細分化、正規化アスペクト比を含む品質診断（`MeshQuality`, `TetQuality`）、および ParaView 互換レガシー ASCII VTK 出力（`VTK_TRIANGLE` / `VTK_TETRA`）を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 幾何規約とメッシュ品質指標
+
+### 正規化アスペクト比
+
+2D・3D いずれの品質診断でも、正単体（正三角形・正四面体）が $\text{AR} = 1.0$ となるように最長辺対内接球（円）半径比を正規化しています。
+
+- **2D 三角形（`TriMesh2D::quality`）:** 辺長 $a, b, c$、半周長 $s = \frac{a+b+c}{2}$、面積 $A$、内接円半径 $r_{\text{in}} = \frac{A}{s}$、最長辺 $l_{\max} = \max(a, b, c)$ に対して
+  $$
+  \text{AR}_{2\text{D}} = \frac{l_{\max}}{2\sqrt{3}\, r_{\text{in}}} \ge 1
+  $$
+- **3D 四面体（`TetMesh3D::quality`）:** 体積 $V = \frac{1}{6}\lvert (p_1 - p_0) \times (p_2 - p_0) \cdot (p_3 - p_0) \rvert$、表面積 $S$、内接球半径 $r_{\text{in}} = \frac{3V}{S}$、最長辺 $h_{\max}$ に対して
+  $$
+  \text{AR}_{3\text{D}} = \frac{h_{\max}}{2\sqrt{6}\, r_{\text{in}}} \ge 1
+  $$
+
+### 整合 Kuhn 四面体分割
+
+`TetMesh3D::box` は各直方体セルを共通の体対角線 `(000 -> 111)` に沿って等体積 $\frac{\Delta x\,\Delta y\,\Delta z}{6}$ の正向き Kuhn 四面体 6 個に分割するため、隣接セル間の面整合性が厳密に保証されます。
 
 ## クイックスタート
 
 ```moonbit
-fn mesh_example() -> Unit raise @numeric.NumericError {
-  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
-  let m = @mesh.TriMesh2D::rectangle(0.0, 2.0, 4, 0.0, 1.0, 2)
-  let fine = m.refine_uniform() // 三角形数を 4 倍に細分化（境界タグ自動伝播）
-  println("grid1d = \{g1.len()}, tris = \{m.triangles.length()} -> \{fine.triangles.length()}, area = \{fine.total_area()}")
+fn mesh_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. 2D 構造三角形メッシュ + 1 対 4 均一細分化 + 品質診断
+  let coarse = @mesh.TriMesh2D::rectangle(0.0, 1.0, 4, 0.0, 1.0, 4)
+  let fine = coarse.refine_uniform()
+  let q2 = fine.quality()
+
+  // 2. 3D 四面体ボックスメッシュ + 品質診断 + ParaView VTK 出力
+  let tet = @mesh.TetMesh3D::box(0.0, 1.0, 4, 0.0, 1.0, 4, 0.0, 1.0, 4)
+  let q3 = tet.quality()
+  let u = tet.points.map(fn(p) { p.x * p.x + p.y * p.y + p.z * p.z })
+  let vtk_str = tet.to_vtk(point_scalars=u, field_name="potential")
+
+  println(
+    "2D min_angle = \{q2.min_angle_deg} deg, 3D tets = \{q3.n_tets}, vtk len = \{vtk_str.length()}",
+  )
 }
 ```
 
-## リファレンス
+---
 
-| 型 | 主なメソッド |
-| --- | --- |
-| `Grid1D` | `uniform(a, b, n)`, `len`, `dx(i)`, `cell_centers` |
-| `Grid2D` | `uniform(ax, bx, nx, ay, by, ny)`, `nx`, `ny`, `node_index(ix, iy)` |
-| `TriMesh2D` | `rectangle`, `from_points`（Delaunay 生成）, `triangle_area`, `total_area`, `refine_uniform`, `quality()`（`min_angle_deg`, アスペクト比）, `to_vtk(point_scalars?, field_name?)`（ParaView Legacy ASCII 出力） |
-| `TetMesh3D` | `box`（整合 6 四面体 Kuhn 分割）, `from_points`（3D Delaunay + 外境界面自動タグ付け）, `tet_volume`, `total_volume`, `quality()`, `to_vtk`（`VTK_TETRA` セル型 10） |
+## 定数・エラー型
+
+このパッケージ独自の定数やエラー型はありません。エラーを送出し得るコンストラクタ・出力関数は `@numeric.NumericError` を送出します。
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `mesh` での発生条件 |
+| :--- | :--- |
+| `InvalidInput(String)` | 領域範囲不正（`b <= a`）、分割数不正（`Grid1D::uniform` / `Grid2D::uniform` で `n < 2`、`TriMesh2D::rectangle` / `TetMesh3D::box` で `nx < 1` 等）、または `@spatial.delaunay_2d` / `@spatial.delaunay_3d` での点群不足・退化配置。 |
+| `InvalidDimension(String)` | `TetMesh3D::to_vtk` で `point_scalars.length() != self.points.length()` の場合。 |
+
+---
+
+## 型リファレンス
+
+### `Grid1D`
+
+節点座標 $x_0, x_1, \dots, x_{n-1}$ を保持する 1D 構造格子です。
+
+```moonbit
+#derive(Debug)
+pub struct Grid1D {
+  x : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | `n` 個の 1D 節点座標配列（`n - 1` 個のセルを定義）。 |
+
+### `Grid2D`
+
+`(x[0..nx-1], y[0..ny-1])` からなる 2D テンソル積直交格子です。
+
+```moonbit
+#derive(Debug)
+pub struct Grid2D {
+  x : Array[Double]
+  y : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | $x$ 方向 `nx` 個の節点座標。 |
+| `y` | `Array[Double]` | $y$ 方向 `ny` 個の節点座標。 |
+
+### `TriMesh2D`
+
+反時計回り三角形と境界頂点インデックスを保持する 2D 三角形メッシュです。
+
+```moonbit
+#derive(Debug)
+pub struct TriMesh2D {
+  vertices : Array[@vector.Vec2]
+  triangles : Array[(Int, Int, Int)]
+  boundary_nodes : Array[Int]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `vertices` | `Array[@vector.Vec2]` | 2D 頂点座標配列。 |
+| `triangles` | `Array[(Int, Int, Int)]` | 各三角形の 0 始まり頂点インデックス 3 つ組 `(i0, i1, i2)`。 |
+| `boundary_nodes` | `Array[Int]` | 領域境界上に位置する頂点インデックス配列。 |
+
+### `MeshQuality`
+
+`TriMesh2D::quality` が返す 2D メッシュ品質診断結果です。
+
+```moonbit
+#derive(Debug)
+pub struct MeshQuality {
+  min_angle_deg : Double
+  max_aspect_ratio : Double
+  mean_aspect_ratio : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `min_angle_deg` | `Double` | 全三角形中の最小内角（度、正三角形で $60^\circ$、空メッシュでは `0.0`）。 |
+| `max_aspect_ratio` | `Double` | 正規化アスペクト比 $\frac{l_{\max}}{2\sqrt{3}\,r_{\text{in}}}$ の最大値（正三角形で `1.0`）。 |
+| `mean_aspect_ratio` | `Double` | 全三角形の正規化アスペクト比の算術平均。 |
+
+### `TetMesh3D`
+
+節点ごとの境界フラグ配列を持つ非構造 3D 四面体メッシュです。
+
+```moonbit
+#derive(Debug)
+pub struct TetMesh3D {
+  points : Array[@vector.Vec3]
+  tets : Array[(Int, Int, Int, Int)]
+  boundary_nodes : Array[Bool]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `points` | `Array[@vector.Vec3]` | 3D 頂点座標配列。 |
+| `tets` | `Array[(Int, Int, Int, Int)]` | 各四面体の 0 始まり頂点インデックス 4 つ組 `(i0, i1, i2, i3)`。 |
+| `boundary_nodes` | `Array[Bool]` | `points` と同長の境界フラグ配列（外部境界面上の節点が `true`）。 |
+
+### `TetQuality`
+
+`TetMesh3D::quality` が返す 3D 四面体メッシュ品質診断結果です。
+
+```moonbit
+#derive(Debug)
+pub struct TetQuality {
+  min_volume : Double
+  max_volume : Double
+  total_volume : Double
+  max_aspect_ratio : Double
+  n_tets : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `min_volume` | `Double` | 最小正四面体体積（空メッシュでは `0.0`）。 |
+| `max_volume` | `Double` | 最大正四面体体積（空メッシュでは `0.0`）。 |
+| `total_volume` | `Double` | 全四面体体積の総和。 |
+| `max_aspect_ratio` | `Double` | 正規化辺対内接球半径アスペクト比 $\frac{h_{\max}}{2\sqrt{6}\,r_{\text{in}}}$ の最大値（正四面体で `1.0`、退化要素は `1.0e30`）。 |
+| `n_tets` | `Int` | 四面体総数。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 1D 格子メソッド（`Grid1D`）
+
+#### `Grid1D::uniform`
+
+```moonbit
+pub fn Grid1D::uniform(
+  a : Double,
+  b : Double,
+  n : Int,
+) -> Grid1D raise @numeric.NumericError
+```
+
+`@numeric.linspace(a, b, n)` を用いて `[a, b]` 上に `n` 個の等間隔節点を持つ 1D 格子を生成します。
+
+- **引数:** `a`, `b`（`b > a`）、`n`（`n >= 2`）。
+- **送出エラー:** `n < 2` または `b <= a` で `@numeric.InvalidInput`。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 11) // dx = 0.1
+```
+
+#### `Grid1D::len`
+
+```moonbit
+pub fn Grid1D::len(self : Grid1D) -> Int
+```
+
+節点数 `self.x.length()` を返します。
+
+#### `Grid1D::dx`
+
+```moonbit
+pub fn Grid1D::dx(self : Grid1D, i : Int) -> Double
+```
+
+セル `i`（`0 <= i < self.len() - 1`）の幅 `self.x[i + 1] - self.x[i]` を返します。
+
+#### `Grid1D::cell_centers`
+
+```moonbit
+pub fn Grid1D::cell_centers(self : Grid1D) -> Array[Double]
+```
+
+`@pde.solve_diffusion_1d_fvm` のセル順に対応する `n - 1` 個のセル中心座標 `0.5 * (self.x[i] + self.x[i + 1])` を返します。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 5)
+let centers = g.cell_centers() // [0.125, 0.375, 0.625, 0.875]
+let h0 = g.dx(0) // 0.25
+```
+
+---
+
+### 2D 格子メソッド（`Grid2D`）
+
+#### `Grid2D::uniform`
+
+```moonbit
+pub fn Grid2D::uniform(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+) -> Grid2D raise @numeric.NumericError
+```
+
+`[ax, bx] x [ay, by]` 上に $x$ 方向 `nx` 点・$y$ 方向 `ny` 点の均一 2D 直交格子を生成します。
+
+- **送出エラー:** `nx < 2`、`ny < 2`、`bx <= ax`、または `by <= ay` で `@numeric.InvalidInput`。
+
+#### `Grid2D::nx`
+
+```moonbit
+pub fn Grid2D::nx(self : Grid2D) -> Int
+```
+
+$x$ 方向の節点数（`self.x.length()`）を返します。
+
+#### `Grid2D::ny`
+
+```moonbit
+pub fn Grid2D::ny(self : Grid2D) -> Int
+```
+
+$y$ 方向の節点数（`self.y.length()`）を返します。
+
+#### `Grid2D::node_index`
+
+```moonbit
+pub fn Grid2D::node_index(self : Grid2D, ix : Int, iy : Int) -> Int
+```
+
+2D 格子添字 `(ix, iy)` を、`@pde.solve_poisson_2d_fdm` や `@pde.solve_heat_2d_fdm` が使用する行優先 1 次元インデックス `iy * self.nx() + ix` へ変換します。
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 2.0, 21, 0.0, 1.0, 11)
+let center_idx = g.node_index(10, 5) // 5 * 21 + 10 = 115
+```
+
+---
+
+### 2D 三角形メッシュメソッド（`TriMesh2D`）
+
+#### `TriMesh2D::rectangle`
+
+```moonbit
+pub fn TriMesh2D::rectangle(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+) -> TriMesh2D raise @numeric.NumericError
+```
+
+`[ax, bx] x [ay, by]` を `nx x ny` 個の矩形に分割し、各矩形を 2 個の反時計回り三角形に分割したメッシュ（頂点数 `(nx + 1) * (ny + 1)`、三角形数 `2 * nx * ny`）を生成し、外周上の全頂点を `boundary_nodes` に自動登録します。
+
+- **引数:** 領域範囲（`bx > ax`, `by > ay`）とセル分割数（`nx >= 1`, `ny >= 1`）。
+- **送出エラー:** `nx < 1`、`ny < 1`、`bx <= ax`、または `by <= ay` で `@numeric.InvalidInput`。
+
+```moonbit
+let mesh = @mesh.TriMesh2D::rectangle(0.0, 2.0, 8, 0.0, 1.0, 4)
+```
+
+#### `TriMesh2D::from_points`
+
+```moonbit
+pub fn TriMesh2D::from_points(
+  points : Array[@vector.Vec2],
+) -> TriMesh2D raise @numeric.NumericError
+```
+
+任意の 2D 点群から `@spatial.delaunay_2d(points)` により非構造三角形メッシュを構築し、凸包頂点（`@spatial.convex_hull_2d(points)`）を `boundary_nodes` として登録します。
+
+- **送出エラー:** `@spatial.delaunay_2d` / `@spatial.convex_hull_2d` からの `@numeric.NumericError`（非共線 3 点未満など）。
+
+```moonbit
+let pts = [
+  @vector.Vec2::new(0.0, 0.0),
+  @vector.Vec2::new(1.0, 0.0),
+  @vector.Vec2::new(1.0, 1.0),
+  @vector.Vec2::new(0.0, 1.0),
+  @vector.Vec2::new(0.5, 0.5),
+]
+let mesh = @mesh.TriMesh2D::from_points(pts)
+```
+
+#### `TriMesh2D::triangle_area`
+
+```moonbit
+pub fn TriMesh2D::triangle_area(self : TriMesh2D, tri_idx : Int) -> Double
+```
+
+三角形 `tri_idx` の非負面積 $\frac{1}{2}\lvert (b - a) \times (c - a) \rvert$ を返します。
+
+#### `TriMesh2D::total_area`
+
+```moonbit
+pub fn TriMesh2D::total_area(self : TriMesh2D) -> Double
+```
+
+メッシュ内全三角形の総面積を返します。
+
+#### `TriMesh2D::refine_uniform`
+
+```moonbit
+pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D
+```
+
+すべての三角形を辺の中点で 1 対 4 に整合細分化します（三角形数は 4 倍、辺長は半分）。1 パスのパックド `Int64` 辺マップにより、共有内部辺の中点は単一頂点として生成され境界フラグが解除され、境界辺の中点は引き続き `boundary_nodes` に登録されます。
+
+```moonbit
+let coarse = @mesh.TriMesh2D::rectangle(0.0, 1.0, 4, 0.0, 1.0, 4)
+let fine = coarse.refine_uniform() // 128 個の三角形（4 * 32）
+```
+
+#### `TriMesh2D::quality`
+
+```moonbit
+pub fn TriMesh2D::quality(self : TriMesh2D) -> MeshQuality
+```
+
+全三角形の最小内角（度）および正規化アスペクト比の最大値・平均値を算出します。空メッシュでは各フィールド `0.0` を返します。
+
+```moonbit
+let q = mesh.quality()
+println("min angle = \{q.min_angle_deg} deg, max AR = \{q.max_aspect_ratio}")
+```
+
+#### `TriMesh2D::to_vtk`
+
+```moonbit
+pub fn TriMesh2D::to_vtk(
+  self : TriMesh2D,
+  point_scalars? : Array[Double],
+  field_name? : String = "solution",
+) -> String
+```
+
+2D 三角形メッシュを ParaView レガシー ASCII VTK 形式（`DATASET UNSTRUCTURED_GRID`、セル種別 `5` = `VTK_TRIANGLE`、$z = 0.0$）へ出力します。`point_scalars` が `Some(vals)` かつ `vals.length() == self.vertices.length()` の場合、`field_name` 名の `POINT_DATA` `SCALARS` セクションを付与します（長さ不一致の場合は例外を送出せず `POINT_DATA` を省略します）。
+
+```moonbit
+let vtk = mesh.to_vtk(point_scalars=u, field_name="temperature")
+```
+
+---
+
+### 3D 四面体メッシュメソッド（`TetMesh3D`）
+
+#### `TetMesh3D::box`
+
+```moonbit
+pub fn TetMesh3D::box(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+  az : Double,
+  bz : Double,
+  nz : Int,
+) -> TetMesh3D raise @numeric.NumericError
+```
+
+`[ax, bx] x [ay, by] x [az, bz]` 上に `nx x ny x nz` 個の直方体セルを生成し、各セルを 6 個の正向き Kuhn 四面体に分割した整合 3D メッシュ（頂点数 `(nx + 1) * (ny + 1) * (nz + 1)`、四面体数 `6 * nx * ny * nz`）を構築します。6 つの外表面上の全節点を `boundary_nodes` で `true` に設定します。
+
+- **送出エラー:** `nx, ny, nz < 1` または `bx <= ax`・`by <= ay`・`bz <= az` で `@numeric.InvalidInput`。
+
+```moonbit
+let box = @mesh.TetMesh3D::box(0.0, 1.0, 4, 0.0, 1.0, 4, 0.0, 1.0, 4)
+```
+
+#### `TetMesh3D::from_points`
+
+```moonbit
+pub fn TetMesh3D::from_points(
+  points : Array[@vector.Vec3],
+) -> TetMesh3D raise @numeric.NumericError
+```
+
+任意の 3D 点群から `@spatial.delaunay_3d(points)` により非構造 3D 四面体メッシュを構築します。正規化面キーの $\mathcal{O}(T \log T)$ ソートにより 1 個の四面体にのみ属する外部三角形面を自動検出し、その頂点を `boundary_nodes` に `true` として記録します。
+
+- **送出エラー:** `@spatial.delaunay_3d` からの `@numeric.NumericError`（非共面 4 点未満など）。
+
+```moonbit
+let pts = [
+  @vector.Vec3::new(0.0, 0.0, 0.0),
+  @vector.Vec3::new(1.0, 0.0, 0.0),
+  @vector.Vec3::new(0.0, 1.0, 0.0),
+  @vector.Vec3::new(0.0, 0.0, 1.0),
+  @vector.Vec3::new(1.0, 1.0, 1.0),
+]
+let tet = @mesh.TetMesh3D::from_points(pts)
+```
+
+#### `TetMesh3D::tet_volume`
+
+```moonbit
+pub fn TetMesh3D::tet_volume(self : TetMesh3D, ti : Int) -> Double
+```
+
+四面体 `ti` の正の体積 $\frac{1}{6}\lvert (p_1 - p_0) \times (p_2 - p_0) \cdot (p_3 - p_0) \rvert$ を返します。
+
+#### `TetMesh3D::total_volume`
+
+```moonbit
+pub fn TetMesh3D::total_volume(self : TetMesh3D) -> Double
+```
+
+メッシュ内全四面体の総体積を返します。
+
+#### `TetMesh3D::quality`
+
+```moonbit
+pub fn TetMesh3D::quality(self : TetMesh3D) -> TetQuality
+```
+
+最小・最大・総体積、四面体数、および最大正規化アスペクト比を計算します。四面体が 0 個のときは各フィールド `0` を返します。
+
+```moonbit
+let q = box.quality()
+println("total vol = \{q.total_volume}, max AR = \{q.max_aspect_ratio}")
+```
+
+#### `TetMesh3D::to_vtk`
+
+```moonbit
+pub fn TetMesh3D::to_vtk(
+  self : TetMesh3D,
+  point_scalars? : Array[Double],
+  field_name? : String = "u",
+) -> String raise @numeric.NumericError
+```
+
+3D 四面体メッシュ（および任意の節点スカラー場）を ParaView レガシー ASCII VTK 形式（`DATASET UNSTRUCTURED_GRID`、セル種別 `10` = `VTK_TETRA`）へ出力します。
+
+- **引数:**
+  - `point_scalars` *（省略可能）*: 長さ `self.points.length()` の節点スカラー配列。
+  - `field_name` *（既定値 `"u"`）*: VTK `SCALARS` 属性名。
+- **戻り値:** レガシー ASCII VTK 文字列。
+- **送出エラー:** `point_scalars` が `Some(vals)` で `vals.length() != self.points.length()` のとき `@numeric.InvalidDimension`。
+
+```moonbit
+let vtk = box.to_vtk(point_scalars=u_nodal, field_name="u_fem")
+```

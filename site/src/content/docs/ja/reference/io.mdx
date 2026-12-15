@@ -1,37 +1,295 @@
 ---
-title: io — 純 MoonBit NumPy .npy & 科学技術 CSV/TSV 入出力
-description: ks250206/moonScienceCore/io の API リファレンス。依存ゼロの NumPy .npy v1.0/v2.0 バイナリエンコード/デコード（numpy.load 完全互換）および科学技術 CSV/TSV パーサ・フォーマッタ。
+title: io — 科学 CSV/TSV・NumPy .npy バイナリ I/O
+description: ks250206/moonScienceCore/io パッケージの完全 API リファレンス。RFC-4180 対応 CSV/TSV 行列・テーブルパーサ＆フォーマッタ、および純粋 MoonBit による NumPy .npy（v1.0/v2.0/v3.0）実数・複素数バイナリエンコーダ／デコーダ。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/io`
 
-`io` パッケージは C/Python/JS ランタイム依存ゼロの純 MoonBit 数値データ入出力を提供します。`numpy.save` / `numpy.load` とビット完全互換の **NumPy `.npy` v1.0/v2.0** バイナリ変換（`<f8`, `>f8`, `<f4`, `>f4`、C 順序 / Fortran 順序対応）およびコメント・ヘッダ・`NaN`/`Inf` 対応の **CSV/TSV** 行列・テーブル入出力を備えています。
+`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）と、`@tensor.Tensor`・`@matrix.Matrix`・`@matrix.ComplexMatrix` を `numpy.save` / `numpy.load` と 100% バイト互換に読み書きする **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit（`Bytes` / `String` ベース） |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C/Python FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## フォーマット互換性とパーサ仕様
+
+### CSV / TSV エンジン
+
+- **単一パススキャナ:** 中間行配列を作らずインデックス走査で処理。`\n` / `\r\n`、空行、先頭空白付きコメント行を自動スキップします。
+- **RFC-4180 クォート対応:** 二重引用符内の区切り文字や改行を正しく認識し、ヘッダ文字列中の `""` エスケープを復元します。
+- **数値パーサ:** 有効桁 15 桁以下・指数 `[-22, 22]` に対して単一丸め IEEE-754 高速パスを適用し、高精度や極端な指数では `@string.parse_double` へフォールバックします。`nan`/`NaN`/`NAN`、`inf`/`Inf`/`INF`、`+inf`/`+Inf`/`+INF`、`-inf`/`-Inf`/`-INF` にも対応します。
+
+### NumPy `.npy` バイナリ仕様
+
+| 処理 | 対応バージョン | 対応 `descr`（データ型） | メモリレイアウト |
+| :--- | :--- | :--- | :--- |
+| **実数エンコード** | v1.0（ヘッダ 65,000 バイト超で自動 v2.0）、64 バイト整列 | `<f8`（IEEE-754 リトルエンディアン `float64`） | C 連続（`fortran_order: False`） |
+| **複素数エンコード** | v1.0 / v2.0、64 バイト整列 | `<c16`（インターリーブ `[re, im]` リトルエンディアン `float64`） | C 連続（`fortran_order: False`） |
+| **実数デコード** | v1.0, v2.0, v3.0 | `<f8`, `=f8`, `f8`, `>f8`, `<f4`, `=f4`, `f4`, `>f4`, `<i4`, `=i4`, `i4`, `>i4`, `<i8`, `=i8`, `i8`, `>i8`, `<u4`, `=u4`, `u4`, `<u8`, `=u8`, `u8`, `\|u1`, `<u1`, `u1` | C 順序・Fortran 順序（自動で C 順序へ変換） |
+| **複素数デコード** | v1.0, v2.0, v3.0 | `<c16`, `=c16`, `c16`, `>c16`, `<c8`, `=c8`, `c8`, `>c8`、および上記実数型からの自動昇格 | C 順序・Fortran 順序 |
+
+<Aside type="note">
+不正・過大な `.npy` データから保護するため、デコーダはヘッダ長上限 **16 MiB**（`16,777,216` バイト）および総要素数上限 **$2^{28}$**（`268,435,456` 要素）を検証します。0 次元スカラー形状 `()` の `.npy` は `@tensor.Tensor` へのデコード時に 1 次元形状 `[1]` へ昇格されます。
+</Aside>
 
 ## クイックスタート
 
 ```moonbit
-fn io_example() -> Unit raise @numeric.NumericError {
-  // NumPy .npy バイナリ出力・読み込み（numpy.load / numpy.save とビット完全互換）
-  let t = @tensor.Tensor::new([2, 3], [1.25, -2.5, 3.75, 0.0, 42.125, -1.0e-9])
-  let npy_bytes = @io.encode_npy_tensor(t)
-  let decoded = @io.decode_npy_tensor(npy_bytes)
+fn io_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. コメント行・ヘッダ付き科学 CSV の読み込みと TSV 出力
+  let csv =
+    #|# XRD scan export
+    #|two_theta,intensity
+    #|20.0,125.5
+    #|20.5,412.0
+    #|21.0,98.25
+  let table = @io.parse_csv_table(csv)
+  let tsv = @io.format_csv_matrix(table.data, delimiter="\t", headers=table.headers)
 
-  // コメント・ヘッダ付き科学技術 CSV パース
-  let csv = "# XRD scan\ntwo_theta,intensity\n20.0, 125.5\n20.5, 340.25\n"
-  let tbl = @io.parse_csv_table(csv)
-  println("decoded shape = \{decoded.shape}, headers = \{tbl.headers}")
+  // 2. NumPy .npy バイナリによる Matrix / ComplexMatrix の往復変換
+  let npy_bytes = @io.encode_npy_matrix(table.data)
+  let restored = @io.decode_npy_matrix(npy_bytes)
+
+  let cm = @matrix.ComplexMatrix::from_real(table.data)
+  let c_bytes = @io.encode_npy_complex_matrix(cm)
+  let cm_restored = @io.decode_npy_complex_matrix(c_bytes)
+
+  println(
+    "headers = \{table.headers}, restored = \{restored.rows()}x\{restored.cols()}, c_bytes = \{c_bytes.length()}",
+  )
+  ignore(tsv)
+  ignore(cm_restored)
 }
 ```
 
-## リファレンス
+---
 
-| カテゴリ | 関数 / 型 |
-| --- | --- |
-| **NumPy `.npy` バイナリ** | `encode_npy_tensor(t)`（`<f8`）, `decode_npy_tensor(bytes)`（`f8`/`f4`/`i4`/`i8`/`u4`/`u8`/`u1`）, `encode_npy_matrix(m)`, `decode_npy_matrix(bytes)`, `encode_npy_complex_matrix(cm)`（`<c16`）, `decode_npy_complex_matrix(bytes)`（`c16`/`c8`/実数） |
-| **CSV / TSV テーブル** | `CsvTable`, `parse_csv_matrix(text, delimiter?, skip_rows?, comment?)`, `parse_csv_table(text, delimiter?, comment?)`, `format_csv_matrix(m, delimiter?, headers?)` |
+## 定数・エラー型
+
+このパッケージ独自の定数やエラー型はありません。エラーを送出し得るパーサ・フォーマッタ・デコーダはすべて `@numeric.NumericError` を送出します。
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `io` での発生条件 |
+| :--- | :--- |
+| `InvalidInput(String)` | `parse_csv_matrix` / `parse_csv_table` での浮動小数点パース失敗や数値行不在、`decode_npy_*` でのマジックバイト不正（`\x93NUMPY` 不一致）・未対応バージョン・ヘッダ／ペイロード途中終了・ヘッダ 16 MiB 超過・`descr` / `shape` 欠損・未対応 dtype。 |
+| `InvalidDimension(String)` | `parse_csv_matrix` の行間列数不一致、`parse_csv_table` のヘッダ列数との不一致、`format_csv_matrix` の `headers.length() != m.cols()`、`decode_npy_*` の負次元・要素数 $2^{28}$ 超過、および `decode_npy_matrix` / `decode_npy_complex_matrix` での非 2 次元・非正次元。 |
+
+---
+
+## 型リファレンス
+
+### `CsvTable`
+
+`parse_csv_table` が返す、列ヘッダ名配列と数値 `@matrix.Matrix` 本体の組です。
+
+```moonbit
+#derive(Debug)
+pub struct CsvTable {
+  headers : Array[String]
+  data : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `headers` | `Array[String]` | 最初の非空・非コメント行から抽出・アンエスケープされた列名配列。 |
+| `data` | `@matrix.Matrix` | 後続の全データ行を格納した形状 `(n_rows, headers.length())` の数値行列。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### CSV / TSV パーサ・フォーマッタ
+
+#### `parse_csv_matrix`
+
+```moonbit
+pub fn parse_csv_matrix(
+  text : String,
+  delimiter? : Char = ',',
+  skip_rows? : Int = 0,
+  comment? : Char = '#',
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+区切り文字付き数値テキスト（CSV・TSV・セミコロン区切り等）を `@matrix.Matrix` へパースします。空行と先頭非空白文字が `comment` に一致する行を自動的に除外し、残りの行から先頭 `skip_rows` 行をスキップしたのち矩形の数値行列を読み込みます。
+
+- **引数:**
+  - `text`: 入力 CSV/TSV 文字列。
+  - `delimiter` *（既定値 `','`）*: 列区切り文字（TSV なら `'\t'`）。
+  - `skip_rows` *（既定値 `0`）*: 数値データ前に読み飛ばす非空・非コメント行数（ヘッダ行のスキップ等）。
+  - `comment` *（既定値 `'#'`）*: コメント行頭文字。
+- **戻り値:** パースされた `@matrix.Matrix`。
+- **送出エラー:** 数値行がないか数値パースに失敗した場合 `@numeric.InvalidInput`、行ごとに列数が異なる場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let data = "x,y\n1.0,2.5\n3.0,4.5\n"
+let m = @io.parse_csv_matrix(data, skip_rows=1) // 2x2 Matrix
+```
+
+#### `parse_csv_table`
+
+```moonbit
+pub fn parse_csv_table(
+  text : String,
+  delimiter? : Char = ',',
+  comment? : Char = '#',
+) -> CsvTable raise @numeric.NumericError
+```
+
+最初の非空・非コメント行を列ヘッダ（RFC-4180 の二重引用符および `""` エスケープ対応）として読み込み、後続の非空・非コメント行をすべて数値行列としてパースします。
+
+- **引数:**
+  - `text`: ヘッダ行付き CSV/TSV 文字列。
+  - `delimiter` *（既定値 `','`）*: 列区切り文字。
+  - `comment` *（既定値 `'#'`）*: コメント行頭文字。
+- **戻り値:** `headers` と `data` を含む `CsvTable`。
+- **送出エラー:** ヘッダまたはデータ行が欠如しているか数値パースに失敗すると `@numeric.InvalidInput`、データ行の列数がヘッダ数と異なると `@numeric.InvalidDimension`。
+
+```moonbit
+let tbl = @io.parse_csv_table("t;voltage\n0.0;1.2\n0.1;0.9\n", delimiter=';')
+```
+
+#### `format_csv_matrix`
+
+```moonbit
+pub fn format_csv_matrix(
+  m : @matrix.Matrix,
+  delimiter? : String = ",",
+  headers? : Array[String],
+) -> String raise @numeric.NumericError
+```
+
+`@matrix.Matrix` を任意の区切り文字列とオプションのヘッダ行付きで CSV/TSV 文字列へ整形します。
+
+- **引数:**
+  - `m`: 出力対象の行列。
+  - `delimiter` *（既定値 `","`）*: 列間に挿入する区切り文字列（例: `"\t"`, `", "`）。
+  - `headers` *（省略可能）*: 列名配列。指定する場合は `headers.length() == m.cols()` が必須。
+- **戻り値:** 末尾に `'\n'` を含む整形済みテキスト。
+- **送出エラー:** `headers` の長さが `m.cols()` と一致しないとき `@numeric.InvalidDimension`。
+
+```moonbit
+let m = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let out = @io.format_csv_matrix(m, headers=["a", "b"])
+```
+
+---
+
+### NumPy `.npy` バイナリエンコード
+
+#### `encode_npy_tensor`
+
+```moonbit
+pub fn encode_npy_tensor(t : @tensor.Tensor) -> Bytes
+```
+
+任意の次元の `@tensor.Tensor` を、NumPy `.npy` バイナリ（v1.0、ヘッダ 65,000 バイト超時は自動 v2.0、64 バイト整列、`descr: '<f8'`、C 連続）へエンコードします。Python の `numpy.load` でそのまま読み込めます。
+
+```moonbit
+let t = @tensor.Tensor::new([2, 3, 4], Array::make(24, 1.0))
+let bytes = @io.encode_npy_tensor(t)
+```
+
+#### `encode_npy_matrix`
+
+```moonbit
+pub fn encode_npy_matrix(m : @matrix.Matrix) -> Bytes
+```
+
+形状 `(m.rows(), m.cols())` の 2D `@matrix.Matrix` を直接 NumPy `.npy` バイナリ（`descr: '<f8'`、C 連続）へエンコードします。
+
+```moonbit
+let m = @matrix.Matrix::eye(4)
+let bytes = @io.encode_npy_matrix(m)
+```
+
+#### `encode_npy_complex_matrix`
+
+```moonbit
+pub fn encode_npy_complex_matrix(m : @matrix.ComplexMatrix) -> Bytes
+```
+
+2D `@matrix.ComplexMatrix` を `descr: '<c16'`（リトルエンディアン IEEE-754 `[re, im]` 交互配置 `float64` ペア、C 連続）の NumPy `.npy` v1.0/v2.0 バイナリへエンコードします。Python の `numpy.load` で `complex128` 配列として厳密に読み込めます。
+
+```moonbit
+let cm = @matrix.ComplexMatrix::zeros(3, 3)
+let bytes = @io.encode_npy_complex_matrix(cm)
+```
+
+---
+
+### NumPy `.npy` バイナリデコード
+
+#### `decode_npy_tensor`
+
+```moonbit
+pub fn decode_npy_tensor(data : Bytes) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+NumPy `.npy`（v1.0 / v2.0 / v3.0）バイナリを C 連続の `Double` 型 `@tensor.Tensor` へデコードします。float64（`<f8`, `=f8`, `f8`, `>f8`）、float32（`<f4`, `=f4`, `f4`, `>f4`）、int32（`<i4`, `=i4`, `i4`, `>i4`）、int64（`<i8`, `=i8`, `i8`, `>i8`）、uint32（`<u4`, `=u4`, `u4`）、uint64（`<u8`, `=u8`, `u8`）、uint8（`|u1`, `<u1`, `u1`）に対応し、Fortran 順序の配列は自動的に C 順序へ転置変換します。
+
+- **引数:** `data` — 生の `.npy` バイト列。
+- **戻り値:** C 連続の `@tensor.Tensor`（0 次元スカラー `()` は形状 `[1]` として返却）。
+- **送出エラー:** データ不足・マジックバイト不正・未対応バージョン・ヘッダ破損・ヘッダ 16 MiB 超過・未対応 dtype・ペイロード途中終了で `@numeric.InvalidInput`、負次元または要素数 `> 268435456` で `@numeric.InvalidDimension`。
+
+```moonbit
+let t = @io.decode_npy_tensor(bytes)
+println("shape = \{t.shape}")
+```
+
+#### `decode_npy_matrix`
+
+```moonbit
+pub fn decode_npy_matrix(data : Bytes) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+2 次元実数 NumPy `.npy` バイト列を `decode_npy_tensor(data)` および `.to_matrix()` を介して `@matrix.Matrix` へ直接デコードします。
+
+- **引数:** `data` — 2D `.npy` バイト列。
+- **戻り値:** `@matrix.Matrix`。
+- **送出エラー:** `decode_npy_tensor` からの `@numeric.InvalidInput`、または 2 次元でない場合の `@numeric.InvalidDimension`。
+
+```moonbit
+let m = @io.decode_npy_matrix(bytes)
+```
+
+#### `decode_npy_complex_matrix`
+
+```moonbit
+pub fn decode_npy_complex_matrix(
+  data : Bytes,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+2 次元複素数 NumPy `.npy` バイト列（`<c16`, `=c16`, `c16`, `>c16`, `<c8`, `=c8`, `c8`, `>c8`、C 順序・Fortran 順序両対応）を `@matrix.ComplexMatrix` へデコードします。実数 dtype（`<f8` や `<f4` など）が渡された場合は自動的に `decode_npy_matrix` で読み込み、`@matrix.ComplexMatrix::from_real` で複素行列へ昇格して返します。
+
+- **引数:** `data` — 2D 複素数または実数 `.npy` バイト列。
+- **戻り値:** `@matrix.ComplexMatrix`。
+- **送出エラー:** 破損・途中終了・未対応 dtype で `@numeric.InvalidInput`、非 2 次元・非正次元・要素数 `> 268435456` で `@numeric.InvalidDimension`。
+
+```moonbit
+let cm = @io.decode_npy_complex_matrix(c_bytes)
+```

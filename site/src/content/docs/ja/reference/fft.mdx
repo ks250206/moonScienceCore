@@ -1,63 +1,632 @@
 ---
-title: fft — 任意長 1D/2D/3D FFT・RFFT・窓関数
-description: ks250206/moonScienceCore/fft の API リファレンス。Radix-2 Cooley-Tukey、Bluestein Chirp-Z 任意長 FFT、RFFT/IRFFT、2D/3D FFT、周波数ビン、Hann/Hamming/Blackman/Kaiser 窓関数。
+title: fft — 1D/2D/3D FFT・RFFT・分割バッファ Plan・CZT・DCT/DST・Hilbert
+description: ks250206/moonScienceCore/fft パッケージの完全 API リファレンス。任意長 O(N log N) の 1D/2D/3D FFT/IFFT および RFFT/IRFFT、ゼロボクシング分割バッファ変換、再利用可能な FftPlan、Bluestein チャープ Z 変換（CZT）、Type-II/III DCT/DST、解析信号 Hilbert 変換、周波数グリッド、シフト、窓関数。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/fft`
 
-`fft` パッケージは **任意の長さ $N \ge 1$** に対して $O(N \log N)$ の離散フーリエ変換を実装します。2 のべき乗長には反復型 Radix-2 Cooley–Tukey バタフライ、素数を含む非 2 べき長には Bluestein Chirp-Z 変換を自動選択します。実数入力の `rfft`/`irfft`、2D/3D FFT（`fft2`/`fft3`）、周波数配列、シフト操作、および標準窓関数を備えています。
+`ks250206/moonScienceCore/fft` は、任意長 $O(N \log N)$ の高速フーリエ変換およびスペクトル変換を純粋 MoonBit で実装したパッケージです。2 のべき乗長にはキャッシュ済み Radix-4/Radix-2 Cooley–Tukey プラン、5-smooth 長（$2^a 3^b 5^c$）には Stockham 自動整列混合基数 2/3/4/5 カーネル、その他の任意長には分割バッファ Bluestein チャープ Z アルゴリズムを自動選択します。ゼロアロケーション再利用可能な `FftPlan`、ゼロボクシング 1D 分割バッファ API（`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`）、1D/2D/3D 複素・実数変換（平面波 DFT 電荷密度グリッド向け `rfft3`/`irfft3`）、チャープ Z 変換（`czt`）、Makhoul 法 DCT-II/III・DST-II/III、解析信号 Hilbert 変換（`hilbert`）、周波数軸・シフト・窓関数を網羅します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **DFT / IDFT 規約:** NumPy / SciPy と同一規約（逆変換で $1/N$ 正規化）：
+  $$
+  X[k] = \sum_{n=0}^{N-1} x[n] e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k] e^{+2\pi i k n / N}
+  $$
+- **3 系統任意長ディスパッチ:**
+  1. 2 のべき乗長（$N = 2^m$）: $N = 8192$ までキャッシュされたビット反転表と 1/4 波長回転因子表を用いる Radix-4/Radix-2 分割配列カーネル（再利用時三角関数呼び出しゼロ）。
+  2. 5-smooth 長（$N = 2^a 3^b 5^c$）: Stockham 混合基数 2/3/4/5 分割バッファ FFT。
+  3. 任意長: サイズ $\ge 2N - 1$ の 2 のべき乗畳み込みによる分割バッファ Bluestein 法。
+- **実数変換（`rfft`, `rfft2`, `rfft3`, `rfft_split`）:** 最終軸の非冗長エルミート半スペクトル（長さ `n / 2 + 1`）のみを返し、偶数長では半長複素パッキングで高速化します。
+- **チャープ Z 変換（`czt`）:** 複素 $z$ 平面上の任意の対数螺旋輪郭に沿って $X[k] = \sum_{n=0}^{N-1} x[n]\, a^{-n} w^{nk}$（$k = 0 \dots m - 1$）を $O((N+m)\log(N+m))$ で評価します。
+- **DCT-II/III・DST-II/III:** 長さ $N$ の実 FFT 1 回に基づく Makhoul 置換法で実装され、`scipy.fft.dct`/`dst`（`type=2`）と完全一致します（`ortho=true` で正規直交化）。
+- **解析信号（`hilbert`）:** 正周波数成分を 2 倍・負周波数を 0・DC（および偶数長 Nyquist）を 1 倍にして $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$ を生成します。
 
 ## クイックスタート
 
 ```moonbit
-fn fft_example() -> Unit raise @numeric.NumericError {
-  // 素数長（17点）の実信号に対する RFFT / IRFFT
-  let x = Array::makei(17, fn(i) { @math.sin(0.5 * i.to_double()) })
-  let spec = @fft.rfft(x) // 長さ 17/2 + 1 = 9
-  let rec = @fft.irfft(spec, n=17) // 厳密復元
-  let freqs = @fft.rfft_freq(17, d=0.01)
-  println("bins = \{spec.length()}, nyquist = \{freqs[freqs.length() - 1]} Hz, rec[0] = \{rec[0]}")
+fn fft_demo() -> Unit raise @numeric.NumericError {
+  // 1. 実数余弦波の RFFT / IRFFT
+  let n = 64
+  let x = Array::makei(n, fn(i) {
+    @math.cos(@numeric.TAU * 3.0 * i.to_double() / n.to_double())
+  })
+  let spec = @fft.rfft(x)       // 長さ 33、ビン 3 にピーク
+  let freqs = @fft.rfft_freq(n, d=1.0 / 64.0)
+  let rec = @fft.irfft(spec, n=n)
+
+  // 2. ゼロボクシング分割バッファ上の再利用可能 FftPlan
+  let plan = @fft.FftPlan::new(n)
+  let re = FixedArray::makei(n, fn(i) { x[i] })
+  let im = FixedArray::make(n, 0.0)
+  plan.transform_split_in_place(re, im)
+  plan.transform_split_in_place(re, im, inverse=true)
+
+  // 3. 正規直交 DCT-II / IDCT 往復変換
+  let c = @fft.dct(x, ortho=true)
+  let x_back = @fft.idct(c, ortho=true)
+  println("peak_f=\{freqs[3]}, rec0=\{rec[0]}, back0=\{x_back[0]}")
 }
 ```
 
 ---
 
-## 定義規約
+## 定数・エラー型
 
-順変換（正規化なし）および逆変換（$1/N$ 正規化）は SciPy / NumPy と同じ規約に従います。
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
 
-$$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k]\, e^{+2\pi i k n / N}$$
-
-## 関数リファレンス
-
-| 関数 | シグネチャ | 説明 |
-| --- | --- | --- |
-| `fft` / `ifft` | `(Array[Complex]) -> Array[Complex]` | 任意長 $N \ge 0$ の 1D 順変換 / 逆変換（2 べき長では Radix-4 分離配列高速パス）。 |
-| `FftPlan` | `FftPlan::new(n)`, `fft_into`, `ifft_into`, `transform_split_in_place` | ビット反転表・回転因子を事前計算する再利用可能プラン（STFT・2D FFT・反復変換向け）。 |
-| `fft_in_place` / `ifft_in_place` | `(Array[Complex]) -> Unit raise NumericError` | 2 のべき乗長バッファ向けのゼロアロケーション in-place FFT / IFFT。 |
-| `rfft` | `(Array[Double]) -> Array[Complex]` | 実信号入力の FFT（非負周波数 $N/2 + 1$ ビンを返却。偶数 2 べき長では $N/2$ 複素パック高速パス）。 |
-| `irfft` | `(Array[Complex], n?) -> Array[Double] raise NumericError` | エルミート対称逆実 FFT で長さ `n` の実信号を復元（偶数 2 べき長では $N/2$ パック高速パス）。 |
-| `fft2` / `ifft2` | `(Array[Array[Complex]]) -> ... raise NumericError` | 画像・SAED パターン・2D RSM マップ向け 2D FFT / IFFT。 |
-| `fft3` / `ifft3` | `(Array[Array[Array[Complex]]]) -> ... raise NumericError` | 電子密度・逆格子空間ボリューム向け 3D FFT / IFFT。 |
-| `fft_shift` / `ifft_shift` | `(Array[T]) -> Array[T]` | DC 成分を中央へシフト / 復元。 |
-| `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | サンプリング間隔 `d` に対応する周波数ビン配列。 |
-| `next_pow2` | `(Int) -> Int` | `n` 以上の最小の 2 のべき乗。 |
-| `hann_window`, `hamming_window`, `blackman_window`, `kaiser_window` | `(Int) -> Array[Double]` / `(Int, Double) -> Array[Double]` | スペクトル解析および FIR フィルタ設計用窓関数（Kaiser 窓は $I_0(\beta\sqrt{1-t^2})/I_0(\beta)$）。 |
+| バリアント | `fft` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `FftPlan::new` / `fft_in_place` / `ifft_in_place` に 2 のべき乗以外の長さを指定、`FftPlan` メソッドや `fft_split`/`ifft_split`/`irfft_split` のバッファ長不一致、2D/3D 変換の空・不揃い（ragged）配列、`irfft`/`irfft_split`/`irfft2`/`irfft3` で出力長が非正。 |
+| `@numeric.InvalidInput(String)` | `fft_freq` / `rfft_freq` で `n <= 0` または `d <= 0.0`、`czt` で `m <= 0`・`a == 0`・`w == 0`。 |
 
 ---
 
-## 拡張スペクトル変換（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | 概要 |
-| --- | --- |
-| `czt(x, m?, w?, a?)` | Bluestein チャープ Z 変換（`scipy.signal.czt` 互換） |
-| `dct(x, ortho?)` / `idct(y, ortho?)` | $O(N \log N)$ Type-II 離散コサイン変換・逆変換（`scipy.fft.dct`/`idct` 互換） |
-| `dst(x, ortho?)` / `idst(y, ortho?)` | $O(N \log N)$ Type-II 離散サイン変換・逆変換（`scipy.fft.dst`/`idst` 互換） |
-| `hilbert(x)` | ヒルベルト変換による解析信号 $x + i\mathcal{H}\{x\}$（`scipy.signal.hilbert` 互換） |
-| `rfft2(x)` / `irfft2(spec, n_cols?)` | 2 次元実数 FFT / 逆 FFT（`numpy.fft.rfft2`/`irfft2` 互換） |
+### `FftPlan`
+
+ビット反転表、1/4 波長回転因子表、および作業バッファを事前計算した再利用可能な 2 のべき乗長 FFT プランです。
+
+```moonbit
+pub struct FftPlan {
+  n : Int
+  log2n : Int
+  bitrev : FixedArray[Int]
+  cos_fwd : FixedArray[Double]
+  sin_fwd : FixedArray[Double]
+  work_re : FixedArray[Double]
+  work_im : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n` | `Int` | 変換長（2 のべき乗、$n \ge 1$）。 |
+| `log2n` | `Int` | 厳密な $\log_2 n$。 |
+| `bitrev` | `FixedArray[Int]` | 長さ `n` のビット反転置換テーブル。 |
+| `cos_fwd` | `FixedArray[Double]` | 1/4 波長順変換回転因子 $\cos(-2\pi k / n)$（$k < n/4$）。 |
+| `sin_fwd` | `FixedArray[Double]` | 1/4 波長順変換回転因子 $\sin(-2\pi k / n)$（$k < n/4$）。 |
+| `work_re` | `FixedArray[Double]` | `fft_into` / `ifft_into` が再利用する実部スクラッチバッファ。 |
+| `work_im` | `FixedArray[Double]` | `fft_into` / `ifft_into` が再利用する虚部スクラッチバッファ。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 再利用可能プラン（`FftPlan`）
+
+#### `FftPlan::new`
+
+```moonbit
+pub fn FftPlan::new(n : Int) -> FftPlan raise @numeric.NumericError
+```
+
+2 のべき乗長 `n >= 1` に対する `FftPlan` を生成します（$n \le 8192$ ではモジュールキャッシュから複製し三角関数呼び出しを省略）。`n` が 2 のべき乗でない場合 `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let plan = @fft.FftPlan::new(1024)
+```
+
+#### `FftPlan::transform_split_in_place`
+
+```moonbit
+pub fn FftPlan::transform_split_in_place(
+  self : FftPlan,
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  inverse? : Bool = false,
+) -> Unit raise @numeric.NumericError
+```
+
+長さ `self.n` の分割配列 `(re, im)` 上でゼロアロケーションのインプレース順変換（`inverse = false`）または $1/N$ 正規化逆変換（`inverse = true`）を実行します。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+plan.transform_split_in_place(re, im, inverse=false)
+```
+
+#### `FftPlan::fft_into`
+
+```moonbit
+pub fn FftPlan::fft_into(
+  self : FftPlan,
+  input : Array[@complex.Complex],
+  out : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+プランのテーブルとスクラッチ領域を再利用して `input` の順 FFT を `out` へ書き込みます。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+plan.fft_into(sig, spec_out)
+```
+
+#### `FftPlan::ifft_into`
+
+```moonbit
+pub fn FftPlan::ifft_into(
+  self : FftPlan,
+  input : Array[@complex.Complex],
+  out : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+プランを再利用して `input` の $1/N$ 正規化逆 FFT を `out` へ書き込みます。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+plan.ifft_into(spec_out, time_out)
+```
+
+---
+
+### 1D 複素・実数 FFT
+
+#### `next_pow2`
+
+```moonbit
+pub fn next_pow2(n : Int) -> Int
+```
+
+`n` 以上の最小の 2 のべき乗を返します（`n <= 1` では `1`）。
+
+```moonbit
+let p = @fft.next_pow2(100) // 128
+```
+
+#### `fft`
+
+```moonbit
+pub fn fft(input : Array[@complex.Complex]) -> Array[@complex.Complex]
+```
+
+任意長 $N \ge 0$ の 1D 順離散フーリエ変換を $O(N \log N)$ で計算します。
+
+```moonbit
+let spec = @fft.fft(samples)
+```
+
+#### `ifft`
+
+```moonbit
+pub fn ifft(input : Array[@complex.Complex]) -> Array[@complex.Complex]
+```
+
+任意長 $N \ge 0$ の $1/N$ 正規化 1D 逆離散フーリエ変換を計算します。
+
+```moonbit
+let recovered = @fft.ifft(spec)
+```
+
+#### `fft_in_place`
+
+```moonbit
+pub fn fft_in_place(
+  buf : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+2 のべき乗長配列に対するインプレース 1D 順 FFT です。2 のべき乗以外では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+@fft.fft_in_place(buf)
+```
+
+#### `ifft_in_place`
+
+```moonbit
+pub fn ifft_in_place(
+  buf : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+2 のべき乗長配列に対する $1/N$ 正規化インプレース 1D 逆 FFT です。2 のべき乗以外では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+@fft.ifft_in_place(buf)
+```
+
+#### `rfft`
+
+```moonbit
+pub fn rfft(input : Array[Double]) -> Array[@complex.Complex]
+```
+
+任意長 $N \ge 0$ の実数入力 1D FFT を計算し、`N / 2 + 1` 個の非負周波数ビンを返します。偶数長では半長複素パッキングで高速化されます。
+
+```moonbit
+let half_spec = @fft.rfft([1.0, 2.0, 3.0, 4.0]) // 長さ 3
+```
+
+#### `irfft`
+
+```moonbit
+pub fn irfft(
+  spectrum : Array[@complex.Complex],
+  n? : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`rfft` の逆変換で長さ `n` の実信号を復元します（`n` 省略時は `2 * (spectrum.length() - 1)`。奇数長復元時は `n` を明示指定）。出力長が `<= 0` の場合 `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let sig = @fft.irfft(half_spec, n=4)
+```
+
+---
+
+### ゼロボクシング分割バッファ 1D FFT
+
+#### `fft_split`
+
+```moonbit
+pub fn fft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double]) raise @numeric.NumericError
+```
+
+等長の分割 `(re, im)` バッファに対するゼロボクシング 1D 順複素 FFT（任意長対応）です。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let (out_re, out_im) = @fft.fft_split(re, im)
+```
+
+#### `ifft_split`
+
+```moonbit
+pub fn ifft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double]) raise @numeric.NumericError
+```
+
+等長の分割 `(re, im)` バッファに対するゼロボクシング $1/N$ 正規化 1D 逆複素 FFT です。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let (x_re, x_im) = @fft.ifft_split(out_re, out_im)
+```
+
+#### `rfft_split`
+
+```moonbit
+pub fn rfft_split(
+  x : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double])
+```
+
+ゼロボクシング 1D 実数 FFT を実行し、長さ `x.length() / 2 + 1` の分割スペクトル `(re, im)` を返します。
+
+```moonbit
+let (spec_re, spec_im) = @fft.rfft_split(x_fixed)
+```
+
+#### `irfft_split`
+
+```moonbit
+pub fn irfft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  n? : Int = -1,
+) -> FixedArray[Double] raise @numeric.NumericError
+```
+
+エルミート分割スペクトル `(re, im)` に対するゼロボクシング 1D 複素→実数逆 FFT です。`n < 0`（既定 `-1`）では出力長を `2 * (re.length() - 1)` と推定します。長さ不一致または出力長非正で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let x_rec = @fft.irfft_split(spec_re, spec_im, n=x_fixed.length())
+```
+
+---
+
+### 2D・3D 複素および実数 FFT
+
+#### `fft2`
+
+```moonbit
+pub fn fft2(
+  grid : Array[Array[@complex.Complex]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+任意サイズ矩形グリッド `rows x cols` の 2D 順複素 FFT です。行長不揃いで `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let f2 = @fft.fft2(grid)
+```
+
+#### `ifft2`
+
+```moonbit
+pub fn ifft2(
+  grid : Array[Array[@complex.Complex]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+$1 / (\text{rows} \cdot \text{cols})$ 正規化付き 2D 逆複素 FFT です。行長不揃いで `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let g_rec = @fft.ifft2(f2)
+```
+
+#### `rfft2`
+
+```moonbit
+pub fn rfft2(
+  x : Array[Array[Double]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+形状 `ny x (nx / 2 + 1)` のエルミート半スペクトルを返す 2D 実数 FFT（`numpy.fft.rfft2` 互換）です。空または行長不揃いで `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let spec2d = @fft.rfft2(image_rows)
+```
+
+#### `irfft2`
+
+```moonbit
+pub fn irfft2(
+  spec : Array[Array[@complex.Complex]],
+  n_cols? : Int,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+`rfft2` の厳密逆変換となる 2D 複素→実数逆 FFT です。`n_cols` 省略時は `2 * (spec[0].length() - 1)`（幅 1 のときは `1`）となります。空・不揃い・非正幅で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let img_back = @fft.irfft2(spec2d, n_cols=nx)
+```
+
+#### `fft3`
+
+```moonbit
+pub fn fft3(
+  vol : Array[Array[Array[@complex.Complex]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+`nx x ny x nz` 3 次元ボリュームの順複素 FFT です。スライスや行の不揃いで `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let vol_k = @fft.fft3(vol_r)
+```
+
+#### `ifft3`
+
+```moonbit
+pub fn ifft3(
+  vol : Array[Array[Array[@complex.Complex]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+$1 / (n_x n_y n_z)$ 正規化付き 3D 逆複素 FFT です。不揃い入力で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let vol_back = @fft.ifft3(vol_k)
+```
+
+#### `rfft3`
+
+```moonbit
+pub fn rfft3(
+  vol : Array[Array[Array[Double]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+実数 3D ボリューム `nx x ny x nz` に対する 3D 実数→複素 FFT で、形状 `nx x ny x (nz / 2 + 1)`（`numpy.fft.rfftn` 互換）を返します。不揃い入力で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let rho_g = @fft.rfft3(rho_r)
+```
+
+#### `irfft3`
+
+```moonbit
+pub fn irfft3(
+  spec : Array[Array[Array[@complex.Complex]]],
+  nz? : Int = -1,
+) -> Array[Array[Array[Double]]] raise @numeric.NumericError
+```
+
+エルミート圧縮 3D スペクトル `nx x ny x m_z` の 3D 複素→実数逆 FFT です。`nz < 0`（既定 `-1`）では最終軸長を `2 * (m_z - 1)` と推定します。不揃いまたは非正 `out_nz` で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let rho_back = @fft.irfft3(rho_g, nz=nz)
+```
+
+---
+
+### 拡張スペクトル変換（CZT・DCT/DST・Hilbert）
+
+#### `czt`
+
+```moonbit
+pub fn czt(
+  x : Array[@complex.Complex],
+  m? : Int,
+  w? : @complex.Complex,
+  a? : @complex.Complex,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Bluestein チャープ Z 変換 $X[k] = \sum_{n=0}^{N-1} x[n]\, a^{-n} w^{nk}$（$k = 0 \dots m - 1$）を計算します。既定値は `scipy.signal.czt` と一致し、`m = x.length()`、`a = 1 + 0i`、`w = exp(-2 * pi * i / m)` です。`m <= 0`・`|a| == 0`・`|w| == 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let zoom = @fft.czt(x_cplx, m=64, w=w_step, a=a_start)
+```
+
+#### `dct`
+
+```moonbit
+pub fn dct(x : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Type-II 離散コサイン変換（DCT-II）$X[k] = 2 \sum_{n=0}^{N-1} x[n] \cos\!\left(\frac{\pi k (2n + 1)}{2N}\right)$ です。`ortho = true` で正規直交化します。
+
+```moonbit
+let y = @fft.dct(x, ortho=true)
+```
+
+#### `idct`
+
+```moonbit
+pub fn idct(y : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+逆 Type-II 離散コサイン変換（DCT-III、`dct` の厳密逆変換）です。
+
+```moonbit
+let x_rec = @fft.idct(y, ortho=true)
+```
+
+#### `dst`
+
+```moonbit
+pub fn dst(x : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Type-II 離散サイン変換（DST-II）$X[k] = 2 \sum_{n=0}^{N-1} x[n] \sin\!\left(\frac{\pi (k + 1)(2n + 1)}{2N}\right)$ です。`ortho = true` で正規直交化します。
+
+```moonbit
+let s = @fft.dst(x, ortho=true)
+```
+
+#### `idst`
+
+```moonbit
+pub fn idst(y : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+逆 Type-II 離散サイン変換（DST-III、`dst` の厳密逆変換）です。
+
+```moonbit
+let x_rec = @fft.idst(s, ortho=true)
+```
+
+#### `hilbert`
+
+```moonbit
+pub fn hilbert(x : Array[Double]) -> Array[@complex.Complex]
+```
+
+周波数領域の Hilbert 変換により解析信号 $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$（`scipy.signal.hilbert` 互換、偶数長・奇数長両対応）を返します。
+
+```moonbit
+let analytic = @fft.hilbert(signal)
+let env = analytic.map(fn(z) { z.norm() })
+```
+
+---
+
+### 周波数グリッド・スペクトルシフト・窓関数
+
+#### `fft_shift`
+
+```moonbit
+pub fn[T] fft_shift(xs : Array[T]) -> Array[T]
+```
+
+ゼロ周波数（DC）成分を配列中央へ循環シフトします。
+
+```moonbit
+let centered = @fft.fft_shift(spec)
+```
+
+#### `ifft_shift`
+
+```moonbit
+pub fn[T] ifft_shift(xs : Array[T]) -> Array[T]
+```
+
+`fft_shift` の厳密逆シフトです（偶数長・奇数長両対応）。
+
+```moonbit
+let unshifted = @fft.ifft_shift(centered)
+```
+
+#### `fft_freq`
+
+```moonbit
+pub fn fft_freq(
+  n : Int,
+  d? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+長さ `n`、サンプル間隔 `d`（既定 `1.0`）の DFT 周波数配列 `[0, 1, ..., floor((n-1)/2), -floor(n/2), ..., -1] / (n * d)` を返します。`n <= 0` または `d <= 0.0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let freqs = @fft.fft_freq(256, d=0.001)
+```
+
+#### `rfft_freq`
+
+```moonbit
+pub fn rfft_freq(
+  n : Int,
+  d? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+長さ `n`・間隔 `d`（既定 `1.0`）の `rfft` 用非負周波数配列（長さ `n / 2 + 1`）を返します。`n <= 0` または `d <= 0.0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let rfreqs = @fft.rfft_freq(256, d=0.001)
+```
+
+#### `hann_window`
+
+```moonbit
+pub fn hann_window(n : Int) -> Array[Double]
+```
+
+長さ `n` の対称 Hann 窓 $w[i] = 0.5\bigl(1 - \cos\frac{2\pi i}{n-1}\bigr)$ を返します（`n <= 0` で `[]`、`n == 1` で `[1.0]`）。
+
+```moonbit
+let w = @fft.hann_window(64)
+```
+
+#### `hamming_window`
+
+```moonbit
+pub fn hamming_window(n : Int) -> Array[Double]
+```
+
+長さ `n` の対称 Hamming 窓 $w[i] = 0.54 - 0.46\cos\frac{2\pi i}{n-1}$ を返します。
+
+```moonbit
+let w = @fft.hamming_window(64)
+```
+
+#### `blackman_window`
+
+```moonbit
+pub fn blackman_window(n : Int) -> Array[Double]
+```
+
+長さ `n` の対称 Blackman 窓 $w[i] = 0.42 - 0.5\cos\frac{2\pi i}{n-1} + 0.08\cos\frac{4\pi i}{n-1}$ を返します。
+
+```moonbit
+let w = @fft.blackman_window(64)
+```
+
+#### `kaiser_window`
+
+```moonbit
+pub fn kaiser_window(n : Int, beta : Double) -> Array[Double]
+```
+
+形状パラメータ `beta` を持つ長さ `n` の Kaiser–Bessel 窓 $w[i] = I_0\!\left(\beta\sqrt{1 - u_i^2}\right) / I_0(\beta)$ を返します（`beta = 0` で矩形、`5` で Hamming 相当、`8.6` で Blackman 相当）。
+
+```moonbit
+let w = @fft.kaiser_window(64, 8.6)
+```

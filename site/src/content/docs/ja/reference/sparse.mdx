@@ -1,54 +1,858 @@
 ---
-title: sparse — COO/CSR/CSC 疎行列と CG/BiCGSTAB/GMRES
-description: ks250206/moonScienceCore/sparse の API リファレンス。COO/CSR/CSC 疎行列形式、SpGEMM 行列積、ILU(0) 前処理、CG・BiCGSTAB・リスタート GMRES 反復解法。
+title: sparse — COO/CSR/CSC・疎直接 LU/Cholesky・Krylov・Lanczos・LOBPCG・Davidson
+description: ks250206/moonScienceCore/sparse パッケージの完全 API リファレンス。COO/CSR/CSC 形式、Gustavson SpGEMM、RCM・最小次数順序付け、IC(0)/ILU(0) 前処理、CG/BiCGSTAB/GMRES、Gilbert-Peierls 疎 LU、CSparse 上向き疎 Cholesky、Wu-Simon Thick-Restart Lanczos（シフト反転対応）、IRLBA svds、実・複素行列フリー LOBPCG、一般化複素 Block Davidson。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/sparse`
 
-`sparse` パッケージは疎行列格納形式（`CooMatrix`、`CsrMatrix`、`CscMatrix`）、疎行列演算（転置・線形結合・SpGEMM 積）、ゼロフィルイン不完全 LU 前処理 `ilu0`、および Krylov 部分空間反復ソルバ（`cg`、`bicgstab`、`bicgstab_ilu`、`gmres`）を提供します。大規模な PDE・FEM・グラフ計算の基盤となります。
+`ks250206/moonScienceCore/sparse` は、大規模疎行列線形代数および行列フリー固有値ソルバを純粋 MoonBit で実装したパッケージです。2 パス計数変換と Gustavson SpGEMM を備えた `CooMatrix`・`CsrMatrix`・`CscMatrix`、Reverse Cuthill–McKee（`rcm_ordering`）と最小次数フィル低減順序付け、ゼロアロケーション適用カーネル付き `IC(0)` / `ILU(0)` 前処理器、Krylov 反復法（`cg`, `cg_ic0`, `cg_with_ic0`, `bicgstab`, `bicgstab_ilu`, `gmres`, `gmres_ilu`）、厳密疎直接法（上向き CSparse `sparse_cholesky`、Gilbert–Peierls DFS 到達性 `sparse_lu`）、シフト反転対応 Wu–Simon Thick-Restart Lanczos（`eigsh`）と Baglama–Reichel IRLBA（`svds`）、さらに電子状態計算 / DFT 向けの行列フリー固有値ソルバ（`lobpcg`, `lobpcg_complex`, 標準・一般化対応 `davidson_complex`）を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **疎行列形式と演算:** `CooMatrix` は任意の `(row, col, val)` 三つ組を蓄積し、2 パス計数スキャッタにより $O(m + n + \text{nnz})$ で重複加算・インデックス整列済みの `CsrMatrix` / `CscMatrix` へ変換します。`CsrMatrix::mat_mul` は Gustavson のスパースアキュムレータ（SPA）法で SpGEMM を実行します。
+- **直接法:** `sparse_cholesky` は最小次数順序付け（`reorder=true` かつ $n > 8$）、経路圧縮消去木、厳密列非零数カウント、上向き数値分解 $P A P^T = L L^T$ を実行します。`sparse_lu` は列フィル低減置換 $Q$（$n > 16$）と反復 DFS 到達性に基づく Gilbert–Peierls 左向き部分ピボット LU（$P A Q = L U$）を計算します。
+- **前処理付き Krylov 反復法:** `cg` は Jacobi 対角前処理、`cg_ic0`/`cg_with_ic0` はゼロフィル不完全コレスキー `IC(0)`（非 M 行列に対する安全な対角減衰付き）、`bicgstab_ilu` / `gmres_ilu` は右前処理付き `ILU(0)` を使用します。
+- **Thick-Restart 疎固有値・SVD:** `eigsh` は二重 MGS 再直交化と厳密矢尻リスタートを備えた Wu–Simon Thick-Restart Lanczos 法を実行し、`sigma` 指定時は `sparse_lu(A - sigma * I)` によるシフト反転モードで内部固有値を高精度に求めます。`svds` は Baglama–Reichel IRLBA により上位 $k$ 特異三つ組を計算します。
+- **行列フリー量子計算・DFT 固有値ソルバ:**
+  - `lobpcg` / `lobpcg_complex`: 二重 MGS により厳密直交 $[X, W, P]$ 部分空間を維持する Ortho-LOBPCG（任意前処理、収束固有対のソフトロッキング、25 反復ごとの $AX$ リフレッシュ）。
+  - `davidson_complex`: 標準 $H\psi = \varepsilon\psi$ および一般化 $H\psi = \varepsilon S\psi$（`b_matvec?` 指定時）向けの対角前処理付き複素エルミート Block Davidson 法（`max_subspace` 超過時の自動部分空間リスタート）。
 
 ## クイックスタート
 
 ```moonbit
-fn sparse_example() -> Unit raise @numeric.NumericError {
-  let coo = @sparse.CooMatrix::new(20, 20)
-  for i = 0; i < 20; i = i + 1 {
+fn sparse_demo() -> Unit raise @numeric.NumericError {
+  // 1. 1次元 Dirichlet ラプラシアン（SPD 三重対角）を COO -> CSR で構築
+  let n = 50
+  let coo = @sparse.CooMatrix::new(n, n)
+  for i = 0; i < n; i = i + 1 {
     coo.push(i, i, 2.0)
     if i > 0 { coo.push(i, i - 1, -1.0) }
-    if i < 19 { coo.push(i, i + 1, -1.0) }
+    if i + 1 < n { coo.push(i, i + 1, -1.0) }
   }
-  let csr = coo.to_csr()
-  let res = @sparse.cg(csr, Array::make(20, 1.0), tol=1.0e-10)
-  println("converged = \{res.converged}, iters = \{res.n_iter}, res = \{res.residual_norm}")
+  let a = coo.to_csr()
+  let b = Array::make(n, 1.0)
+
+  // 2. IC(0)-PCG および厳密疎 Cholesky で求解
+  let it = @sparse.cg_ic0(a, b, tol=1.0e-10)
+  let x_dir = @sparse.sparse_cholesky_solve(a, b)
+
+  // 3. Thick-Restart Lanczos と行列フリー LOBPCG で最小 3 固有値を算出
+  let eig_lan = @sparse.eigsh(a, 3, which=@sparse.EigenWhich::SmallestAlgebraic)
+  let eig_lob = @sparse.lobpcg(fn(v) { a.mat_vec(v) }, n, 3, tol=1.0e-8)
+
+  println("cg_ic0 iters=\{it.n_iter}, x0=\{x_dir[0]}, lam0=\{eig_lan.values[0]}, lob0=\{eig_lob.values[0]}")
 }
 ```
 
-## リファレンス
+---
 
-| シンボル | 説明 |
-| --- | --- |
-| `CooMatrix` | トリプレット形式の逐次アセンブリ（`new`, `push`, `nnz`, `to_csr`, `to_csc`）。重複エントリは自動合算。 |
-| `CsrMatrix` | 行圧縮形式（`from_dense`, `nnz`, `mat_vec`, `diag`, `transpose`, `add_scaled`, `mat_mul`（SpGEMM）, `to_dense`）。 |
-| `CscMatrix` | 列圧縮形式（`mat_vec`）。 |
-| `ilu0(a)` / `Ilu0Preconditioner::apply` | CSR 疎構造を保持するゼロフィルイン不完全 LU 前処理。 |
-| `ic0(a)` / `Ic0Preconditioner::apply` | 対称正定値行列向けのゼロフィルイン不完全 Cholesky 前処理（$L L^T \approx A$）。 |
-| `sparse_lu` / `sparse_lu_solve` | 部分ピボット付き Gilbert–Peierls 直接疎 LU 分解（$P A = L U$）および再利用可能な `SparseLuFactor::solve`。 |
-| `sparse_cholesky` / `sparse_cholesky_solve` | Reverse Cuthill–McKee（`rcm_ordering`）帯幅縮小付き直接疎 Cholesky 分解（$P A P^T = L L^T$）。 |
-| `cg` / `cg_ic0` | 対称正定値系向けの Jacobi 前処理付き CG および IC(0) 前処理付き CG（2D/3D Poisson FDM・FEM で標準使用）。 |
-| `bicgstab` / `bicgstab_ilu` | 非対称系向け BiCGSTAB および硬い系向け右前処理 ILU(0)-BiCGSTAB。 |
-| `gmres` / `gmres_ilu` | 修正 Gram–Schmidt Arnoldi + Givens 回転によるリスタート GMRES($m$) および右前処理 ILU(0)-GMRES($m$)。 |
+## 定数・エラー型
+
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
+
+| バリアント | `sparse` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `CooMatrix::new` の負サイズ、ソルバ・前処理器・`mat_vec`/`mat_vec_into`/`add_scaled`/`mat_mul` の非正方・次元不一致、`lobpcg`/`lobpcg_complex`/`davidson_complex` の不正 `n`/`k`/`x0`/`diag_h` やコールバック出力長不一致。 |
+| `@numeric.BoundsError(String)` | `CooMatrix::push` で `(r, c)` が範囲外。 |
+| `@numeric.InvalidInput(String)` | `eigsh`, `svds`, `lobpcg`, `lobpcg_complex`, `davidson_complex` で不正な `k`、`tol <= 0`、`max_iter < 1`。 |
+| `@numeric.SingularMatrix(String)` | `ilu0` の対角欠落・零ピボット、`sparse_lu` の零ピボット。 |
+| `@numeric.NotPositiveDefinite(String)` | `sparse_cholesky` の非正ピボット（または一般化 `davidson_complex` の非正定値重なり行列）。 |
 
 ---
 
-## 疎行列固有値・特異値ソルバ（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | アルゴリズム | 戻り値 |
-| --- | --- | --- |
-| `eigsh(a, k, which?, sigma?, ncv?, tol?, max_iter?)` | 二重 MGS 再直交化付き Thick-Restart Lanczos（`sigma?` 指定時は `sparse_lu` によるシフト反転モード） | `SparseEighResult { values, vectors, n_iter, converged }` |
-| `svds(a, k, ncv?, tol?, max_iter?)` | Thick-Restart Golub–Kahan–Lanczos 双対角化による上位 $k$ 特異値分解 | `SparseSvdResult { u, s, vt, n_iter, converged }` |
+### `CooMatrix`
+
+増分構築に適した座標リスト（三つ組）疎行列形式です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CooMatrix {
+  rows : Int
+  cols : Int
+  row_idx : Array[Int]
+  col_idx : Array[Int]
+  values : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `rows`, `cols` | `Int` | 行数・列数。 |
+| `row_idx`, `col_idx` | `Array[Int]` | 各非零要素の行・列インデックス。 |
+| `values` | `Array[Double]` | 各非零要素の値。 |
+
+### `CsrMatrix`
+
+各行の列インデックスが昇順整列された圧縮疎行（CSR）形式です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CsrMatrix {
+  rows : Int
+  cols : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  values : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `rows`, `cols` | `Int` | 行数・列数。 |
+| `indptr` | `Array[Int]` | 長さ `rows + 1` の行ポインタ配列。 |
+| `indices` | `Array[Int]` | 各行内で昇順整列された列インデックス。 |
+| `values` | `Array[Double]` | `indices` に対応する非零値。 |
+
+### `CscMatrix`
+
+各列の行インデックスが昇順整列された圧縮疎列（CSC）形式です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CscMatrix {
+  rows : Int
+  cols : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  values : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `rows`, `cols` | `Int` | 行数・列数。 |
+| `indptr` | `Array[Int]` | 長さ `cols + 1` の列ポインタ配列。 |
+| `indices` | `Array[Int]` | 各列内で昇順整列された行インデックス。 |
+| `values` | `Array[Double]` | `indices` に対応する非零値。 |
+
+### `IterativeResult`
+
+Krylov 反復線形ソルバの診断付き結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct IterativeResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 近似解ベクトル。 |
+| `residual_norm` | `Double` | 最終残差ノルム $\|b - Ax\|_2$。 |
+| `n_iter` | `Int` | 実行反復回数。 |
+| `converged` | `Bool` | $\text{residual\_norm} \le \text{tol} \cdot \max(10^{-30}, \lVert b\rVert_2)$ を満たした場合 `true`。 |
+
+### `Ic0Preconditioner`
+
+ゼロフィル不完全コレスキー `IC(0)` 前処理器（$A \approx L L^T$）です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Ic0Preconditioner {
+  n : Int
+  l_indptr : FixedArray[Int]
+  l_indices : FixedArray[Int]
+  l_values : FixedArray[Double]
+  l_diag : FixedArray[Double]
+  inv_diag : FixedArray[Double]
+  lt_indptr : FixedArray[Int]
+  lt_indices : FixedArray[Int]
+  lt_values : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n` | `Int` | 行列次元。 |
+| `l_indptr`, `l_indices`, `l_values` | `FixedArray[...]` | 狭義下三角 $L$ の CSR 格納。 |
+| `l_diag`, `inv_diag` | `FixedArray[Double]` | 対角成分 $L_{ii}$ とその逆数 $1/L_{ii}$。 |
+| `lt_indptr`, `lt_indices`, `lt_values` | `FixedArray[...]` | 後退代入用の狭義上三角 $L^T$ の CSR 格納。 |
+
+### `Ilu0Preconditioner`
+
+ゼロフィル不完全 LU `ILU(0)` 前処理器です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Ilu0Preconditioner {
+  n : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  lu_vals : Array[Double]
+  diag_pos : Array[Int]
+  // プライベートフィールド: 高速 FixedArray ミラーと inv_diag
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n` | `Int` | 行列次元。 |
+| `indptr`, `indices` | `Array[Int]` | 元行列 $A$ の CSR パターン。 |
+| `lu_vals` | `Array[Double]` | 単位対角 $L$（狭義下三角）と $U$（対角＋狭義上三角）の統合値。 |
+| `diag_pos` | `Array[Int]` | 各行の対角 $U_{ii}$ の `lu_vals` 内位置。 |
+
+### `SparseCholeskyFactor`
+
+`sparse_cholesky` が返す厳密疎 Cholesky 分解 $P A P^T = L L^T$ です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseCholeskyFactor {
+  n : Int
+  perm : Array[Int]
+  l : CscMatrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n` | `Int` | 行列次元。 |
+| `perm` | `Array[Int]` | フィル低減対称置換ベクトル。 |
+| `l` | `CscMatrix` | 下三角因子 $L$（CSC 形式、各列先頭が対角要素）。 |
+
+### `SparseLuFactor`
+
+`sparse_lu` が返す厳密疎 LU 分解 $P A Q = L U$ です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseLuFactor {
+  n : Int
+  perm : Array[Int]
+  col_perm : FixedArray[Int]
+  l : CscMatrix
+  u : CscMatrix
+  u_diag : Array[Double]
+  inv_u_diag : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n` | `Int` | 行列次元。 |
+| `perm` | `Array[Int]` | 行部分ピボット置換 $P$。 |
+| `col_perm` | `FixedArray[Int]` | 列フィル低減置換 $Q$。 |
+| `l` | `CscMatrix` | 単位対角 $L$ の狭義下三角（CSC）。 |
+| `u` | `CscMatrix` | $U$ の狭義上三角（CSC）。 |
+| `u_diag`, `inv_u_diag` | `Array[Double]` / `FixedArray[Double]` | $U$ の対角ピボットとその逆数。 |
+
+### `EigenWhich`
+
+`eigsh` の固有値選択基準です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum EigenWhich {
+  LargestAlgebraic
+  SmallestAlgebraic
+  LargestMagnitude
+  SmallestMagnitude
+}
+```
+
+| バリアント | 選択基準 |
+| :--- | :--- |
+| `LargestAlgebraic` | 代数的に最大の `k` 個。 |
+| `SmallestAlgebraic` | 代数的に最小の `k` 個（基底状態等）。 |
+| `LargestMagnitude` | 絶対値 $\lvert\lambda\rvert$ 最大の `k` 個。 |
+| `SmallestMagnitude` | 絶対値 $\lvert\lambda\rvert$ 最小の `k` 個。 |
+
+### `SparseEighResult`
+
+実対称疎 / 行列フリー固有値ソルバ（`eigsh`, `lobpcg`）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseEighResult {
+  values : Array[Double]
+  vectors : @matrix.Matrix
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `values` | `Array[Double]` | 昇順ソートされた `k` 個の固有値。 |
+| `vectors` | `@matrix.Matrix` | 列が正規直交固有ベクトルとなる $n \times k$ 行列。 |
+| `n_iter` | `Int` | リスタート数（`eigsh`）または反復回数（`lobpcg`）。 |
+| `converged` | `Bool` | 全 `k` 固有対が収束した場合 `true`。 |
+
+### `ComplexSparseEighResult`
+
+複素エルミート行列フリー固有値ソルバ（`lobpcg_complex`, `davidson_complex`）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexSparseEighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.ComplexMatrix
+  iterations : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[Double]` | 昇順ソートされた最小 `k` 個の実固有値。 |
+| `eigenvectors` | `@matrix.ComplexMatrix` | 列が複素固有ベクトルとなる $n \times k$ 行列（一般化 Davidson では $S$ 正規直交）。 |
+| `iterations` | `Int` | 実行反復回数。 |
+| `converged` | `Bool` | 全 `k` 固有対が `tol` を満たした場合 `true`。 |
+
+### `SparseSvdResult`
+
+疎打ち切り特異値分解 `svds` の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseSvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `u` | `@matrix.Matrix` | $m \times k$ 左特異ベクトル行列。 |
+| `s` | `Array[Double]` | 降順の最大 `k` 特異値。 |
+| `vt` | `@matrix.Matrix` | $k \times n$ 転置右特異ベクトル行列。 |
+| `n_iter` | `Int` | Thick-Restart サイクル数。 |
+| `converged` | `Bool` | 全 `k` 特異三つ組が収束した場合 `true`。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 疎行列の構築・変換・基本演算
+
+#### `CooMatrix::new`
+
+```moonbit
+pub fn CooMatrix::new(rows : Int, cols : Int) -> CooMatrix raise @numeric.NumericError
+```
+
+空の `rows x cols` COO 行列を生成します。負の次元で `@numeric.InvalidDimension` を送出します。
+
+#### `CooMatrix::push`
+
+```moonbit
+pub fn CooMatrix::push(
+  self : CooMatrix,
+  r : Int,
+  c : Int,
+  v : Double,
+) -> Unit raise @numeric.NumericError
+```
+
+`(r, c, v)` を追加します（厳密な `0.0` は無視、重複座標は CSR/CSC 変換時に合算）。範囲外で `@numeric.BoundsError` を送出します。
+
+#### `CooMatrix::nnz`
+
+```moonbit
+pub fn CooMatrix::nnz(self : CooMatrix) -> Int
+```
+
+格納されている三つ組数を返します。
+
+#### `CooMatrix::to_csr`
+
+```moonbit
+pub fn CooMatrix::to_csr(self : CooMatrix) -> CsrMatrix
+```
+
+2 パス計数ソートにより重複加算・列整列済みの `CsrMatrix` へ変換します。
+
+#### `CooMatrix::to_csc`
+
+```moonbit
+pub fn CooMatrix::to_csc(self : CooMatrix) -> CscMatrix
+```
+
+2 パス計数ソートにより重複加算・行整列済みの `CscMatrix` へ変換します。
+
+#### `CsrMatrix::from_dense`
+
+```moonbit
+pub fn CsrMatrix::from_dense(
+  a : @matrix.Matrix,
+  drop_tol? : Double = 0.0,
+) -> CsrMatrix
+```
+
+密行列から `|a[i, j]| > drop_tol`（既定 `0.0`）の要素を抽出して `CsrMatrix` を構築します。
+
+#### `CsrMatrix::nnz`
+
+```moonbit
+pub fn CsrMatrix::nnz(self : CsrMatrix) -> Int
+```
+
+CSR 行列の非零要素数を返します。
+
+#### `CsrMatrix::to_dense`
+
+```moonbit
+pub fn CsrMatrix::to_dense(
+  self : CsrMatrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+密行列 `@matrix.Matrix` へ変換します。
+
+#### `CsrMatrix::to_csc`
+
+```moonbit
+pub fn CsrMatrix::to_csc(self : CsrMatrix) -> CscMatrix raise @numeric.NumericError
+```
+
+2 パス計数スキャッタにより $O(m + n + \text{nnz})$ で `CscMatrix` へ変換します。
+
+#### `CsrMatrix::transpose`
+
+```moonbit
+pub fn CsrMatrix::transpose(self : CsrMatrix) -> CsrMatrix raise @numeric.NumericError
+```
+
+転置疎行列 $A^T$ を $O(m + n + \text{nnz})$ で生成します。
+
+#### `CsrMatrix::diag`
+
+```moonbit
+pub fn CsrMatrix::diag(self : CsrMatrix) -> Array[Double]
+```
+
+主対角成分（長さ `min(rows, cols)`）を抽出します。
+
+#### `CsrMatrix::mat_vec`
+
+```moonbit
+pub fn CsrMatrix::mat_vec(
+  self : CsrMatrix,
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+疎行列ベクトル積 $y = Ax$ を計算します。次元不一致で `@numeric.InvalidDimension` を送出します。
+
+#### `CsrMatrix::mat_vec_into`
+
+```moonbit
+pub fn CsrMatrix::mat_vec_into(
+  self : CsrMatrix,
+  x : FixedArray[Double],
+  y : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+`FixedArray[Double]` 作業領域上でゼロアロケーション疎行列ベクトル積 $y = Ax$ を実行します。
+
+#### `CsrMatrix::add_scaled`
+
+```moonbit
+pub fn CsrMatrix::add_scaled(
+  self : CsrMatrix,
+  other : CsrMatrix,
+  alpha? : Double = 1.0,
+  beta? : Double = 1.0,
+) -> CsrMatrix raise @numeric.NumericError
+```
+
+整列行の 2 ポインタマージにより疎線形結合 $\alpha A + \beta B$ を計算します。形状不一致で `@numeric.InvalidDimension` を送出します。
+
+#### `CsrMatrix::mat_mul`
+
+```moonbit
+pub fn CsrMatrix::mat_mul(
+  self : CsrMatrix,
+  other : CsrMatrix,
+) -> CsrMatrix raise @numeric.NumericError
+```
+
+Gustavson SPA アルゴリズムによる疎行列積（SpGEMM）$A B$ を計算します。内側次元不一致で `@numeric.InvalidDimension` を送出します。
+
+#### `CscMatrix::mat_vec`
+
+```moonbit
+pub fn CscMatrix::mat_vec(
+  self : CscMatrix,
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+CSC 形式の列指向疎行列ベクトル積 $y = Ax$ を計算します。
+
+---
+
+### 順序付け・前処理器
+
+#### `rcm_ordering`
+
+```moonbit
+pub fn rcm_ordering(a : CsrMatrix) -> Array[Int]
+```
+
+対称グラフ $A + A^T$ 上で George–Liu 擬似周辺点探索 2 ラウンド付きの Reverse Cuthill–McKee（RCM）帯域幅縮小置換を計算します。
+
+#### `ic0`
+
+```moonbit
+pub fn ic0(a : CsrMatrix) -> Ic0Preconditioner raise @numeric.NumericError
+```
+
+正方 SPD CSR 行列に対するゼロフィル不完全コレスキー `IC(0)` 前処理器を構築します（非 M 行列でも安全な対角減衰フォールバック付き）。非正方で `@numeric.InvalidDimension` を送出します。
+
+#### `ic0_apply_into`
+
+```moonbit
+pub fn ic0_apply_into(
+  precond : Ic0Preconditioner,
+  r : FixedArray[Double],
+  y_work : FixedArray[Double],
+  out : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+事前計算済み逆対角を用いて除算ゼロ・アロケーションゼロで $\text{out} = (L L^T)^{-1} r$ を計算します。
+
+#### `Ic0Preconditioner::apply`
+
+```moonbit
+pub fn Ic0Preconditioner::apply(
+  self : Ic0Preconditioner,
+  r : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$M^{-1} r = (L L^T)^{-1} r$ を計算して新しい配列を返します。
+
+#### `ilu0`
+
+```moonbit
+pub fn ilu0(a : CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError
+```
+
+正方 CSR 行列に対するゼロフィル `ILU(0)` 分解を構築します。非正方で `@numeric.InvalidDimension`、対角欠落または零ピボットで `@numeric.SingularMatrix` を送出します。
+
+#### `ilu0_apply_into`
+
+```moonbit
+pub fn ilu0_apply_into(
+  precond : Ilu0Preconditioner,
+  r : FixedArray[Double],
+  y_work : FixedArray[Double],
+  out : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+ゼロアロケーションで $\text{out} = U^{-1} L^{-1} r$ を計算します。
+
+#### `Ilu0Preconditioner::apply`
+
+```moonbit
+pub fn Ilu0Preconditioner::apply(
+  self : Ilu0Preconditioner,
+  r : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$M^{-1} r = U^{-1} L^{-1} r$ を計算して返します。
+
+---
+
+### Krylov 反復線形ソルバ
+
+#### `cg`
+
+```moonbit
+pub fn cg(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+SPD 疎連立一次方程式 $Ax = b$ に対する Jacobi 前処理付き共役勾配法（PCG）。
+
+#### `cg_ic0`
+
+```moonbit
+pub fn cg_ic0(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+不完全コレスキー `IC(0)` 前処理付き共役勾配法（`IC(0)-PCG`）。FEM 剛性行列や 2D/3D Poisson 方程式に最適です。
+
+#### `cg_with_ic0`
+
+```moonbit
+pub fn cg_with_ic0(
+  a : CsrMatrix,
+  precond : Ic0Preconditioner,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+事前構築済みの `Ic0Preconditioner` を再利用して PCG を実行します（複数右辺・時間発展 PDE に最適）。
+
+#### `bicgstab`
+
+```moonbit
+pub fn bicgstab(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+一般非対称系 $Ax = b$ 向けの前処理なし BiCGSTAB 法。
+
+#### `bicgstab_ilu`
+
+```moonbit
+pub fn bicgstab_ilu(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 1000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+悪条件非対称系向けの右前処理付き `ILU(0)-BiCGSTAB`。
+
+#### `gmres`
+
+```moonbit
+pub fn gmres(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  restart? : Int = 30,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Modified Gram–Schmidt Arnoldi と Givens 回転によるリスタート付き `GMRES(restart)`。
+
+#### `gmres_ilu`
+
+```moonbit
+pub fn gmres_ilu(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  restart? : Int = 30,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+硬い非対称系向けの右前処理付きリスタート `ILU(0)-GMRES(restart)`。
+
+---
+
+### 疎直接法ソルバ
+
+#### `sparse_cholesky`
+
+```moonbit
+pub fn sparse_cholesky(
+  a : CsrMatrix,
+  reorder? : Bool = true,
+) -> SparseCholeskyFactor raise @numeric.NumericError
+```
+
+上向き CSparse アルゴリズムと最小次数順序付け（`reorder = true` かつ $n > 8$）により厳密疎 Cholesky 分解 $P A P^T = L L^T$ を計算します。非正方で `@numeric.InvalidDimension`、非正ピボットで `@numeric.NotPositiveDefinite` を送出します。
+
+#### `SparseCholeskyFactor::solve`
+
+```moonbit
+pub fn SparseCholeskyFactor::solve(
+  self : SparseCholeskyFactor,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+事前計算済み `SparseCholeskyFactor` を用いて $Ax = b$ を前進・後退代入で解きます。
+
+#### `sparse_cholesky_solve`
+
+```moonbit
+pub fn sparse_cholesky_solve(
+  a : CsrMatrix,
+  b : Array[Double],
+  reorder? : Bool = true,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`sparse_cholesky(a, reorder~).solve(b)` のワンショットラッパーです。
+
+#### `sparse_lu`
+
+```moonbit
+pub fn sparse_lu(a : CsrMatrix) -> SparseLuFactor raise @numeric.NumericError
+```
+
+列フィル低減置換 $Q$（$n > 16$）と部分ピボット付き Gilbert–Peierls 左向きアルゴリズムにより厳密疎 LU 分解 $P A Q = L U$ を計算します。非正方で `@numeric.InvalidDimension`、零ピボットで `@numeric.SingularMatrix` を送出します。
+
+#### `SparseLuFactor::solve`
+
+```moonbit
+pub fn SparseLuFactor::solve(
+  self : SparseLuFactor,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+事前計算済み `SparseLuFactor` を用いて $Ax = b$ を解きます。
+
+#### `sparse_lu_solve`
+
+```moonbit
+pub fn sparse_lu_solve(
+  a : CsrMatrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`sparse_lu(a).solve(b)` のワンショットラッパーです。
+
+---
+
+### 疎・行列フリー固有値ソルバおよび打ち切り SVD
+
+#### `eigsh`
+
+```moonbit
+pub fn eigsh(
+  a : CsrMatrix,
+  k : Int,
+  which? : EigenWhich = EigenWhich::LargestAlgebraic,
+  sigma? : Double,
+  ncv? : Int,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> SparseEighResult raise @numeric.NumericError
+```
+
+実対称疎行列 `a` の端または内部の `k` 固有対を Wu–Simon Thick-Restart Lanczos 法（$n \le 32$ または $k \ge n - 1$ では密 `@linalg.eigh`）で計算します。`sigma` を指定すると `sparse_lu(A - sigma * I)` によるシフト反転 Lanczos を実行し、`sigma` に最も近い `k` 固有値を高精度に求めます。戻り固有値は昇順に整列されます。
+
+```moonbit
+let res = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
+```
+
+#### `svds`
+
+```moonbit
+pub fn svds(
+  a : CsrMatrix,
+  k : Int,
+  ncv? : Int,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> SparseSvdResult raise @numeric.NumericError
+```
+
+疎 $m \times n$ 行列の最大 `k` 特異値・特異ベクトル（$A \approx U \operatorname{diag}(s) V^T$）を Baglama–Reichel IRLBA で計算します。
+
+```moonbit
+let svd = @sparse.svds(a, 5, tol=1.0e-9)
+```
+
+#### `lobpcg`
+
+```moonbit
+pub fn lobpcg(
+  matvec : (Array[Double]) -> Array[Double] raise @numeric.NumericError,
+  n : Int,
+  k : Int,
+  precond? : (Array[Double]) -> Array[Double] raise @numeric.NumericError,
+  x0? : @matrix.Matrix,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> SparseEighResult raise @numeric.NumericError
+```
+
+次元 `n` の実対称線形作用素 `matvec` に対する行列フリー Ortho-LOBPCG で最小 `k` 固有対を計算します。任意前処理器 `precond`・初期推測 `x0`・ソフトロッキング・25 反復ごとの $AX$ リフレッシュを備えます。
+
+```moonbit
+let res = @sparse.lobpcg(fn(v) { a.mat_vec(v) }, n, 4, tol=1.0e-8, max_iter=150)
+```
+
+#### `lobpcg_complex`
+
+```moonbit
+pub fn lobpcg_complex(
+  matvec : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  n : Int,
+  k : Int,
+  precond? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> ComplexSparseEighResult raise @numeric.NumericError
+```
+
+次元 `n` の複素エルミート作用素 `matvec` に対する行列フリー複素 Ortho-LOBPCG で最小 `k` 実固有値と正規直交複素固有ベクトルを計算します。
+
+```moonbit
+let res = @sparse.lobpcg_complex(h_apply, n, 4, precond=kinetic_precond, tol=1.0e-8)
+```
+
+#### `davidson_complex`
+
+```moonbit
+pub fn davidson_complex(
+  matvec : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  diag_h : Array[Double],
+  n : Int,
+  k : Int,
+  b_matvec? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  max_subspace? : Int = 0,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> ComplexSparseEighResult raise @numeric.NumericError
+```
+
+標準複素エルミート固有値問題 $H\psi = \varepsilon\psi$ および一般化問題 $H\psi = \varepsilon S\psi$（エルミート正定値重なり作用素 `b_matvec` 指定時）向けの対角前処理付き Block Davidson ソルバです。`diag_h` の最小 `k` 成分で初期基底を構成し、`max_subspace`（`0` で自動 `min(n, max(4*k, k + 20))`）到達時に部分空間をリスタートします。
+
+```moonbit
+let res = @sparse.davidson_complex(
+  h_apply,
+  h_diag,
+  n,
+  4,
+  b_matvec=s_apply,
+  tol=1.0e-8,
+)
+```

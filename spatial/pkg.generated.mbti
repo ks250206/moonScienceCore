@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub fn cdist(@matrix.Matrix, @matrix.Matrix, metric? : DistanceMetric) -> @matrix.Matrix raise @numeric.NumericError
+
 pub fn convex_hull_2d(Array[@vector.Vec2]) -> Array[Int32]
 
 pub fn convex_hull_3d(Array[@vector.Vec3]) -> ConvexHull3D raise @numeric.NumericError
@@ -16,6 +18,10 @@ pub fn convex_hull_3d(Array[@vector.Vec3]) -> ConvexHull3D raise @numeric.Numeri
 pub fn delaunay_2d(Array[@vector.Vec2]) -> Array[(Int32, Int32, Int32)] raise @numeric.NumericError
 
 pub fn delaunay_3d(Array[@vector.Vec3]) -> Array[(Int32, Int32, Int32, Int32)] raise @numeric.NumericError
+
+pub fn kernel_matrix(@matrix.Matrix, @matrix.Matrix, KernelKind) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn pdist(@matrix.Matrix, metric? : DistanceMetric) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn voronoi_2d(Array[@vector.Vec2]) -> Voronoi2D raise @numeric.NumericError
 
@@ -38,6 +44,16 @@ pub struct ConvexHull3D {
   volume : Double
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum DistanceMetric {
+  Euclidean
+  SqEuclidean
+  Manhattan
+  Chebyshev
+  Cosine
+  Mahalanobis(@matrix.Matrix)
+}
+
 pub struct KdTree {
   points : Array[Array[Double]]
   dim : Int32
@@ -51,6 +67,16 @@ pub fn KdTree::knn(Self, Array[Double], Int32) -> Array[Neighbor] raise @numeric
 pub fn KdTree::new(Array[Array[Double]], boxsize? : BoxSize, leaf_size? : Int32) -> Self raise @numeric.NumericError
 pub fn KdTree::radius_search(Self, Array[Double], Double) -> Array[Neighbor] raise @numeric.NumericError
 pub fn KdTree::radius_search_indices(Self, Array[Double], Double) -> Array[Int32] raise @numeric.NumericError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum KernelKind {
+  Rbf(Double)
+  Matern32(Double)
+  Matern52(Double)
+  Linear
+  Polynomial(Int32, Double)
+  Laplacian(Double)
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Neighbor {

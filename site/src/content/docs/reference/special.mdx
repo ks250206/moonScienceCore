@@ -1,79 +1,747 @@
 ---
-title: special — erf, Faddeeva/Voigt, Gamma, Beta & Bessel
-description: API reference for ks250206/moonScienceCore/special covering Cody erf/erfc/erfcx/erfinv, Weideman Faddeeva wofz and exact Voigt profile, Lanczos Gamma/Beta, incomplete Gamma/Beta, Bessel functions, and orthogonal polynomials.
+title: special — Error, Voigt/Faddeeva, Gamma/Beta, Bessel, Physics & Quantum Functions
+description: Complete API reference for ks250206/moonScienceCore/special covering Cody erf/erfc/erfcx/erfinv/erfcinv, Weideman Faddeeva wofz & Voigt profiles, Lanczos Gamma/Beta/Digamma and incomplete Gamma/Beta, full-precision cylindrical & spherical Bessel functions, orthogonal polynomials, complex/real spherical harmonics, Debye, Fermi-Dirac, Lambert W, Boys function, Wigner 3-j, Clebsch-Gordan, and Gaunt coefficients.
 ---
 
 **Package:** `ks250206/moonScienceCore/special`
 
-The `special` package provides double-precision special mathematical functions verified against `scipy.special` and `mpmath` — including Cody's full-precision error functions, Weideman's $N=36$ complex Faddeeva function $w(z)$ powering exact Voigt lineshapes, regularized incomplete Gamma and Beta functions powering statistical distributions and confidence intervals, Bessel functions, and orthogonal polynomials.
+The `special` package provides 50 pure-MoonBit special mathematical functions targeting full IEEE-754 double precision across statistics, spectroscopy, solid-state physics, semiconductors, and quantum chemistry / DFT. It includes Cody's rational Chebyshev error functions, Weideman $N=36$ complex Faddeeva `wofz` and batch Voigt profiles, Lanczos Gamma/Beta/Digamma and Lentz continued-fraction incomplete Gamma/Beta functions, Chebyshev minimax cylindrical Bessel functions ($J, Y, I, K$) and Miller downward-recurrence spherical Bessel functions ($j_n, y_n$), classical orthogonal polynomials ($P_n, P_l^m, T_n, H_n, L_n^{(\alpha)}$), overflow-free complex and real spherical harmonics, Debye and complete Fermi–Dirac integrals, Lambert $W_0 / W_{-1}$ branches, the Boys function $F_m(T)$ for Gaussian-type orbitals, and exact Racah-sum Wigner 3-j, Clebsch–Gordan, and Gaunt angular-momentum coupling coefficients.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Error, Faddeeva & Voigt:** `erf`, `erfc`, and `erfcx` use Cody's rational Chebyshev approximations; `erfinv` / `erfcinv` polish Winitzki/rational initial guesses with Halley iterations. `wofz(z)` evaluates $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$ using Weideman's $N=36$ rational expansion with 2-step Goertzel/Knuth Horner for $|z| \le 7$, staged Laplace continued fractions for $|z| > 7$, and reflection $w(z) = 2 e^{-z^2} - w(-z)$ for $\operatorname{Im} z < 0$.
+- **Gamma, Beta & Incomplete Integrals:** `gamma` and `lgamma` use Lanczos ($g=7$) with Euler reflection for $x < 0.5$; `digamma` shifts up to $z \ge 16$ and applies the asymptotic Bernoulli expansion; `gammainc`/`gammaincc` switch at $x = a + 1$ between power series and Lentz continued fraction; `betainc` switches at $x = (a+1)/(a+b+2)$ using Lentz continued fractions.
+- **Bessel Functions:** Orders 0 and 1 ($J_0, J_1, Y_0, Y_1, I_0, I_1, K_0, K_1$) use verified 15–16 digit Chebyshev minimax tables across small, intermediate, and asymptotic Hankel/exponential regimes. Higher integer orders use upward recurrence where stable ($Y_n, K_n$, and $J_n, j_n$ for $|x| > n$) and Miller's downward recurrence otherwise ($I_n$, and $J_n, j_n$ for $|x| \le n$).
+- **Solid-State & Semiconductors:** `debye(n, x)` blends a Bernoulli series ($x \le 2$), exact asymptotic $n \cdot n! \zeta(n+1)/x^n$ ($x > 38 + 2n$), and 16-point Gauss–Legendre panels in between. `fermi_dirac(j, eta)` combines closed-form $j=0$, Boltzmann limit ($\eta < -36$), Sommerfeld expansion ($\eta > 25$), and precomputed double-exponential quadrature tables split at the Fermi edge.
+- **Quantum Mechanics & GTO Integrals:** `spherical_harmonic` and `real_spherical_harmonic` recur directly on orthonormalized $\bar{P}_l^{|m|}(\cos\theta)$ so high degrees ($l > 150$) never overflow. `boys_fn` evaluates $F_m(T) = \int_0^1 u^{2m} e^{-T u^2}\,du$ via all-positive Kummer series, upward recurrence from $F_0(T)$, or log-space `gammainc`. `wigner_3j`, `clebsch_gordan`, and `gaunt_coeff` enforce all angular-momentum selection rules and evaluate the Racah sum in log-factorial arithmetic.
 
 ## Quick Start
 
 ```moonbit
-fn special_example() -> Unit raise @numeric.NumericError {
-  let w = @special.wofz(@complex.Complex::new(1.0, 1.0))
-  let v = @special.voigt_profile(0.0, 0.5, 0.25)
-  let p = @special.gammainc(3.5, 4.2)
-  let j2 = @special.bessel_jn(2, 2.0)
-  println("w(1+i) = (\{w.re}, \{w.im}), voigt(0) = \{v}, P(3.5, 4.2) = \{p}, J_2(2) = \{j2}")
+fn special_demo() -> Unit raise @numeric.NumericError {
+  // 1. Error function & Voigt spectroscopy peak
+  let e1 = @special.erf(1.0)
+  let peak = @special.voigt_profile(0.0, 0.5, 0.25)
+
+  // 2. Gamma, incomplete beta & cylindrical Bessel
+  let g_half = @special.gamma(0.5) // sqrt(pi)
+  let j0 = @special.bessel_j0(2.4048255576957728) // ~ 0.0
+
+  // 3. Solid-state Debye & semiconductor Fermi-Dirac F_{1/2}(eta)
+  let d3 = @special.debye(3, 1.0)
+  let f_half = @special.fermi_dirac(0.5, 2.0)
+
+  // 4. Quantum chemistry: Boys F_2(1.5), real Y_{2,0}, Wigner 3-j & Gaunt
+  let boys = @special.boys_fn(2, 1.5)
+  let y20 = @special.real_spherical_harmonic(2, 0, 0.5, 0.0)
+  let w3j = @special.wigner_3j(1.0, 1.0, 2.0, 0.0, 0.0, 0.0)
+  let gnt = @special.gaunt_coeff(1, 0, 1, 0, 2, 0)
+
+  println("erf=\{e1}, voigt=\{peak}, G(0.5)=\{g_half}, J0=\{j0}, D3=\{d3}, F1/2=\{f_half}, boys=\{boys}, y20=\{y20}, w3j=\{w3j}, gaunt=\{gnt}")
 }
 ```
 
 ---
 
-## Functions Reference
+## Constants & Errors
 
-### Error & Faddeeva / Voigt Functions
+This package defines no package-level constants, custom error types, or public structs/enums. Fallible functions raise `@numeric.NumericError`:
 
-| Function | Mathematical Definition / Algorithm |
-| --- | --- |
-| `erf(x)`, `erfc(x)`, `erfcx(x)`, `erf_array(xs)` | Cody's rational Chebyshev approximation across all real $x$ ($\sim 10^{-15}$ accuracy); `erfcx(x) = exp(x^2) * erfc(x)` and batch `erf_array`. |
-| `erfinv(y)`, `erfcinv(y)` | Winitzki seed + Halley refinement to machine precision. |
-| `wofz(z : Complex) -> Complex` | Faddeeva function $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$ via Weideman $N=36$ rational expansion, Laplace continued fraction for $|z| > 15$, and reflection for $\operatorname{Im}(z) < 0$. |
-| `voigt_profile(x, sigma, gamma)`, `voigt_profile_array(xs, sigma, gamma)` | Exact unit-area Voigt $V(x; \sigma, \gamma) = \frac{\operatorname{Re}[w((x + i\gamma)/(\sigma\sqrt{2}))]}{\sigma\sqrt{2\pi}}$ (scalar & hoisted-invariant batch array), matching `scipy.special.voigt_profile`. |
-
-### Gamma, Beta & Incomplete Functions
-
-| Function | Definition |
-| --- | --- |
-| `gamma(x)`, `lgamma(x)` | Lanczos ($g=7$, 9-term) approximation with Euler reflection formula for $x < 0.5$. |
-| `digamma(x)` | $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$ via recurrence shift + Bernoulli asymptotic series. |
-| `beta(a, b)`, `lbeta(a, b)` | Euler Beta $B(a, b) = \Gamma(a)\Gamma(b)/\Gamma(a+b)$. |
-| `gammainc(a, x)`, `gammaincc(a, x)` | Regularized lower $P(a, x)$ and upper $Q(a, x) = 1 - P(a, x)$ incomplete Gamma via power series & Lentz continued fraction. |
-| `betainc(a, b, x)` | Regularized incomplete Beta $I_x(a, b)$ via Lentz continued fraction with symmetry reflection. |
-
-### Bessel Functions & Orthogonal Polynomials
-
-| Function | Definition |
-| --- | --- |
-| `bessel_j0`, `bessel_j1`, `bessel_jn(n, x)` | First-kind Bessel functions $J_n(x)$ (exact power series for $|x| \le 4$, rational approximation, upward & Miller downward recurrences). |
-| `bessel_y0`, `bessel_y1` | Second-kind Bessel functions $Y_0(x), Y_1(x)$ for $x > 0$. |
-| `bessel_i0`, `bessel_i1` | Modified first-kind Bessel functions $I_0(x), I_1(x)$. |
-| `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | Legendre polynomials $P_n(x)$ via three-term recurrence. |
-| `chebyshev_t(n, x)` | First-kind Chebyshev polynomials $T_n(x)$. |
-| `hermite_h(n, x)` | Physicist's Hermite polynomials $H_n(x)$. |
+| Variant | Trigger Condition in `special` |
+| :--- | :--- |
+| `@numeric.OutOfRange(String)` | Argument outside mathematical domain: `erfinv` outside `[-1, 1]`, `erfcinv` outside `[0, 2]`, `gammainc`/`gammaincc` with `a <= 0` or `x < 0`, `betainc` with `a <= 0`, `b <= 0`, or `x` outside `[0, 1]`, `bessel_y*`/`bessel_k*`/`spherical_yn` with `x <= 0`, `factorial`/`ln_factorial` with `n < 0`, `binomial` with `k < 0` or `k > n`, `assoc_legendre_p` with `x` outside `[-1, 1]`, `debye`/`boys_fn` with `x < 0`, `lambert_w0` with `x < -1/e`, `lambert_wm1` outside `[-1/e, 0)`. |
+| `@numeric.InvalidInput(String)` | Invalid discrete order, negative width, or non-half-integer angular momentum: `voigt_profile*` with negative `sigma`/`gamma` or both zero, negative degree `n`/`l` in polynomials/Bessel/harmonics/Boys/Gaunt, $\lvert m\rvert > l$, `debye` with `n < 1`, `fermi_dirac` with `j <= -1` or `NaN`, non-finite or non-half-integer arguments or negative `j_i` in `wigner_3j` / `clebsch_gordan`. |
 
 ---
 
-## Physics & Full Double-Precision Special Functions (`v0.2.0`)
+## Complete Functions & Methods Reference
 
-`bessel_y0`/`bessel_y1` (Watson–Hankel quadrature), `bessel_i0`/`bessel_i1`, `bessel_k0`/`bessel_k1`, and arbitrary integer orders `bessel_in`/`bessel_kn` achieve full IEEE-754 double precision (~$10^{-15}$).
+### Error Functions, Faddeeva & Voigt Profiles
 
-| Function | Mathematical Definition |
-| --- | --- |
-| `bessel_in(n, x)` / `bessel_kn(n, x)` | Arbitrary integer-order modified Bessel functions $I_n(x), K_n(x)$ |
-| `spherical_jn(n, x)` / `spherical_yn(n, x)` | Spherical Bessel functions $j_n(x), y_n(x)$ (Miller downward / upward recurrence) |
-| `assoc_legendre_p(l, m, x)` | Associated Legendre polynomial $P_l^m(x)$ (Condon–Shortley phase) |
-| `spherical_harmonic(l, m, theta, phi)` | Complex spherical harmonics $Y_l^m(\theta, \phi)$ matching `scipy.special.sph_harm_y` |
-| `debye(n, x)` | Solid-state Debye function $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$ |
-| `fermi_dirac(j, eta)` | Complete Fermi–Dirac integral $F_j(\eta) = \frac{1}{\Gamma(j+1)} \int_0^\infty \frac{t^j}{e^{t-\eta} + 1}\,dt$ |
-| `lambert_w0(x)` / `lambert_wm1(x)` | Principal ($W_0$) and lower ($W_{-1}$) branches of Lambert $W$ via Halley's method |
+#### `erf`
+
+```moonbit
+pub fn erf(x : Double) -> Double
+```
+
+Error function $\operatorname{erf}(x) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2}\,dt$ via Cody's rational Chebyshev approximation. Returns `±1.0` at `±inf` and propagates `NaN`.
+
+```moonbit
+let v = @special.erf(1.0) // ~ 0.8427007929497149
+```
+
+#### `erfc`
+
+```moonbit
+pub fn erfc(x : Double) -> Double
+```
+
+Complementary error function $\operatorname{erfc}(x) = 1 - \operatorname{erf}(x)$ accurate in the tail without cancellation.
+
+```moonbit
+let tail = @special.erfc(5.0)
+```
+
+#### `erfcx`
+
+```moonbit
+pub fn erfcx(x : Double) -> Double
+```
+
+Scaled complementary error function $\operatorname{erfcx}(x) = e^{x^2}\operatorname{erfc}(x)$, avoiding underflow for large positive $x$.
+
+```moonbit
+let s = @special.erfcx(20.0)
+```
+
+#### `erfinv`
+
+```moonbit
+pub fn erfinv(y : Double) -> Double raise @numeric.NumericError
+```
+
+Inverse error function $\operatorname{erf}^{-1}(y)$ for $y \in [-1, 1]$ (returns `±inf` at `±1.0`). Raises `@numeric.OutOfRange` if `y < -1.0`, `y > 1.0`, or `NaN`.
+
+```moonbit
+let x = @special.erfinv(0.5)
+```
+
+#### `erfcinv`
+
+```moonbit
+pub fn erfcinv(y : Double) -> Double raise @numeric.NumericError
+```
+
+Inverse complementary error function $\operatorname{erfc}^{-1}(y)$ for $y \in [0, 2]$. Raises `@numeric.OutOfRange` if `y < 0.0`, `y > 2.0`, or `NaN`.
+
+```moonbit
+let x = @special.erfcinv(1.0e-4)
+```
+
+#### `erf_array`
+
+```moonbit
+pub fn erf_array(xs : Array[Double]) -> Array[Double]
+```
+
+Batch evaluation of `erf(xs[i])` across an array.
+
+```moonbit
+let ys = @special.erf_array([-1.0, 0.0, 1.0])
+```
+
+#### `wofz`
+
+```moonbit
+pub fn wofz(z : @complex.Complex) -> @complex.Complex
+```
+
+Complex Faddeeva function $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$ over the entire complex plane.
+
+```moonbit
+let w = @special.wofz(@complex.Complex::new(1.0, 0.5))
+```
+
+#### `voigt_profile`
+
+```moonbit
+pub fn voigt_profile(
+  x : Double,
+  sigma : Double,
+  gamma : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Unit-area Voigt profile (convolution of Gaussian with standard deviation `sigma` and Lorentzian with HWHM `gamma`), matching `scipy.special.voigt_profile`. Handles pure Gaussian (`gamma == 0`) and pure Lorentzian (`sigma == 0`) limits analytically. Raises `@numeric.InvalidInput` if `sigma < 0`, `gamma < 0`, or both are zero.
+
+```moonbit
+let v = @special.voigt_profile(0.2, 0.5, 0.3)
+```
+
+#### `voigt_profile_array`
+
+```moonbit
+pub fn voigt_profile_array(
+  xs : Array[Double],
+  sigma : Double,
+  gamma : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+High-throughput batch evaluation of `voigt_profile(xs[i], sigma, gamma)` hoisting validation and scaling constants outside the loop. Raises `@numeric.InvalidInput` under the same conditions as `voigt_profile`.
+
+```moonbit
+let spectrum = @special.voigt_profile_array(grid, 0.4, 0.2)
+```
+
+---
+
+### Gamma, Beta, Digamma & Combinatorics
+
+#### `gamma`
+
+```moonbit
+pub fn gamma(x : Double) -> Double
+```
+
+Euler Gamma function $\Gamma(x)$ via Lanczos approximation ($g = 7$) and Euler's reflection formula for $x < 0.5$ (returns `NaN` at non-positive integer poles).
+
+```moonbit
+let g5 = @special.gamma(5.0) // 24.0
+```
+
+#### `lgamma`
+
+```moonbit
+pub fn lgamma(x : Double) -> Double
+```
+
+Natural logarithm of $|\Gamma(x)|$: $\ln|\Gamma(x)|$ (returns `+inf` at non-positive integer poles).
+
+```moonbit
+let lg = @special.lgamma(100.0)
+```
+
+#### `digamma`
+
+```moonbit
+pub fn digamma(x : Double) -> Double
+```
+
+Digamma (psi) function $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$ (returns `NaN` at non-positive integer poles).
+
+```moonbit
+let psi1 = @special.digamma(1.0) // -gamma_Euler ~ -0.5772156649
+```
+
+#### `beta`
+
+```moonbit
+pub fn beta(a : Double, b : Double) -> Double
+```
+
+Euler Beta function $B(a, b) = \frac{\Gamma(a)\Gamma(b)}{\Gamma(a + b)} = \exp(\operatorname{lbeta}(a, b))$.
+
+```moonbit
+let b = @special.beta(2.0, 3.0) // 1/12
+```
+
+#### `lbeta`
+
+```moonbit
+pub fn lbeta(a : Double, b : Double) -> Double
+```
+
+Natural logarithm of the Beta function: $\ln B(a, b) = \ln\Gamma(a) + \ln\Gamma(b) - \ln\Gamma(a + b)$.
+
+```moonbit
+let lb = @special.lbeta(10.0, 20.0)
+```
+
+#### `gammainc`
+
+```moonbit
+pub fn gammainc(a : Double, x : Double) -> Double raise @numeric.NumericError
+```
+
+Regularized lower incomplete gamma function $P(a, x) = \frac{1}{\Gamma(a)} \int_0^x t^{a-1} e^{-t}\,dt$ for $a > 0$, $x \ge 0$. Raises `@numeric.OutOfRange` if `a <= 0` or `x < 0`.
+
+```moonbit
+let p = @special.gammainc(2.5, 3.0)
+```
+
+#### `gammaincc`
+
+```moonbit
+pub fn gammaincc(a : Double, x : Double) -> Double raise @numeric.NumericError
+```
+
+Regularized upper incomplete gamma function $Q(a, x) = 1 - P(a, x)$ for $a > 0$, $x \ge 0$. Raises `@numeric.OutOfRange` if `a <= 0` or `x < 0`.
+
+```moonbit
+let q = @special.gammaincc(2.5, 3.0)
+```
+
+#### `betainc`
+
+```moonbit
+pub fn betainc(
+  a : Double,
+  b : Double,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Regularized incomplete beta function $I_x(a, b) = \frac{1}{B(a, b)} \int_0^x t^{a-1}(1-t)^{b-1}\,dt$ for $a > 0$, $b > 0$, $0 \le x \le 1$. Raises `@numeric.OutOfRange` if outside domain.
+
+```moonbit
+let ib = @special.betainc(2.0, 3.0, 0.4)
+```
+
+#### `factorial`
+
+```moonbit
+pub fn factorial(n : Int) -> Double raise @numeric.NumericError
+```
+
+Floating-point factorial $n!$ (exact multiplicative loop for $n \le 20$, `exp(ln_factorial(n))` for $n > 20$). Raises `@numeric.OutOfRange` if `n < 0`.
+
+```moonbit
+let f10 = @special.factorial(10) // 3628800.0
+```
+
+#### `ln_factorial`
+
+```moonbit
+pub fn ln_factorial(n : Int) -> Double raise @numeric.NumericError
+```
+
+Log-factorial $\ln(n!) = \ln\Gamma(n + 1)$ for $n \ge 0$. Raises `@numeric.OutOfRange` if `n < 0`.
+
+```moonbit
+let lf = @special.ln_factorial(1000)
+```
+
+#### `binomial`
+
+```moonbit
+pub fn binomial(n : Int, k : Int) -> Double raise @numeric.NumericError
+```
+
+Binomial coefficient $\binom{n}{k} = \frac{n!}{k!(n-k)!}$ for $0 \le k \le n$. Raises `@numeric.OutOfRange` if `n < 0`, `k < 0`, or `k > n`.
+
+```moonbit
+let c = @special.binomial(10, 3) // 120.0
+```
+
+---
+
+### Cylindrical & Spherical Bessel Functions
+
+#### `bessel_j0`
+
+```moonbit
+pub fn bessel_j0(x : Double) -> Double
+```
+
+Bessel function of the first kind of order 0, $J_0(x)$ (even, full double precision).
+
+```moonbit
+let v = @special.bessel_j0(1.0)
+```
+
+#### `bessel_j1`
+
+```moonbit
+pub fn bessel_j1(x : Double) -> Double
+```
+
+Bessel function of the first kind of order 1, $J_1(x)$ (odd, full double precision).
+
+```moonbit
+let v = @special.bessel_j1(1.0)
+```
+
+#### `bessel_jn`
+
+```moonbit
+pub fn bessel_jn(n : Int, x : Double) -> Double
+```
+
+Bessel function of the first kind of integer order $n$ (supports negative $n$ via $J_{-n}(x) = (-1)^n J_n(x)$). Uses Miller's downward recurrence when $|x| \le |n|$.
+
+```moonbit
+let v = @special.bessel_jn(4, 2.5)
+```
+
+#### `bessel_y0`
+
+```moonbit
+pub fn bessel_y0(x : Double) -> Double raise @numeric.NumericError
+```
+
+Bessel function of the second kind of order 0, $Y_0(x)$ for $x > 0$. Raises `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.bessel_y0(1.0)
+```
+
+#### `bessel_y1`
+
+```moonbit
+pub fn bessel_y1(x : Double) -> Double raise @numeric.NumericError
+```
+
+Bessel function of the second kind of order 1, $Y_1(x)$ for $x > 0$. Raises `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.bessel_y1(1.0)
+```
+
+#### `bessel_yn`
+
+```moonbit
+pub fn bessel_yn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Bessel function of the second kind of integer order $n$ (supports negative $n$ via $Y_{-n}(x) = (-1)^n Y_n(x)$) for $x > 0$. Raises `@numeric.OutOfRange` if `x <= 0`.
+
+```moonbit
+let v = @special.bessel_yn(3, 2.0)
+```
+
+#### `bessel_i0`
+
+```moonbit
+pub fn bessel_i0(x : Double) -> Double
+```
+
+Modified Bessel function of the first kind of order 0, $I_0(x)$.
+
+```moonbit
+let v = @special.bessel_i0(2.0)
+```
+
+#### `bessel_i1`
+
+```moonbit
+pub fn bessel_i1(x : Double) -> Double
+```
+
+Modified Bessel function of the first kind of order 1, $I_1(x)$.
+
+```moonbit
+let v = @special.bessel_i1(2.0)
+```
+
+#### `bessel_in`
+
+```moonbit
+pub fn bessel_in(n : Int, x : Double) -> Double
+```
+
+Modified Bessel function of the first kind of integer order $n$, $I_n(x)$ (symmetry $I_{-n}(x) = I_n(x)$), via Miller's stable downward recurrence normalized against $I_0(|x|)$.
+
+```moonbit
+let v = @special.bessel_in(5, 3.0)
+```
+
+#### `bessel_k0`
+
+```moonbit
+pub fn bessel_k0(x : Double) -> Double raise @numeric.NumericError
+```
+
+Modified Bessel function of the second kind of order 0, $K_0(x)$ for $x > 0$. Raises `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.bessel_k0(1.5)
+```
+
+#### `bessel_k1`
+
+```moonbit
+pub fn bessel_k1(x : Double) -> Double raise @numeric.NumericError
+```
+
+Modified Bessel function of the second kind of order 1, $K_1(x)$ for $x > 0$. Raises `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.bessel_k1(1.5)
+```
+
+#### `bessel_kn`
+
+```moonbit
+pub fn bessel_kn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Modified Bessel function of the second kind of integer order $n$, $K_n(x)$ for $x > 0$ ($K_{-n}(x) = K_n(x)$). Raises `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.bessel_kn(3, 1.5)
+```
+
+#### `spherical_jn`
+
+```moonbit
+pub fn spherical_jn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Spherical Bessel function of the first kind $j_n(x) = \sqrt{\frac{\pi}{2x}} J_{n+1/2}(x)$ for integer $n \ge 0$ and all real $x$ (uses Miller's downward recurrence for $|x| < n + 1$ and Taylor series near $x = 0$). Raises `@numeric.InvalidInput` if `n < 0`.
+
+```moonbit
+let v = @special.spherical_jn(2, 1.5)
+```
+
+#### `spherical_yn`
+
+```moonbit
+pub fn spherical_yn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Spherical Bessel function of the second kind $y_n(x) = \sqrt{\frac{\pi}{2x}} Y_{n+1/2}(x)$ for $n \ge 0$ and $x > 0$. Raises `@numeric.InvalidInput` if `n < 0`, or `@numeric.OutOfRange` if `x <= 0` or `NaN`.
+
+```moonbit
+let v = @special.spherical_yn(2, 1.5)
+```
+
+---
+
+### Orthogonal Polynomials & Spherical Harmonics
+
+#### `legendre_p`
+
+```moonbit
+pub fn legendre_p(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Legendre polynomial $P_n(x)$ for $n \ge 0$ via three-term recurrence. Raises `@numeric.InvalidInput` if `n < 0`.
+
+```moonbit
+let p3 = @special.legendre_p(3, 0.5)
+```
+
+#### `legendre_p_all`
+
+```moonbit
+pub fn legendre_p_all(
+  n_max : Int,
+  x : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Evaluates all Legendre polynomials `[P_0(x), P_1(x), ..., P_{n_max}(x)]` in a single pass. Raises `@numeric.InvalidInput` if `n_max < 0`.
+
+```moonbit
+let ps = @special.legendre_p_all(5, 0.25)
+```
+
+#### `assoc_legendre_p`
+
+```moonbit
+pub fn assoc_legendre_p(
+  l : Int,
+  m : Int,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Associated Legendre function $P_l^m(x)$ including the Condon–Shortley phase $(-1)^m$ for $0 \le m \le l$ and $x \in [-1, 1]$. Raises `@numeric.InvalidInput` if `l < 0`, `m < 0`, or `m > l`; raises `@numeric.OutOfRange` if `x` is outside `[-1, 1]`.
+
+```moonbit
+let p21 = @special.assoc_legendre_p(2, 1, 0.5)
+```
+
+#### `chebyshev_t`
+
+```moonbit
+pub fn chebyshev_t(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Chebyshev polynomial of the first kind $T_n(x)$ for $n \ge 0$. Raises `@numeric.InvalidInput` if `n < 0`.
+
+```moonbit
+let t4 = @special.chebyshev_t(4, 0.5)
+```
+
+#### `hermite_h`
+
+```moonbit
+pub fn hermite_h(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Physicist's Hermite polynomial $H_n(x)$ for $n \ge 0$ ($H_0 = 1$, $H_1 = 2x$, $H_{k+1} = 2x H_k - 2k H_{k-1}$). Raises `@numeric.InvalidInput` if `n < 0`.
+
+```moonbit
+let h3 = @special.hermite_h(3, 1.0) // 8 - 12 = -4.0
+```
+
+#### `assoc_laguerre_l`
+
+```moonbit
+pub fn assoc_laguerre_l(
+  n : Int,
+  alpha : Double,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Generalized (associated) Laguerre polynomial $L_n^{(\alpha)}(x)$ for $n \ge 0$ via the three-term recurrence $(k+1) L_{k+1}^{(\alpha)}(x) = (2k + 1 + \alpha - x) L_k^{(\alpha)}(x) - (k + \alpha) L_{k-1}^{(\alpha)}(x)$. Essential for hydrogenic radial wavefunctions. Raises `@numeric.InvalidInput` if `n < 0` or `alpha`/`x` is `NaN`.
+
+```moonbit
+let l2 = @special.assoc_laguerre_l(2, 1.0, 0.5)
+```
+
+#### `spherical_harmonic`
+
+```moonbit
+pub fn spherical_harmonic(
+  l : Int,
+  m : Int,
+  theta : Double,
+  phi : Double,
+) -> @complex.Complex raise @numeric.NumericError
+```
+
+Complex spherical harmonic $Y_l^m(\theta, \phi)$ with Condon–Shortley phase, polar angle `theta` $\in [0, \pi]$, and azimuthal angle `phi`, matching `scipy.special.sph_harm_y(l, m, theta, phi)`. Uses overflow-free orthonormal recurrence for arbitrary degree $l \ge 0$, $|m| \le l$. Raises `@numeric.InvalidInput` if `l < 0` or $\lvert m\rvert > l$.
+
+```moonbit
+let y = @special.spherical_harmonic(2, 1, @numeric.PI / 3.0, @numeric.PI / 4.0)
+```
+
+#### `real_spherical_harmonic`
+
+```moonbit
+pub fn real_spherical_harmonic(
+  l : Int,
+  m : Int,
+  theta : Double,
+  phi : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Real orthonormal (Tesseral / quantum-chemistry) spherical harmonic $Y_{l,m}^{\text{real}}(\theta, \phi)$ for $l \ge 0$, $-l \le m \le l$, satisfying $\int_{S^2} Y_{l,m}^{\text{real}} Y_{l',m'}^{\text{real}}\,d\Omega = \delta_{ll'}\delta_{mm'}$ with positive lobes along canonical axes ($Y_{1,1} \propto x/r$, $Y_{1,-1} \propto y/r$, $Y_{1,0} \propto z/r$). Raises `@numeric.InvalidInput` if `l < 0` or $\lvert m\rvert > l$.
+
+```moonbit
+let px = @special.real_spherical_harmonic(1, 1, @numeric.PI / 2.0, 0.0)
+```
+
+---
+
+### Solid-State, Statistical & Quantum Chemistry Functions
+
+#### `debye`
+
+```moonbit
+pub fn debye(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Debye function $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$ for integer $n \ge 1$ and $x \ge 0$ (`D_n(0) = 1.0`). Raises `@numeric.InvalidInput` if `n < 1`, or `@numeric.OutOfRange` if `x < 0` or `NaN`.
+
+```moonbit
+let d3 = @special.debye(3, 2.5)
+```
+
+#### `fermi_dirac`
+
+```moonbit
+pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericError
+```
+
+Complete Fermi–Dirac integral of order $j > -1$:
+$$
+F_j(\eta) = \frac{1}{\Gamma(j + 1)} \int_0^\infty \frac{t^j}{e^{t - \eta} + 1}\,dt
+$$
+Accurate across non-degenerate ($\eta \ll 0$), intermediate, and strongly degenerate ($\eta \gg 0$) semiconductor/metal regimes. Raises `@numeric.InvalidInput` if `j <= -1.0` or inputs are `NaN`.
+
+```moonbit
+let f_half = @special.fermi_dirac(0.5, 0.0)
+```
+
+#### `lambert_w0`
+
+```moonbit
+pub fn lambert_w0(x : Double) -> Double raise @numeric.NumericError
+```
+
+Principal real branch $W_0(x)$ of the Lambert $W$ function satisfying $W_0(x) e^{W_0(x)} = x$ for $x \ge -1/e$, refined to machine precision via Halley's method. Raises `@numeric.OutOfRange` if `x < -1/e` or `NaN`.
+
+```moonbit
+let w = @special.lambert_w0(1.0) // Omega constant ~ 0.5671432904097838
+```
+
+#### `lambert_wm1`
+
+```moonbit
+pub fn lambert_wm1(x : Double) -> Double raise @numeric.NumericError
+```
+
+Lower real branch $W_{-1}(x)$ of the Lambert $W$ function satisfying $W_{-1}(x) e^{W_{-1}(x)} = x$ for $-1/e \le x < 0$. Raises `@numeric.OutOfRange` if `x` is outside `[-1/e, 0)` or `NaN`.
+
+```moonbit
+let wm1 = @special.lambert_wm1(-0.1)
+```
+
+#### `boys_fn`
+
+```moonbit
+pub fn boys_fn(m : Int, t : Double) -> Double raise @numeric.NumericError
+```
+
+Boys function $F_m(T) = \int_0^1 u^{2m} e^{-T u^2}\,du$ for integer $m \ge 0$ and $T \ge 0$ (fundamental nuclear-attraction and two-electron repulsion integral kernel for Gaussian-type orbitals). Raises `@numeric.InvalidInput` if `m < 0`, or `@numeric.OutOfRange` if `t < 0` or `NaN`.
+
+```moonbit
+let f0 = @special.boys_fn(0, 1.0)
+let f3 = @special.boys_fn(3, 2.5)
+```
+
+#### `wigner_3j`
+
+```moonbit
+pub fn wigner_3j(
+  j1 : Double,
+  j2 : Double,
+  j3 : Double,
+  m1 : Double,
+  m2 : Double,
+  m3 : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Wigner 3-j symbol $\begin{pmatrix} j_1 & j_2 & j_3 \\ m_1 & m_2 & m_3 \end{pmatrix}$ supporting both integer and half-integer angular momenta. Returns `0.0` automatically when triangle, parity, projection ($|m_i| \le j_i$), or $m_1 + m_2 + m_3 = 0$ selection rules are violated; otherwise evaluates the Racah sum in log-factorial arithmetic. Raises `@numeric.InvalidInput` if any argument is non-finite, not an integer/half-integer, or any $j_i < 0$.
+
+```moonbit
+let w = @special.wigner_3j(0.5, 0.5, 1.0, 0.5, -0.5, 0.0) // 1 / sqrt(6)
+```
+
+#### `clebsch_gordan`
+
+```moonbit
+pub fn clebsch_gordan(
+  j1 : Double,
+  m1 : Double,
+  j2 : Double,
+  m2 : Double,
+  j : Double,
+  m : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Clebsch–Gordan coupling coefficient $\langle j_1 m_1 j_2 m_2 \mid j m \rangle = (-1)^{j_1 - j_2 + m}\sqrt{2j + 1}\begin{pmatrix} j_1 & j_2 & j \\ m_1 & m_2 & -m \end{pmatrix}$ for integer and half-integer angular momenta. Raises `@numeric.InvalidInput` under the same argument-validation rules as `wigner_3j`.
+
+```moonbit
+let cg = @special.clebsch_gordan(0.5, 0.5, 0.5, -0.5, 1.0, 0.0) // 1 / sqrt(2)
+```
+
+#### `gaunt_coeff`
+
+```moonbit
+pub fn gaunt_coeff(
+  l1 : Int,
+  m1 : Int,
+  l2 : Int,
+  m2 : Int,
+  l3 : Int,
+  m3 : Int,
+) -> Double raise @numeric.NumericError
+```
+
+Gaunt integral of three Condon–Shortley complex spherical harmonics:
+$$
+G(l_1, m_1; l_2, m_2; l_3, m_3) = \int_{S^2} Y_{l_1}^{m_1} Y_{l_2}^{m_2} Y_{l_3}^{m_3}\,d\Omega = \sqrt{\frac{(2l_1+1)(2l_2+1)(2l_3+1)}{4\pi}} \begin{pmatrix} l_1 & l_2 & l_3 \\ 0 & 0 & 0 \end{pmatrix} \begin{pmatrix} l_1 & l_2 & l_3 \\ m_1 & m_2 & m_3 \end{pmatrix}
+$$
+Raises `@numeric.InvalidInput` if any $l_i < 0$.
+
+```moonbit
+let g = @special.gaunt_coeff(1, 0, 1, 0, 2, 0)
+```

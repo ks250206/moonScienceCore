@@ -1,53 +1,668 @@
 ---
-title: pde — FDM, FVM & 2D P1 Triangular FEM
-description: API reference for ks250206/moonScienceCore/pde covering 1D/2D Finite Difference Poisson & Crank-Nicolson Heat, 1D conservative Finite Volume heterogeneous diffusion, and 2D P1 triangular Galerkin FEM.
+title: pde — 1D/2D/3D FDM, FVM, FEM, Elasticity & Phase-Field PDE Solvers
+description: Complete language-reference API documentation for ks250206/moonScienceCore/pde covering 1D/2D/3D Poisson and heat solvers (tridiagonal FDM, O(N log N) DST-I fast Poisson, P1 triangular & tetrahedral FEM, mixed Robin/Neumann BCs), conservative FVM diffusion, upwind advection-diffusion, nonlinear Picard diffusion, 2D CST linear elasticity FEM, and Eyre-stabilized spectral Cahn-Hilliard & Allen-Cahn phase-field solvers.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/pde`
 
-The `pde` package implements three major PDE discretization families over `@mesh` and `@sparse`: **FDM** (1D/2D Poisson, 1D Crank–Nicolson heat/Fickian diffusion), **FVM** (conservative 1D heterogeneous diffusivity $-\frac{d}{dx}(D(x)\frac{du}{dx}) = s(x)$), and **FEM** (2D linear $P_1$ triangular Galerkin FEM).
+The `pde` package provides finite-difference (FDM), finite-volume (FVM), linear Galerkin finite-element (FEM), and Fourier spectral partial differential equation solvers across 1D, 2D, and 3D domains. It covers elliptic Poisson problems (1D tridiagonal, exact $\mathcal{O}(N \log N)$ 2D Type-I DST fast Poisson, 2D P1 triangular FEM with Dirichlet or mixed Robin/Neumann edges, and 3D P1 tetrahedral FEM), parabolic diffusion and heat conduction (1D pre-factored Crank–Nicolson, 1D heterogeneous FVM, 1D upwind advection–diffusion, 1D nonlinear Picard diffusion, 2D Backward-Euler `IC(0)`-PCG, and 3D consistent-mass Backward-Euler FEM), 2D linear isotropic elasticity (constant-strain triangle FEM with von Mises stress), and 2D periodic Eyre-stabilized spectral phase-field solvers (Cahn–Hilliard and Allen–Cahn).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+### Elliptic & Parabolic Discretizations
+
+- **2D Fast Poisson (`solve_poisson_2d_fdm`):** Solves $-\nabla^2 u = f$ on a uniform 5-point stencil by folding non-zero Dirichlet values into the interior right-hand side and diagonalizing via an exact $\mathcal{O}(N \log N)$ 2D Type-I Discrete Sine Transform (`DST-I`, backed by `@fft.FftPlan` and Bluestein chirp-$z$ for arbitrary grid sizes) with exact discrete eigenvalues
+  $$
+  \lambda_{k_x, k_y} = \frac{4}{h_x^2}\sin^2\!\left(\frac{\pi k_x}{2(M_x+1)}\right) + \frac{4}{h_y^2}\sin^2\!\left(\frac{\pi k_y}{2(M_y+1)}\right)
+  $$
+- **P1 Galerkin FEM (2D & 3D):** Assembles symmetric element stiffness matrices $K^e_{ab} = \int_e \nabla \phi_a \cdot \nabla \phi_b\, d\Omega$ (with 1-point centroid quadrature in 2D and 4-point symmetric Keast/Gauss quadrature in 3D) and lifts Dirichlet conditions symmetrically so the reduced system remains SPD for `@sparse.cg_ic0` or `@sparse.sparse_cholesky`.
+- **2D Linear Elasticity (`solve_elasticity_2d_fem`):** Constant-strain triangle (CST) formulation $K_e = A_e B^T D B$ supporting plane stress and plane strain, solving via SPD sparse Cholesky (`n_dof <= 2000`) or `IC(0)`-PCG (`n_dof > 2000`, with automatic Cholesky fallback) and computing per-triangle Cauchy stresses $(\sigma_{xx}, \sigma_{yy}, \tau_{xy})$ and von Mises equivalent stress $\sigma_{\text{vM}}$.
+
+### Eyre-Stabilized Spectral Phase-Field Evolution
+
+Both `solve_cahn_hilliard_2d` and `solve_allen_cahn_2d` evolve the double-well Ginzburg–Landau free energy
+$$
+\mathcal{F}[u] = \iint_{\Omega} \left[\frac{1}{4}\left(u^2 - 1\right)^2 + \frac{\kappa}{2}\lvert \nabla u \rvert^2\right] dx\, dy
+$$
+(with $\kappa = \varepsilon^2$ for Allen–Cahn) on periodic 2D domains using an unconditionally energy-stable convex-splitting (Eyre stabilization parameter $S$) semi-implicit update in half-complex 2D Fourier space:
+
+- **Cahn–Hilliard:** $\hat{c}^{n+1}(\mathbf{k}) = \dfrac{\hat{c}^n - \Delta t M k^2 \widehat{(c^3 - (1+S)c)}^n}{1 + \Delta t M (S k^2 + \kappa k^4)}$ (conserves total mass $\iint c\,dx\,dy$).
+- **Allen–Cahn:** $\hat{\phi}^{n+1}(\mathbf{k}) = \dfrac{\hat{\phi}^n - \Delta t L \widehat{(\phi^3 - (1+S)\phi)}^n}{1 + \Delta t L (S + \varepsilon^2 k^2)}$ (non-conserved gradient flow).
 
 ## Quick Start
 
 ```moonbit
-fn pde_example() -> Unit raise @numeric.NumericError {
-  // 2D Poisson -nabla^2 u = f on unstructured triangular mesh via P1 FEM + sparse CG
-  let mesh = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
-  let u = @pde.solve_poisson_2d_fem(
-    mesh,
-    fn(x, y) { 2.0 * y * (1.0 - y) + 2.0 * x * (1.0 - x) },
-    fn(_, _) { 0.0 },
+fn pde_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. 1D Poisson -u'' = 2 on [0, 1], u(0) = 0, u(1) = 0 => u(x) = x(1 - x)
+  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+  let rhs = Array::make(g1.len(), 2.0)
+  let u1 = @pde.solve_poisson_1d_fdm(
+    g1,
+    rhs,
+    @pde.BoundaryCond::Dirichlet(0.0),
+    @pde.BoundaryCond::Dirichlet(0.0),
   )
-  println("FEM nodes solved: \{u.length()}")
+
+  // 2. 2D P1 FEM Poisson on unstructured/structured TriMesh2D
+  let tri = @mesh.TriMesh2D::rectangle(0.0, 1.0, 12, 0.0, 1.0, 12)
+  let u2 = @pde.solve_poisson_2d_fem(
+    tri,
+    fn(x, y) { 2.0 * @numeric.PI * @numeric.PI * @math.sin(@numeric.PI * x) * @math.sin(@numeric.PI * y) },
+    fn(_x, _y) { 0.0 },
+  )
+
+  // 3. 2D periodic Cahn-Hilliard spinodal decomposition
+  let c0 = Array::makei(32, fn(j) {
+    Array::makei(32, fn(i) { 0.1 * @math.sin(0.4 * i.to_double()) * @math.cos(0.4 * j.to_double()) })
+  })
+  let pf = @pde.solve_cahn_hilliard_2d(c0, 6.2831853, 6.2831853, 0.01, 20, kappa=0.02)
+
+  println("u1(0.5) = \{u1[25]}, n_nodes_2d = \{u2.length()}, final_energy = \{pf.final_energy}")
 }
 ```
 
-## Solvers Reference
+---
 
-| Function | Discretization & Equation |
-| --- | --- |
-| `solve_poisson_1d_fdm(grid, rhs, bc_left, bc_right)` | 1D FDM for $-u'' = f$ with `Dirichlet` or `Neumann` BCs ($O(N)$ tridiagonal). |
-| `solve_heat_1d_crank_nicolson(grid, u0, alpha, dt, n_steps, u_left, u_right)` | Unconditionally stable 2nd-order Crank–Nicolson for $\partial_t u = \alpha \partial_{xx} u$. |
-| `solve_diffusion_1d_fvm(grid, diffusivity, source, u_left, u_right)` | Conservative 1D FVM with harmonic-mean interface diffusivity for $-\frac{d}{dx}(D(x) u') = s(x)$. |
-| `solve_poisson_2d_fdm(grid, rhs_fn, bc_fn, tol?)` | 2D 5-point stencil FDM assembled in CSR and solved via `@sparse.cg`. |
-| `solve_advection_diffusion_1d(grid, velocity, diffusivity, source, u_left, u_right)` | Upwind-stabilized 1D advection–diffusion FDM (oscillation-free at high Péclet numbers). |
-| `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | 2D time-dependent Backward-Euler heat/diffusion via `@sparse.cg`. |
-| `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 2D linear $P_1$ triangular Galerkin FEM supporting pure Dirichlet or mixed Dirichlet + Neumann/Robin (`RobinEdge`) boundaries. |
-| `solve_poisson_3d_fem` / `solve_heat_3d_fem` | 3D linear $P_1$ tetrahedral Galerkin FEM on `TetMesh3D` (4-point Keast/Gauss tetrahedral quadrature, sparse PCG Poisson, and reusable sparse Cholesky Backward-Euler 3D heat/diffusion). |
+## Constants & Errors
+
+This package defines no package-local constants or custom error types. All solvers raise `@numeric.NumericError`.
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `pde` |
+| :--- | :--- |
+| `InvalidDimension(String)` | Array/grid length mismatch (`solve_poisson_1d_fdm`, `solve_diffusion_1d_fvm`), fewer than 3 cells (`solve_nonlinear_diffusion_1d`), grid smaller than $2 \times 2$ (`solve_cahn_hilliard_2d`, `solve_allen_cahn_2d`), or empty mesh (`solve_elasticity_2d_fem`). |
+| `InvalidInput(String)` | Non-positive diffusivity, `alpha`, `dt`, `dx`, domain lengths `lx`/`ly`, `mobility`, negative `n_steps`/`kappa`/`epsilon`, too few grid points (`n < 3`), or empty 3D mesh (`solve_poisson_3d_fem`). |
+| `OutOfRange(String)` | Invalid elasticity parameters (`youngs_modulus <= 0.0`, `poisson_ratio <= -1.0`, or `poisson_ratio >= 0.5`) or out-of-range Dirichlet BC node index in `solve_elasticity_2d_fem`. |
+| `SingularMatrix(String)` | Degenerate zero-volume tetrahedron in 3D FEM, or singular tridiagonal/sparse system (e.g., pure Neumann Poisson with no Dirichlet pin). |
+| `NotPositiveDefinite(String)` / `NonConvergence(String)` | Propagated from `@sparse.sparse_cholesky` or `@sparse.cg_ic0` when the assembled system is ill-posed (e.g., unconstrained rigid-body modes in elasticity). |
 
 ---
 
-## Phase-Field, Nonlinear Diffusion & 2D Elasticity FEM (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Equation / Method | Return Type |
-| --- | --- | --- |
-| `solve_cahn_hilliard_2d(c0, lx, ly, dt, n_steps, mobility?, kappa?, stabilization?)` | Mass-conserving Eyre-stabilized semi-implicit Fourier spectral Cahn–Hilliard $\partial_t c = M\nabla^2(c^3 - c - \kappa\nabla^2 c)$ | `PhaseFieldResult` |
-| `solve_allen_cahn_2d(phi0, lx, ly, dt, n_steps, mobility?, epsilon?, stabilization?)` | Semi-implicit Fourier spectral Allen–Cahn $\partial_t \phi = -L(\phi^3 - \phi - \varepsilon^2\nabla^2 \phi)$ | `PhaseFieldResult` |
-| `solve_nonlinear_diffusion_1d(u0, dx, dt, n_steps, diffusivity, left_dirichlet?, right_dirichlet?, picard_iters?)` | Conservative finite-volume Picard-implicit solver for $\partial_t u = \partial_x(D(u)\partial_x u)$ | `Array[Double]` |
-| `solve_elasticity_2d_fem(mesh, youngs_modulus, poisson_ratio, dirichlet_bcs, nodal_loads?, body_force?, plane_stress?)` | 2D linear isotropic elasticity P1 triangular FEM (plane stress / plane strain) with stresses & von Mises | `Elasticity2DResult` |
+### `BoundaryCond`
+
+Boundary condition specification for 1D FDM Poisson boundaries.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum BoundaryCond {
+  Dirichlet(Double)
+  Neumann(Double)
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `Dirichlet(Double)` | Essential condition $u = \text{value}$ at the boundary endpoint. |
+| `Neumann(Double)` | Outward normal flux condition $\frac{\partial u}{\partial n} = \text{flux}$ ($-u'(a) = \text{flux}$ at the left boundary, $+u'(b) = \text{flux}$ at the right boundary). |
+
+### `RobinEdge`
+
+Boundary edge specification for mixed 2D FEM (`solve_poisson_2d_fem_mixed`) imposing $\frac{\partial u}{\partial n} + \gamma u = g$ along edge `(n0, n1)`.
+
+```moonbit
+#derive(Debug)
+pub(all) struct RobinEdge {
+  n0 : Int
+  n1 : Int
+  gamma : Double
+  flux : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n0` | `Int` | Vertex index of the first endpoint in `mesh.vertices`. |
+| `n1` | `Int` | Vertex index of the second endpoint in `mesh.vertices`. |
+| `gamma` | `Double` | Robin transfer coefficient $\gamma$ (set `0.0` for pure Neumann flux $\frac{\partial u}{\partial n} = \text{flux}$). |
+| `flux` | `Double` | Prescribed boundary flux / source term $g$ along the edge. |
+
+### `PhaseFieldResult`
+
+Output returned by `solve_cahn_hilliard_2d` and `solve_allen_cahn_2d`.
+
+```moonbit
+#derive(Debug)
+pub struct PhaseFieldResult {
+  field : Array[Array[Double]]
+  final_energy : Double
+  total_mass : Double
+  n_steps : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `field` | `Array[Array[Double]]` | Final 2D order-parameter field indexed as `field[j][i]` (`ny` rows by `nx` columns). |
+| `final_energy` | `Double` | Final discrete periodic Ginzburg–Landau free energy $\iint \left[\frac{1}{4}(u^2 - 1)^2 + \frac{\kappa}{2}\lvert\nabla u\rvert^2\right] dx\,dy$. |
+| `total_mass` | `Double` | Spatial integral $\iint u\,dx\,dy$ (conserved to machine precision by Cahn–Hilliard). |
+| `n_steps` | `Int` | Number of time steps executed. |
+
+### `Elasticity2DResult`
+
+Nodal displacement and element stress fields returned by `solve_elasticity_2d_fem`.
+
+```moonbit
+#derive(Debug)
+pub struct Elasticity2DResult {
+  ux : Array[Double]
+  uy : Array[Double]
+  sigma_xx : Array[Double]
+  sigma_yy : Array[Double]
+  tau_xy : Array[Double]
+  von_mises : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `ux` | `Array[Double]` | Nodal horizontal displacement $u_x$ (length `mesh.vertices.length()`). |
+| `uy` | `Array[Double]` | Nodal vertical displacement $u_y$ (length `mesh.vertices.length()`). |
+| `sigma_xx` | `Array[Double]` | Constant-per-triangle normal stress $\sigma_{xx}$ (length `mesh.triangles.length()`). |
+| `sigma_yy` | `Array[Double]` | Constant-per-triangle normal stress $\sigma_{yy}$ (length `mesh.triangles.length()`). |
+| `tau_xy` | `Array[Double]` | Constant-per-triangle shear stress $\tau_{xy}$ (length `mesh.triangles.length()`). |
+| `von_mises` | `Array[Double]` | Per-triangle von Mises equivalent stress $\sigma_{\text{vM}}$ (accounting for $\sigma_{zz} = \nu(\sigma_{xx} + \sigma_{yy})$ under plane strain). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### 1D FDM & FVM Solvers
+
+#### `solve_poisson_1d_fdm`
+
+```moonbit
+pub fn solve_poisson_1d_fdm(
+  grid : @mesh.Grid1D,
+  rhs : Array[Double],
+  bc_left : BoundaryCond,
+  bc_right : BoundaryCond,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves the 1D Poisson equation $-u''(x) = f(x)$ on a uniform `@mesh.Grid1D` using second-order centered finite differences and an $\mathcal{O}(N)$ tridiagonal solve (`@linalg.solve_tridiagonal`). Supports any combination of `Dirichlet` and `Neumann` boundary conditions (at least one `Dirichlet` condition is required for uniqueness).
+
+- **Parameters:**
+  - `grid`: Uniform 1D grid with `n >= 3` nodes.
+  - `rhs`: Source vector $f(x_i)$ of length `grid.len()`.
+  - `bc_left`, `bc_right`: Boundary conditions at `grid.x[0]` and `grid.x[n - 1]`.
+- **Returns:** Nodal solution array `u` of length `grid.len()`.
+- **Raises:** `@numeric.InvalidDimension` if `rhs.length() != grid.len()` or `n < 3`; `@numeric.SingularMatrix` if both boundaries are Neumann.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 21)
+let f = Array::make(g.len(), 1.0)
+let u = @pde.solve_poisson_1d_fdm(g, f, @pde.Dirichlet(0.0), @pde.Neumann(0.0))
+```
+
+#### `solve_heat_1d_crank_nicolson`
+
+```moonbit
+pub fn solve_heat_1d_crank_nicolson(
+  grid : @mesh.Grid1D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Integrates the 1D heat / Fickian diffusion equation $\frac{\partial u}{\partial t} = \alpha \frac{\partial^2 u}{\partial x^2}$ for `n_steps` steps of size `dt` using the unconditionally stable, 2nd-order Crank–Nicolson method with constant Dirichlet boundaries `u_left` and `u_right`. Pre-factors the constant symmetric tridiagonal matrix once before the time loop for zero-allocation stepping.
+
+- **Parameters:**
+  - `grid`: Uniform 1D grid (`n >= 3`).
+  - `u0`: Initial nodal profile of length `grid.len()`.
+  - `alpha`: Positive thermal/mass diffusivity (`alpha > 0.0`).
+  - `dt`: Positive time step (`dt > 0.0`).
+  - `n_steps`: Number of time steps to advance.
+  - `u_left`, `u_right`: Fixed Dirichlet values at the left and right ends.
+- **Returns:** Nodal solution array `u` at $t = n_{\text{steps}} \Delta t$.
+- **Raises:** `@numeric.InvalidInput` if `u0.length() != n`, `alpha <= 0.0`, `dt <= 0.0`, or `n < 3`.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+let u0 = g.x.map(fn(x) { @math.sin(@numeric.PI * x) })
+let u_final = @pde.solve_heat_1d_crank_nicolson(g, u0, 0.1, 0.01, 50, 0.0, 0.0)
+```
+
+#### `solve_diffusion_1d_fvm`
+
+```moonbit
+pub fn solve_diffusion_1d_fvm(
+  grid : @mesh.Grid1D,
+  diffusivity : Array[Double],
+  source : Array[Double],
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Cell-centered conservative 1D Finite Volume Method (FVM) for steady heterogeneous diffusion $-\frac{d}{dx}\!\left(D(x)\frac{du}{dx}\right) = s(x)$ on arbitrary (uniform or non-uniform) `@mesh.Grid1D` cells with Dirichlet ends `u_left` and `u_right`. Uses harmonic-mean interface transmissibilities $T_{i+1/2} = \frac{2}{\Delta x_i / D_i + \Delta x_{i+1} / D_{i+1}}$ to guarantee exact flux continuity across discontinuous material interfaces.
+
+- **Parameters:**
+  - `grid`: 1D grid defining `n_cells = grid.len() - 1` finite volumes (`n_cells >= 2`).
+  - `diffusivity`: Cell-wise diffusivities $D_i$ of length `n_cells`.
+  - `source`: Cell-wise volumetric source terms $s_i$ of length `n_cells`.
+  - `u_left`, `u_right`: Dirichlet boundary values at `grid.x[0]` and `grid.x[n - 1]`.
+- **Returns:** Cell-centered solution array of length `n_cells` (corresponding to `grid.cell_centers()`).
+- **Raises:** `@numeric.InvalidDimension` if `diffusivity.length() != n_cells`, `source.length() != n_cells`, or `n_cells < 2`.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 41)
+let nc = g.len() - 1
+let d = Array::makei(nc, fn(i) { if i < nc / 2 { 1.0 } else { 10.0 } })
+let s = Array::make(nc, 0.0)
+let u_cells = @pde.solve_diffusion_1d_fvm(g, d, s, 0.0, 1.0)
+```
+
+#### `solve_advection_diffusion_1d`
+
+```moonbit
+pub fn solve_advection_diffusion_1d(
+  grid : @mesh.Grid1D,
+  velocity : Double,
+  diffusivity : Double,
+  source : Array[Double],
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves the 1D steady advection–diffusion equation $-D u''(x) + v u'(x) = s(x)$ on a uniform `@mesh.Grid1D` with Dirichlet boundaries `u_left` and `u_right`, using first-order upwind differencing on the convective term $v u'$ to remain oscillation-free at arbitrary cell Péclet numbers $\text{Pe} = \frac{\lvert v \rvert h}{D}$.
+
+- **Parameters:**
+  - `grid`: Uniform 1D grid (`n >= 3`).
+  - `velocity`: Advection velocity $v$ (positive or negative).
+  - `diffusivity`: Positive diffusivity $D > 0$.
+  - `source`: Nodal source vector of length `grid.len()`.
+  - `u_left`, `u_right`: Dirichlet boundary values.
+- **Returns:** Nodal solution array of length `grid.len()`.
+- **Raises:** `@numeric.InvalidInput` if `source.length() != n`, `diffusivity <= 0.0`, or `n < 3`.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 101)
+let u = @pde.solve_advection_diffusion_1d(g, 20.0, 0.1, Array::make(g.len(), 0.0), 0.0, 1.0)
+```
+
+#### `solve_nonlinear_diffusion_1d`
+
+```moonbit
+pub fn solve_nonlinear_diffusion_1d(
+  u0 : Array[Double],
+  dx : Double,
+  dt : Double,
+  n_steps : Int,
+  diffusivity : (Double) -> Double,
+  left_dirichlet? : Double,
+  right_dirichlet? : Double,
+  picard_iters? : Int = 6,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Integrates the 1D nonlinear Fickian diffusion equation $\frac{\partial u}{\partial t} = \frac{\partial}{\partial x}\!\left(D(u)\frac{\partial u}{\partial x}\right)$ on a uniform cell-centered grid of spacing `dx` using conservative finite volumes (arithmetic-mean face diffusivities) and Picard-iterated Backward-Euler time stepping (stopping early when max Picard update `< 1.0e-11`). When `left_dirichlet` or `right_dirichlet` is `None`, enforces zero-flux (homogeneous Neumann) boundaries at that end.
+
+- **Parameters:**
+  - `u0`: Initial cell values (length `>= 3`).
+  - `dx`, `dt`: Positive grid spacing and time step.
+  - `n_steps`: Number of time steps (`>= 0`).
+  - `diffusivity`: State-dependent diffusivity callback $u \mapsto D(u)$.
+  - `left_dirichlet`, `right_dirichlet` *(optional)*: Optional Dirichlet values on cell `0` and cell `n - 1`; omitted ends default to zero-flux Neumann.
+  - `picard_iters` *(default `6`)*: Maximum Picard fixed-point iterations per time step.
+- **Returns:** Cell-centered solution array at $t = n_{\text{steps}} \Delta t$.
+- **Raises:** `@numeric.InvalidDimension` if `u0.length() < 3`; `@numeric.InvalidInput` if `dx <= 0.0`, `dt <= 0.0`, or `n_steps < 0`.
+
+```moonbit
+// Concentration-dependent diffusivity D(u) = 0.1 + 0.5 * u^2 with insulated ends
+let u0 = Array::makei(40, fn(i) { if i < 20 { 1.0 } else { 0.0 } })
+let u_end = @pde.solve_nonlinear_diffusion_1d(
+  u0,
+  0.025,
+  0.005,
+  40,
+  fn(c) { 0.1 + 0.5 * c * c },
+)
+```
+
+---
+
+### 2D FDM & FEM Solvers
+
+#### `solve_poisson_2d_fdm`
+
+```moonbit
+pub fn solve_poisson_2d_fdm(
+  grid : @mesh.Grid2D,
+  rhs_fn : (Double, Double) -> Double,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Exact $\mathcal{O}(N \log N)$ 2D Type-I DST fast Poisson solver for $-\nabla^2 u = f(x, y)$ on a uniform `@mesh.Grid2D` with Dirichlet boundary values `bc_fn(x, y)`. Solves the exact 5-point finite-difference system to machine precision directly without iteration (`tol` is accepted for API compatibility).
+
+- **Parameters:**
+  - `grid`: Uniform 2D Cartesian grid (`@mesh.Grid2D`).
+  - `rhs_fn`: Interior source function $(x, y) \mapsto f(x, y)$.
+  - `bc_fn`: Boundary value function $(x, y) \mapsto g(x, y)$.
+  - `tol` *(default `1.0e-10`)*: Retained for signature compatibility (the direct DST-I solve is exact to floating-point precision).
+- **Returns:** Row-major flat nodal array `u` of length `nx * ny`, indexed via `grid.node_index(ix, iy)`.
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 1.0, 33, 0.0, 1.0, 33)
+let u = @pde.solve_poisson_2d_fdm(
+  g,
+  fn(_x, _y) { -4.0 },
+  fn(x, y) { x * x + y * y },
+)
+```
+
+#### `solve_heat_2d_fdm`
+
+```moonbit
+pub fn solve_heat_2d_fdm(
+  grid : @mesh.Grid2D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Integrates the 2D transient heat equation $\frac{\partial u}{\partial t} = \alpha \nabla^2 u$ on a uniform `@mesh.Grid2D` using unconditionally stable Backward-Euler time stepping with fixed Dirichlet boundary values `bc_fn(x, y)`. Assembles the constant SPD matrix, boundary lifting vector, and `IC(0)` preconditioner once before the time loop, then warm-starts `@sparse.cg_with_ic0` at each step.
+
+- **Parameters:**
+  - `grid`: Uniform 2D grid.
+  - `u0`: Initial flat nodal field of length `grid.nx() * grid.ny()`.
+  - `alpha`, `dt`: Positive diffusivity and time step (`> 0.0`).
+  - `n_steps`: Number of Backward-Euler steps (`0` returns a copy of `u0`).
+  - `bc_fn`: Time-independent Dirichlet boundary function $(x, y) \mapsto g(x, y)$.
+  - `tol` *(default `1.0e-10`)*: Relative residual tolerance for `IC(0)`-PCG.
+- **Returns:** Flat nodal field at $t = n_{\text{steps}} \Delta t$.
+- **Raises:** `@numeric.InvalidInput` if `u0.length() != nx * ny`, `alpha <= 0.0`, or `dt <= 0.0`.
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 1.0, 21, 0.0, 1.0, 21)
+let u0 = Array::make(g.nx() * g.ny(), 1.0)
+let u = @pde.solve_heat_2d_fdm(g, u0, 0.1, 0.01, 20, fn(_x, _y) { 0.0 })
+```
+
+#### `solve_poisson_2d_fem`
+
+```moonbit
+pub fn solve_poisson_2d_fem(
+  mesh : @mesh.TriMesh2D,
+  rhs_fn : (Double, Double) -> Double,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $-\nabla^2 u = f(x, y)$ on an unstructured or structured `@mesh.TriMesh2D` using linear P1 triangular Galerkin FEM with Dirichlet boundary conditions imposed on all `mesh.boundary_nodes`. Assembles the symmetric positive-definite stiffness matrix with symmetric Dirichlet elimination and solves via `@sparse.cg_ic0`.
+
+- **Parameters:**
+  - `mesh`: 2D triangular mesh (`@mesh.TriMesh2D`).
+  - `rhs_fn`: Source function $(x, y) \mapsto f(x, y)$ sampled at triangle centroids.
+  - `bc_fn`: Dirichlet boundary function $(x, y) \mapsto g(x, y)$ on `mesh.boundary_nodes`.
+  - `tol` *(default `1.0e-10`)*: PCG residual tolerance.
+- **Returns:** Nodal solution vector of length `mesh.vertices.length()`.
+
+```moonbit
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
+let u = @pde.solve_poisson_2d_fem(m, fn(_x, _y) { 1.0 }, fn(_x, _y) { 0.0 })
+```
+
+#### `solve_poisson_2d_fem_mixed`
+
+```moonbit
+pub fn solve_poisson_2d_fem_mixed(
+  mesh : @mesh.TriMesh2D,
+  rhs_fn : (Double, Double) -> Double,
+  dirichlet_nodes : Array[Int],
+  dirichlet_fn : (Double, Double) -> Double,
+  robin_edges : Array[RobinEdge],
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $-\nabla^2 u = f(x, y)$ on `@mesh.TriMesh2D` with mixed boundary conditions: essential Dirichlet values on `dirichlet_nodes` and natural Robin/Neumann conditions $\frac{\partial u}{\partial n} + \gamma u = \text{flux}$ on `robin_edges` (contributing consistent edge mass $\gamma L_e \begin{pmatrix} 1/3 & 1/6 \\ 1/6 & 1/3 \end{pmatrix}$ and edge load $\frac{1}{2} L_e \cdot \text{flux}$ to the weak form). Unspecified boundary edges automatically satisfy homogeneous Neumann ($\frac{\partial u}{\partial n} = 0$).
+
+- **Parameters:**
+  - `mesh`: 2D triangular mesh.
+  - `rhs_fn`: Volumetric source $(x, y) \mapsto f(x, y)$.
+  - `dirichlet_nodes`: Vertex indices constrained to `dirichlet_fn(x, y)`.
+  - `dirichlet_fn`: Essential boundary callback.
+  - `robin_edges`: Array of `RobinEdge` entries (set `gamma: 0.0` for pure Neumann flux).
+  - `tol` *(default `1.0e-10`)*: PCG residual tolerance.
+- **Returns:** Nodal solution vector of length `mesh.vertices.length()`.
+
+```moonbit
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 10, 0.0, 1.0, 10)
+let left_nodes = m.boundary_nodes.filter(fn(id) { m.vertices[id].x < 1.0e-12 })
+let robin = [{ n0: 10, n1: 21, gamma: 2.0, flux: 1.0 }]
+let u = @pde.solve_poisson_2d_fem_mixed(
+  m,
+  fn(_x, _y) { 0.0 },
+  left_nodes,
+  fn(_x, _y) { 0.0 },
+  robin,
+)
+```
+
+#### `solve_elasticity_2d_fem`
+
+```moonbit
+pub fn solve_elasticity_2d_fem(
+  mesh : @mesh.TriMesh2D,
+  youngs_modulus : Double,
+  poisson_ratio : Double,
+  dirichlet_bcs : Array[(Int, Double?, Double?)],
+  nodal_loads? : Array[(Int, Double, Double)] = [],
+  body_force? : (Double, Double) = (0.0, 0.0),
+  plane_stress? : Bool = true,
+) -> Elasticity2DResult raise @numeric.NumericError
+```
+
+Solves 2D linear isotropic elasticity $-\nabla \cdot \boldsymbol{\sigma}(\mathbf{u}) = \mathbf{b}$ on `@mesh.TriMesh2D` using constant-strain triangular (CST) P1 elements under either plane stress (`plane_stress=true`) or plane strain (`plane_stress=false`). Uses symmetric Dirichlet elimination and solves the SPD global stiffness matrix with `@sparse.sparse_cholesky_solve` for `2 * n_nodes <= 2000` or `@sparse.cg_ic0` (with Cholesky fallback) for larger meshes.
+
+- **Parameters:**
+  - `mesh`: Non-empty `@mesh.TriMesh2D`.
+  - `youngs_modulus`: Young's modulus $E > 0$.
+  - `poisson_ratio`: Poisson's ratio $-1 < \nu < 0.5$.
+  - `dirichlet_bcs`: Array of `(node_index, ux_opt, uy_opt)` specifying fixed $x$- and/or $y$-displacements (`None` leaves that DOF free). Must prevent rigid-body motion.
+  - `nodal_loads` *(default `[]`)*: Array of concentrated point forces `(node_index, fx, fy)`.
+  - `body_force` *(default `(0.0, 0.0)`)*: Uniform volumetric body force $(b_x, b_y)$ distributed equally to triangle vertices ($A_e / 3$).
+  - `plane_stress` *(default `true`)*: `true` for plane stress, `false` for plane strain.
+- **Returns:** `Elasticity2DResult` with nodal displacements `(ux, uy)` and per-triangle stress tensors `(sigma_xx, sigma_yy, tau_xy, von_mises)`.
+- **Raises:** `@numeric.OutOfRange` if $E \le 0$, $\nu \notin (-1, 0.5)$, or a BC node index is out of range; `@numeric.InvalidDimension` if the mesh is empty; `@numeric.NotPositiveDefinite` if rigid-body modes remain unconstrained.
+
+```moonbit
+// Uniaxial tension on a unit square: clamp x=0 in x (and origin in y), pull x=1
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 8, 0.0, 1.0, 8)
+let bcs : Array[(Int, Double?, Double?)] = []
+let loads : Array[(Int, Double, Double)] = []
+for id = 0; id < m.vertices.length(); id = id + 1 {
+  let p = m.vertices[id]
+  if p.x < 1.0e-12 {
+    bcs.push((id, Some(0.0), if p.y < 1.0e-12 { Some(0.0) } else { None }))
+  } else if (p.x - 1.0).abs() < 1.0e-12 {
+    let w = if p.y < 1.0e-12 || (p.y - 1.0).abs() < 1.0e-12 { 0.5 } else { 1.0 }
+    loads.push((id, 100.0 * w / 8.0, 0.0))
+  }
+}
+let res = @pde.solve_elasticity_2d_fem(m, 1.0e5, 0.3, bcs, nodal_loads=loads)
+```
+
+---
+
+### 3D Tetrahedral FEM Solvers
+
+#### `solve_poisson_3d_fem`
+
+```moonbit
+pub fn solve_poisson_3d_fem(
+  mesh : @mesh.TetMesh3D,
+  rhs_fn : (Double, Double, Double) -> Double,
+  bc_fn : (Double, Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves the 3D Poisson equation $-\nabla^2 u = f(x, y, z)$ on a tetrahedral mesh `@mesh.TetMesh3D` with Dirichlet boundary values `bc_fn(x, y, z)` on all nodes where `mesh.boundary_nodes[i] == true`. Uses unboxed P1 tetrahedral gradients, 4-point symmetric Keast/Gauss quadrature for the element load vector, symmetric interior-only Dirichlet condensation, and `@sparse.cg_ic0` (up to 5000 iterations).
+
+- **Parameters:**
+  - `mesh`: Non-empty `@mesh.TetMesh3D`.
+  - `rhs_fn`: Source function $(x, y, z) \mapsto f(x, y, z)$.
+  - `bc_fn`: Dirichlet boundary function $(x, y, z) \mapsto g(x, y, z)$.
+  - `tol` *(default `1.0e-10`)*: `IC(0)`-PCG relative tolerance.
+- **Returns:** Nodal solution vector of length `mesh.points.length()`.
+- **Raises:** `@numeric.InvalidInput` if `mesh` has no points or no tetrahedra; `@numeric.SingularMatrix` if a degenerate zero-volume tetrahedron is encountered.
+
+```moonbit
+let tet = @mesh.TetMesh3D::box(0.0, 1.0, 6, 0.0, 1.0, 6, 0.0, 1.0, 6)
+let u = @pde.solve_poisson_3d_fem(
+  tet,
+  fn(_x, _y, _z) { -6.0 },
+  fn(x, y, z) { x * x + y * y + z * z },
+)
+```
+
+#### `solve_heat_3d_fem`
+
+```moonbit
+pub fn solve_heat_3d_fem(
+  mesh : @mesh.TetMesh3D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  bc_fn : (Double, Double, Double) -> Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Integrates the 3D transient heat/diffusion equation $\frac{\partial u}{\partial t} = \alpha \nabla^2 u$ on `@mesh.TetMesh3D` using consistent P1 tetrahedral mass ($M^e_{aa} = \frac{V}{10}$, $M^e_{ab} = \frac{V}{20}$ for $a \ne b$) and Backward-Euler time stepping $(M + \alpha \Delta t K) u^{n+1} = M u^n$. Reuses a single sparse Cholesky factorization (`@sparse.sparse_cholesky`) when the number of interior nodes `n_int <= 400`, or precomputes `IC(0)` once and warm-starts `@sparse.cg_with_ic0` (`tol=1.0e-11`) for larger 3D meshes.
+
+- **Parameters:**
+  - `mesh`: 3D tetrahedral mesh.
+  - `u0`: Initial nodal values of length `mesh.points.length()`.
+  - `alpha`, `dt`: Positive diffusivity and time step.
+  - `n_steps`: Number of Backward-Euler time steps (`>= 0`).
+  - `bc_fn`: Fixed Dirichlet boundary values $(x, y, z) \mapsto g(x, y, z)$.
+- **Returns:** Nodal solution vector at $t = n_{\text{steps}} \Delta t$.
+- **Raises:** `@numeric.InvalidInput` if `u0.length() != mesh.points.length()`, `alpha <= 0.0`, `dt <= 0.0`, or `n_steps < 0`; `@numeric.SingularMatrix` on degenerate tetrahedra.
+
+```moonbit
+let tet = @mesh.TetMesh3D::box(0.0, 1.0, 5, 0.0, 1.0, 5, 0.0, 1.0, 5)
+let u0 = tet.points.map(fn(p) {
+  @math.sin(@numeric.PI * p.x) * @math.sin(@numeric.PI * p.y) * @math.sin(@numeric.PI * p.z)
+})
+let u = @pde.solve_heat_3d_fem(tet, u0, 0.1, 0.02, 10, fn(_x, _y, _z) { 0.0 })
+```
+
+---
+
+### 2D Periodic Spectral Phase-Field Solvers
+
+#### `solve_cahn_hilliard_2d`
+
+```moonbit
+pub fn solve_cahn_hilliard_2d(
+  c0 : Array[Array[Double]],
+  lx : Double,
+  ly : Double,
+  dt : Double,
+  n_steps : Int,
+  mobility? : Double = 1.0,
+  kappa? : Double = 0.01,
+  stabilization? : Double = 2.0,
+) -> PhaseFieldResult raise @numeric.NumericError
+```
+
+Solves the mass-conserving 2D periodic Cahn–Hilliard equation $\frac{\partial c}{\partial t} = M \nabla^2\!\left(c^3 - c - \kappa \nabla^2 c\right)$ on $[0, L_x) \times [0, L_y)$ using an unconditionally energy-stable Eyre-stabilized semi-implicit Fourier spectral method. Works for arbitrary grid sizes `(ny, nx)` (`>= 2`) via precomputed power-of-2 `@fft.FftPlan` or Bluestein chirp-$z$ plans with zero heap allocations inside the time loop.
+
+- **Parameters:**
+  - `c0`: Initial 2D concentration field `c0[j][i]` (`ny >= 2`, `nx >= 2`).
+  - `lx`, `ly`: Positive periodic domain dimensions.
+  - `dt`: Positive time step.
+  - `n_steps`: Number of time steps (`>= 0`).
+  - `mobility` *(default `1.0`)*: Positive mobility constant $M > 0$.
+  - `kappa` *(default `0.01`)*: Gradient energy coefficient $\kappa \ge 0$.
+  - `stabilization` *(default `2.0`)*: Eyre convex-splitting stabilization parameter $S$ (`2.0` guarantees energy decay for $\lvert c \rvert \le 1$).
+- **Returns:** `PhaseFieldResult` containing the evolved `field`, `final_energy`, conserved `total_mass`, and `n_steps`.
+- **Raises:** `@numeric.InvalidDimension` if `ny < 2` or `nx < 2`; `@numeric.InvalidInput` if `lx <= 0.0`, `ly <= 0.0`, `dt <= 0.0`, `n_steps < 0`, `mobility <= 0.0`, or `kappa < 0.0`.
+
+```moonbit
+let c0 = Array::makei(32, fn(j) {
+  Array::makei(32, fn(i) { 0.05 * @math.cos(0.5 * (i + j).to_double()) })
+})
+let res = @pde.solve_cahn_hilliard_2d(c0, 10.0, 10.0, 0.05, 50, kappa=0.05)
+```
+
+#### `solve_allen_cahn_2d`
+
+```moonbit
+pub fn solve_allen_cahn_2d(
+  phi0 : Array[Array[Double]],
+  lx : Double,
+  ly : Double,
+  dt : Double,
+  n_steps : Int,
+  mobility? : Double = 1.0,
+  epsilon? : Double = 0.05,
+  stabilization? : Double = 2.0,
+) -> PhaseFieldResult raise @numeric.NumericError
+```
+
+Solves the non-conserved 2D periodic Allen–Cahn grain-growth / interface-motion equation $\frac{\partial \phi}{\partial t} = -L\!\left(\phi^3 - \phi - \varepsilon^2 \nabla^2 \phi\right)$ on $[0, L_x) \times [0, L_y)$ using an Eyre-stabilized semi-implicit 2D Fourier spectral scheme with precomputed plans and zero inner-loop allocations.
+
+- **Parameters:**
+  - `phi0`: Initial 2D order-parameter field `phi0[j][i]` (`ny >= 2`, `nx >= 2`).
+  - `lx`, `ly`: Positive periodic domain dimensions.
+  - `dt`: Positive time step.
+  - `n_steps`: Number of time steps (`>= 0`).
+  - `mobility` *(default `1.0`)*: Positive kinetic coefficient $L > 0$.
+  - `epsilon` *(default `0.05`)*: Interface width parameter $\varepsilon \ge 0$ (gradient energy coefficient is $\kappa = \varepsilon^2$).
+  - `stabilization` *(default `2.0`)*: Eyre stabilization constant $S$.
+- **Returns:** `PhaseFieldResult` containing the evolved `field`, `final_energy`, `total_mass`, and `n_steps`.
+- **Raises:** `@numeric.InvalidDimension` if `ny < 2` or `nx < 2`; `@numeric.InvalidInput` if `lx <= 0.0`, `ly <= 0.0`, `dt <= 0.0`, `n_steps < 0`, `mobility <= 0.0`, or `epsilon < 0.0`.
+
+```moonbit
+let phi0 = Array::makei(32, fn(j) {
+  Array::makei(32, fn(i) {
+    let dx = (i - 16).to_double() / 32.0
+    let dy = (j - 16).to_double() / 32.0
+    if dx * dx + dy * dy < 0.09 { 1.0 } else { -1.0 }
+  })
+})
+let res = @pde.solve_allen_cahn_2d(phi0, 1.0, 1.0, 0.01, 30, epsilon=0.04)
+```

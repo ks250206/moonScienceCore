@@ -1,66 +1,633 @@
 ---
-title: fft — Arbitrary-Length 1D/2D/3D FFT & RFFT
-description: API reference for ks250206/moonScienceCore/fft covering Radix-2 Cooley-Tukey, Bluestein Chirp-Z arbitrary-length FFT, RFFT/IRFFT, 2D/3D FFT, frequency bins, and window functions.
+title: fft — 1D/2D/3D FFT, RFFT, Split-Buffer Plans, CZT, DCT/DST & Hilbert
+description: Complete API reference for ks250206/moonScienceCore/fft covering arbitrary-length O(N log N) 1D/2D/3D FFT/IFFT and RFFT/IRFFT, zero-boxing split-buffer transforms, reusable FftPlan, Bluestein Chirp Z-Transform (CZT), Type-II/III DCT and DST, analytic Hilbert transform, frequency grids, spectrum shifts, and window functions.
 ---
 
 **Package:** `ks250206/moonScienceCore/fft`
 
-The `fft` package implements $O(N \log N)$ Discrete Fourier Transforms for **arbitrary lengths $N \ge 1$**: iterative Radix-2 Cooley–Tukey butterflies for powers of 2 and Bluestein's Chirp-Z transform for non-power-of-2 and prime lengths, along with real-input `rfft`/`irfft`, 2D/3D transforms (`fft2`, `fft3`), frequency grids, spectrum shifts, and standard window functions.
+The `fft` package provides high-performance, arbitrary-length $O(N \log N)$ Fourier and spectral transforms in pure MoonBit. It automatically dispatches between cached Radix-4/Radix-2 Cooley–Tukey plans for powers of 2, Stockham auto-sort mixed-radix 2/3/4/5 kernels for 5-smooth sizes, and split-buffer Bluestein Chirp-Z transforms for arbitrary prime/composite lengths. It exposes reusable zero-allocation `FftPlan` objects, zero-boxing split-buffer 1D APIs (`fft_split`, `ifft_split`, `rfft_split`, `irfft_split`), 1D/2D/3D complex and real transforms (`rfft3`/`irfft3` for plane-wave DFT charge-density grids), Bluestein Chirp Z-Transform (`czt`), Makhoul length-$N$ DCT-II/III and DST-II/III, analytic Hilbert transform (`hilbert`), frequency grids, spectrum shifts, and standard window functions.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **DFT / IDFT convention:** Matches NumPy and SciPy (`1/N` normalization on inverse):
+  $$
+  X[k] = \sum_{n=0}^{N-1} x[n] e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k] e^{+2\pi i k n / N}
+  $$
+- **Tri-engine arbitrary-length dispatch:**
+  1. Power-of-2 lengths ($N = 2^m$): Radix-4/Radix-2 split-array kernels using lazily cached bit-reversal and quarter-wave twiddle tables up to $N = 8192$ (zero trig calls on reuse).
+  2. 5-smooth lengths ($N = 2^a 3^b 5^c$): Stockham auto-sort mixed-radix 2/3/4/5 split-buffer FFT.
+  3. Arbitrary lengths: Split-buffer Bluestein Chirp-Z algorithm via a single power-of-2 convolution of size $\ge 2N - 1$.
+- **Real transforms (`rfft`, `rfft2`, `rfft3`, `rfft_split`):** Return only the non-redundant Hermitian half-spectrum along the last axis (`n / 2 + 1`), using half-length complex packing for all even sizes.
+- **Chirp Z-Transform (`czt`):** Evaluates $X[k] = \sum_{n=0}^{N-1} x[n] \, a^{-n} w^{nk}$ for $k = 0, \dots, m - 1$ along an arbitrary logarithmic spiral contour in the $z$-plane in $O((N+m)\log(N+m))$ time.
+- **DCT-II/III & DST-II/III:** Implemented via Makhoul's length-$N$ real-FFT permutation, matching `scipy.fft.dct`/`dst` (`type=2`) with optional orthonormal scaling (`ortho=true`).
+- **Analytic signal (`hilbert`):** Doubles strictly positive frequencies, zeroes negative frequencies, and preserves DC (and Nyquist for even $N$) to form $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$.
 
 ## Quick Start
 
 ```moonbit
-fn fft_example() -> Unit raise @numeric.NumericError {
-  // Real-valued signal of arbitrary (even prime) length
-  let x = Array::makei(17, fn(i) { @math.sin(0.5 * i.to_double()) })
-  let spec = @fft.rfft(x) // length 17/2 + 1 = 9
-  let rec = @fft.irfft(spec, n=17) // exact roundtrip
-  let freqs = @fft.rfft_freq(17, d=0.01)
-  println("bins = \{spec.length()}, nyquist = \{freqs[freqs.length() - 1]} Hz, rec[0] = \{rec[0]}")
+fn fft_demo() -> Unit raise @numeric.NumericError {
+  // 1. Real-to-complex FFT of a cosine signal
+  let n = 64
+  let x = Array::makei(n, fn(i) {
+    @math.cos(@numeric.TAU * 3.0 * i.to_double() / n.to_double())
+  })
+  let spec = @fft.rfft(x)       // length 33; peak at bin 3
+  let freqs = @fft.rfft_freq(n, d=1.0 / 64.0)
+  let rec = @fft.irfft(spec, n=n)
+
+  // 2. Reusable power-of-2 FftPlan on zero-boxing split buffers
+  let plan = @fft.FftPlan::new(n)
+  let re = FixedArray::makei(n, fn(i) { x[i] })
+  let im = FixedArray::make(n, 0.0)
+  plan.transform_split_in_place(re, im)
+  plan.transform_split_in_place(re, im, inverse=true)
+
+  // 3. Orthonormal DCT-II / IDCT round-trip
+  let c = @fft.dct(x, ortho=true)
+  let x_back = @fft.idct(c, ortho=true)
+  println("peak_f=\{freqs[3]}, rec0=\{rec[0]}, back0=\{x_back[0]}")
 }
 ```
 
 ---
 
-## Convention
+## Constants & Errors
 
-Forward DFT (unnormalized) and Inverse DFT ($1/N$ normalized) follow the standard SciPy / NumPy convention:
+This package defines no package-level constants or custom error types. Fallible functions raise `@numeric.NumericError`:
 
-$$X[k] = \sum_{n=0}^{N-1} x[n]\, e^{-2\pi i k n / N}, \qquad x[n] = \frac{1}{N}\sum_{k=0}^{N-1} X[k]\, e^{+2\pi i k n / N}$$
-
-## Functions Reference
-
-| Function | Signature | Description |
-| --- | --- | --- |
-| `fft` / `ifft` | `(Array[Complex]) -> Array[Complex]` | 1D forward / inverse FFT for any length $N \ge 0$ (Radix-4 split-array fast path for powers of 2). |
-| `FftPlan` | `FftPlan::new(n)`, `fft_into`, `ifft_into`, `transform_split_in_place` | Precomputed bit-reversal & twiddle plan for zero-recomputation repeated FFTs / STFT / `fft2`. |
-| `fft_in_place` / `ifft_in_place` | `(Array[Complex]) -> Unit raise NumericError` | Zero-allocation in-place FFT/IFFT for power-of-2 buffers. |
-| `rfft` | `(Array[Double]) -> Array[Complex]` | Real-input FFT returning $N/2 + 1$ non-negative bins (half-length $N/2$ complex packed fast path for even powers of 2). |
-| `irfft` | `(Array[Complex], n?) -> Array[Double] raise NumericError` | Hermitian-symmetric inverse real FFT reconstructing length `n` (half-length packed fast path for even powers of 2). |
-| `fft2` / `ifft2` | `(Array[Array[Complex]]) -> ... raise NumericError` | 2D FFT/IFFT for images, SAED patterns, and 2D RSM maps. |
-| `fft3` / `ifft3` | `(Array[Array[Array[Complex]]]) -> ... raise NumericError` | 3D FFT/IFFT for electron density and reciprocal-space volumes. |
-| `fft_shift` / `ifft_shift` | `(Array[T]) -> Array[T]` | Center / uncenter DC frequency bin. |
-| `fft_freq` / `rfft_freq` | `(Int, d?) -> Array[Double] raise NumericError` | Sample frequency bins for sample spacing `d`. |
-| `next_pow2` | `(Int) -> Int` | Smallest power of 2 $\ge n$. |
-| `hann_window`, `hamming_window`, `blackman_window` | `(Int) -> Array[Double]` | Taper windows for spectral analysis and FIR filter design. |
+| Variant | Trigger Condition in `fft` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Non-power-of-2 length in `FftPlan::new`, `fft_in_place`, or `ifft_in_place`; buffer length mismatch in `FftPlan` methods or `fft_split`/`ifft_split`/`irfft_split`; empty or ragged arrays in `fft2`/`ifft2`/`rfft2`/`irfft2`/`fft3`/`ifft3`/`rfft3`/`irfft3`; non-positive inferred/explicit output length in `irfft`/`irfft_split`/`irfft2`/`irfft3`. |
+| `@numeric.InvalidInput(String)` | `n <= 0` or `d <= 0.0` in `fft_freq` / `rfft_freq`; `m <= 0`, `a == 0`, or `w == 0` in `czt`. |
 
 ---
 
-## Extended Spectral Transforms (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Description |
-| --- | --- |
-| `czt(x, m?, w?, a?)` | Bluestein Chirp Z-Transform matching `scipy.signal.czt` |
-| `dct(x, ortho?)` / `idct(y, ortho?)` | $O(N \log N)$ Type-II DCT and Type-III inverse matching `scipy.fft.dct`/`idct` |
-| `dst(x, ortho?)` / `idst(y, ortho?)` | $O(N \log N)$ Type-II DST and Type-III inverse matching `scipy.fft.dst`/`idst` |
-| `hilbert(x)` | Analytic signal $x + i\mathcal{H}\{x\}$ matching `scipy.signal.hilbert` |
-| `rfft2(x)` / `irfft2(spec, n_cols?)` | 2D real-to-complex / complex-to-real FFT matching `numpy.fft.rfft2`/`irfft2` |
+### `FftPlan`
+
+Precomputed reusable power-of-2 FFT plan storing bit-reversal indices, quarter-wave cosine/sine twiddle tables, and reusable scratch buffers.
+
+```moonbit
+pub struct FftPlan {
+  n : Int
+  log2n : Int
+  bitrev : FixedArray[Int]
+  cos_fwd : FixedArray[Double]
+  sin_fwd : FixedArray[Double]
+  work_re : FixedArray[Double]
+  work_im : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n` | `Int` | Transform length (power of 2, $n \ge 1$). |
+| `log2n` | `Int` | Exact base-2 logarithm $\log_2 n$. |
+| `bitrev` | `FixedArray[Int]` | Precomputed bit-reversal permutation table of length `n`. |
+| `cos_fwd` | `FixedArray[Double]` | Quarter-wave forward twiddle cosines $\cos(-2\pi k / n)$ for $k < n / 4$. |
+| `sin_fwd` | `FixedArray[Double]` | Quarter-wave forward twiddle sines $\sin(-2\pi k / n)$ for $k < n / 4$. |
+| `work_re` | `FixedArray[Double]` | Scratch real buffer of length `n` reused by `fft_into` / `ifft_into`. |
+| `work_im` | `FixedArray[Double]` | Scratch imaginary buffer of length `n` reused by `fft_into` / `ifft_into`. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Reusable Plans (`FftPlan`)
+
+#### `FftPlan::new`
+
+```moonbit
+pub fn FftPlan::new(n : Int) -> FftPlan raise @numeric.NumericError
+```
+
+Creates a reusable `FftPlan` for power-of-2 length `n >= 1`, copying from the module cache for $n \le 8192$ with zero trigonometric calls. Raises `@numeric.InvalidDimension` if `n` is not a power of 2.
+
+```moonbit
+let plan = @fft.FftPlan::new(1024)
+```
+
+#### `FftPlan::transform_split_in_place`
+
+```moonbit
+pub fn FftPlan::transform_split_in_place(
+  self : FftPlan,
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  inverse? : Bool = false,
+) -> Unit raise @numeric.NumericError
+```
+
+Executes a zero-allocation in-place forward (`inverse = false`) or $1/N$-normalized inverse (`inverse = true`) FFT directly on split `(re, im)` buffers of length `self.n`. Raises `@numeric.InvalidDimension` on length mismatch.
+
+```moonbit
+plan.transform_split_in_place(re, im, inverse=false)
+```
+
+#### `FftPlan::fft_into`
+
+```moonbit
+pub fn FftPlan::fft_into(
+  self : FftPlan,
+  input : Array[@complex.Complex],
+  out : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+Computes the forward FFT of `input` into `out` reusing the plan's precomputed tables and scratch buffers. Raises `@numeric.InvalidDimension` if `input.length() != self.n` or `out.length() != self.n`.
+
+```moonbit
+plan.fft_into(sig, spec_out)
+```
+
+#### `FftPlan::ifft_into`
+
+```moonbit
+pub fn FftPlan::ifft_into(
+  self : FftPlan,
+  input : Array[@complex.Complex],
+  out : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+Computes the $1/N$-normalized inverse FFT of `input` into `out` reusing the plan's precomputed tables and scratch buffers. Raises `@numeric.InvalidDimension` on length mismatch.
+
+```moonbit
+plan.ifft_into(spec_out, time_out)
+```
+
+---
+
+### 1D Complex & Real FFTs
+
+#### `next_pow2`
+
+```moonbit
+pub fn next_pow2(n : Int) -> Int
+```
+
+Returns the smallest power of 2 greater than or equal to `n` (returns `1` for `n <= 1`).
+
+```moonbit
+let p = @fft.next_pow2(100) // 128
+```
+
+#### `fft`
+
+```moonbit
+pub fn fft(input : Array[@complex.Complex]) -> Array[@complex.Complex]
+```
+
+Computes the 1D forward DFT for arbitrary length $N \ge 0$ in $O(N \log N)$ time.
+
+```moonbit
+let spec = @fft.fft(samples)
+```
+
+#### `ifft`
+
+```moonbit
+pub fn ifft(input : Array[@complex.Complex]) -> Array[@complex.Complex]
+```
+
+Computes the $1/N$-normalized 1D inverse DFT for arbitrary length $N \ge 0$.
+
+```moonbit
+let recovered = @fft.ifft(spec)
+```
+
+#### `fft_in_place`
+
+```moonbit
+pub fn fft_in_place(
+  buf : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+In-place 1D forward FFT for power-of-2 length arrays. Raises `@numeric.InvalidDimension` if `buf.length()` is not a power of 2.
+
+```moonbit
+@fft.fft_in_place(buf)
+```
+
+#### `ifft_in_place`
+
+```moonbit
+pub fn ifft_in_place(
+  buf : Array[@complex.Complex],
+) -> Unit raise @numeric.NumericError
+```
+
+In-place $1/N$-normalized 1D inverse FFT for power-of-2 length arrays. Raises `@numeric.InvalidDimension` if `buf.length()` is not a power of 2.
+
+```moonbit
+@fft.ifft_in_place(buf)
+```
+
+#### `rfft`
+
+```moonbit
+pub fn rfft(input : Array[Double]) -> Array[@complex.Complex]
+```
+
+Real-input 1D forward FFT returning the `N / 2 + 1` non-negative frequency bins for arbitrary $N \ge 0$ (returns `[]` for empty input). Uses half-length complex packing for even lengths.
+
+```moonbit
+let half_spec = @fft.rfft([1.0, 2.0, 3.0, 4.0]) // length 3
+```
+
+#### `irfft`
+
+```moonbit
+pub fn irfft(
+  spectrum : Array[@complex.Complex],
+  n? : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Inverse of `rfft`, reconstructing a real signal of length `n` (defaults to `2 * (spectrum.length() - 1)` when `n` is omitted; specify `n` explicitly to recover odd-length signals). Raises `@numeric.InvalidDimension` if the target output length is `<= 0`.
+
+```moonbit
+let sig = @fft.irfft(half_spec, n=4)
+```
+
+---
+
+### Zero-Boxing Split-Buffer 1D FFTs
+
+#### `fft_split`
+
+```moonbit
+pub fn fft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double]) raise @numeric.NumericError
+```
+
+Zero-boxing 1D forward complex FFT on separate `(re, im)` buffers of equal arbitrary length $N$. Raises `@numeric.InvalidDimension` if `re.length() != im.length()`.
+
+```moonbit
+let (out_re, out_im) = @fft.fft_split(re, im)
+```
+
+#### `ifft_split`
+
+```moonbit
+pub fn ifft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double]) raise @numeric.NumericError
+```
+
+Zero-boxing 1D $1/N$-normalized inverse complex FFT on separate `(re, im)` buffers of equal arbitrary length $N$. Raises `@numeric.InvalidDimension` if lengths differ.
+
+```moonbit
+let (x_re, x_im) = @fft.ifft_split(out_re, out_im)
+```
+
+#### `rfft_split`
+
+```moonbit
+pub fn rfft_split(
+  x : FixedArray[Double],
+) -> (FixedArray[Double], FixedArray[Double])
+```
+
+Zero-boxing 1D real-to-complex FFT returning split `(re, im)` buffers of length `x.length() / 2 + 1` (empty buffers for length 0).
+
+```moonbit
+let (spec_re, spec_im) = @fft.rfft_split(x_fixed)
+```
+
+#### `irfft_split`
+
+```moonbit
+pub fn irfft_split(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
+  n? : Int = -1,
+) -> FixedArray[Double] raise @numeric.NumericError
+```
+
+Zero-boxing 1D complex-to-real inverse FFT on split Hermitian `(re, im)` buffers. When `n < 0` (default `-1`), infers output length `2 * (re.length() - 1)`. Raises `@numeric.InvalidDimension` if `re.length() != im.length()` or the target output length is `<= 0`.
+
+```moonbit
+let x_rec = @fft.irfft_split(spec_re, spec_im, n=x_fixed.length())
+```
+
+---
+
+### 2D & 3D Complex and Real FFTs
+
+#### `fft2`
+
+```moonbit
+pub fn fft2(
+  grid : Array[Array[@complex.Complex]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+2D forward complex FFT over a rectangular `rows x cols` grid of arbitrary dimensions using flat split-array buffers and cached plans. Raises `@numeric.InvalidDimension` on ragged rows.
+
+```moonbit
+let f2 = @fft.fft2(grid)
+```
+
+#### `ifft2`
+
+```moonbit
+pub fn ifft2(
+  grid : Array[Array[@complex.Complex]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+2D inverse complex FFT normalized by $1 / (\text{rows} \cdot \text{cols})$. Raises `@numeric.InvalidDimension` on ragged rows.
+
+```moonbit
+let g_rec = @fft.ifft2(f2)
+```
+
+#### `rfft2`
+
+```moonbit
+pub fn rfft2(
+  x : Array[Array[Double]],
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+2D real-to-complex FFT returning the `ny x (nx / 2 + 1)` Hermitian half-spectrum (matching `numpy.fft.rfft2`). Raises `@numeric.InvalidDimension` on empty or ragged inputs.
+
+```moonbit
+let spec2d = @fft.rfft2(image_rows)
+```
+
+#### `irfft2`
+
+```moonbit
+pub fn irfft2(
+  spec : Array[Array[@complex.Complex]],
+  n_cols? : Int,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+2D complex-to-real inverse FFT (exact inverse of `rfft2`). If `n_cols` is omitted, defaults to `2 * (spec[0].length() - 1)` (or `1` if `half == 1`). Raises `@numeric.InvalidDimension` on empty/ragged input or `n_cols <= 0`.
+
+```moonbit
+let img_back = @fft.irfft2(spec2d, n_cols=nx)
+```
+
+#### `fft3`
+
+```moonbit
+pub fn fft3(
+  vol : Array[Array[Array[@complex.Complex]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+3D forward complex FFT over an `nx x ny x nz` volume using flat split buffers across the `z`, `y`, and `x` axes. Raises `@numeric.InvalidDimension` on ragged slices or rows.
+
+```moonbit
+let vol_k = @fft.fft3(vol_r)
+```
+
+#### `ifft3`
+
+```moonbit
+pub fn ifft3(
+  vol : Array[Array[Array[@complex.Complex]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+3D inverse complex FFT normalized by $1 / (n_x n_y n_z)$. Raises `@numeric.InvalidDimension` on ragged slices or rows.
+
+```moonbit
+let vol_back = @fft.ifft3(vol_k)
+```
+
+#### `rfft3`
+
+```moonbit
+pub fn rfft3(
+  vol : Array[Array[Array[Double]]],
+) -> Array[Array[Array[@complex.Complex]]] raise @numeric.NumericError
+```
+
+3D real-to-complex forward FFT over a real `nx x ny x nz` volume, returning shape `nx x ny x (nz / 2 + 1)` matching `numpy.fft.rfftn`. Raises `@numeric.InvalidDimension` on ragged slices or rows.
+
+```moonbit
+let rho_g = @fft.rfft3(rho_r)
+```
+
+#### `irfft3`
+
+```moonbit
+pub fn irfft3(
+  spec : Array[Array[Array[@complex.Complex]]],
+  nz? : Int = -1,
+) -> Array[Array[Array[Double]]] raise @numeric.NumericError
+```
+
+3D complex-to-real inverse FFT on a Hermitian-packed `nx x ny x m_z` spectrum. When `nz < 0` (default `-1`), infers `out_nz = 2 * (m_z - 1)`. Raises `@numeric.InvalidDimension` on ragged inputs or non-positive `out_nz`.
+
+```moonbit
+let rho_back = @fft.irfft3(rho_g, nz=nz)
+```
+
+---
+
+### Extended Spectral Transforms (CZT, DCT/DST, Hilbert)
+
+#### `czt`
+
+```moonbit
+pub fn czt(
+  x : Array[@complex.Complex],
+  m? : Int,
+  w? : @complex.Complex,
+  a? : @complex.Complex,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Bluestein Chirp Z-Transform evaluating $X[k] = \sum_{n=0}^{N-1} x[n] \, a^{-n} w^{nk}$ for $k = 0, \dots, m - 1$. Defaults match `scipy.signal.czt`: `m = x.length()`, `a = 1 + 0i`, `w = exp(-2 * pi * i / m)`. Raises `@numeric.InvalidInput` if `m <= 0`, `|a| == 0`, or `|w| == 0`.
+
+```moonbit
+// Zoom onto a narrow frequency arc around normalized frequency f0
+let zoom = @fft.czt(x_cplx, m=64, w=w_step, a=a_start)
+```
+
+#### `dct`
+
+```moonbit
+pub fn dct(x : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Type-II Discrete Cosine Transform (DCT-II): $X[k] = 2 \sum_{n=0}^{N-1} x[n] \cos\!\left(\frac{\pi k (2n + 1)}{2N}\right)$. When `ortho = true`, applies orthonormal scaling ($1/\sqrt{4N}$ for $k = 0$, $1/\sqrt{2N}$ for $k > 0$).
+
+```moonbit
+let y = @fft.dct(x, ortho=true)
+```
+
+#### `idct`
+
+```moonbit
+pub fn idct(y : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Inverse Type-II DCT (DCT-III), exact inverse of `dct` for matching `ortho` flag.
+
+```moonbit
+let x_rec = @fft.idct(y, ortho=true)
+```
+
+#### `dst`
+
+```moonbit
+pub fn dst(x : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Type-II Discrete Sine Transform (DST-II): $X[k] = 2 \sum_{n=0}^{N-1} x[n] \sin\!\left(\frac{\pi (k + 1)(2n + 1)}{2N}\right)$. When `ortho = true`, applies orthonormal scaling ($1/\sqrt{4N}$ for $k = N - 1$, $1/\sqrt{2N}$ otherwise).
+
+```moonbit
+let s = @fft.dst(x, ortho=true)
+```
+
+#### `idst`
+
+```moonbit
+pub fn idst(y : Array[Double], ortho? : Bool = false) -> Array[Double]
+```
+
+Inverse Type-II DST (DST-III), exact inverse of `dst` for matching `ortho` flag.
+
+```moonbit
+let x_rec = @fft.idst(s, ortho=true)
+```
+
+#### `hilbert`
+
+```moonbit
+pub fn hilbert(x : Array[Double]) -> Array[@complex.Complex]
+```
+
+Computes the analytic signal $x_a[n] = x[n] + i\,\mathcal{H}\{x\}[n]$ in the frequency domain matching `scipy.signal.hilbert` for both even and odd lengths. The instantaneous amplitude envelope is `z.norm()` and instantaneous phase is `z.arg()`.
+
+```moonbit
+let analytic = @fft.hilbert(signal)
+let env = analytic.map(fn(z) { z.norm() })
+```
+
+---
+
+### Frequency Grids, Spectrum Shifts & Window Functions
+
+#### `fft_shift`
+
+```moonbit
+pub fn[T] fft_shift(xs : Array[T]) -> Array[T]
+```
+
+Circularly shifts zero-frequency (DC) bin from index `0` to the center of any array `xs`.
+
+```moonbit
+let centered = @fft.fft_shift(spec)
+```
+
+#### `ifft_shift`
+
+```moonbit
+pub fn[T] ifft_shift(xs : Array[T]) -> Array[T]
+```
+
+Exact inverse of `fft_shift` for both even and odd lengths.
+
+```moonbit
+let unshifted = @fft.ifft_shift(centered)
+```
+
+#### `fft_freq`
+
+```moonbit
+pub fn fft_freq(
+  n : Int,
+  d? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Returns the `n` DFT sample frequencies in cycles per unit spacing `d` (default `1.0`): `[0, 1, ..., floor((n-1)/2), -floor(n/2), ..., -1] / (n * d)`. Raises `@numeric.InvalidInput` if `n <= 0` or `d <= 0.0`.
+
+```moonbit
+let freqs = @fft.fft_freq(256, d=0.001)
+```
+
+#### `rfft_freq`
+
+```moonbit
+pub fn rfft_freq(
+  n : Int,
+  d? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Returns the `n / 2 + 1` non-negative sample frequencies for `rfft` of length `n` and sample spacing `d` (default `1.0`). Raises `@numeric.InvalidInput` if `n <= 0` or `d <= 0.0`.
+
+```moonbit
+let rfreqs = @fft.rfft_freq(256, d=0.001)
+```
+
+#### `hann_window`
+
+```moonbit
+pub fn hann_window(n : Int) -> Array[Double]
+```
+
+Symmetric Hann window $w[i] = 0.5\bigl(1 - \cos\frac{2\pi i}{n-1}\bigr)$ of length `n` (`[]` for `n <= 0`, `[1.0]` for `n == 1`).
+
+```moonbit
+let w = @fft.hann_window(64)
+```
+
+#### `hamming_window`
+
+```moonbit
+pub fn hamming_window(n : Int) -> Array[Double]
+```
+
+Symmetric Hamming window $w[i] = 0.54 - 0.46\cos\frac{2\pi i}{n-1}$ of length `n`.
+
+```moonbit
+let w = @fft.hamming_window(64)
+```
+
+#### `blackman_window`
+
+```moonbit
+pub fn blackman_window(n : Int) -> Array[Double]
+```
+
+Symmetric Blackman window $w[i] = 0.42 - 0.5\cos\frac{2\pi i}{n-1} + 0.08\cos\frac{4\pi i}{n-1}$ of length `n`.
+
+```moonbit
+let w = @fft.blackman_window(64)
+```
+
+#### `kaiser_window`
+
+```moonbit
+pub fn kaiser_window(n : Int, beta : Double) -> Array[Double]
+```
+
+Kaiser–Bessel window $w[i] = I_0\!\left(\beta\sqrt{1 - u_i^2}\right) / I_0(\beta)$ of length `n` with shape parameter `beta` (`0` = rectangular, `5` $\approx$ Hamming, `8.6` $\approx$ Blackman).
+
+```moonbit
+let w = @fft.kaiser_window(64, 8.6)
+```

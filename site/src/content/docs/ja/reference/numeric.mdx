@@ -1,53 +1,435 @@
 ---
 title: numeric — 共通エラー・定数・安定和・数値微分
-description: ks250206/moonScienceCore/numeric の API リファレンス。統一エラー型 NumericError、機械イプシロン、Kahan/Neumaier 補正和、log_sum_exp、グリッド生成、台形積分、中心差分勾配・ヤコビアン。
+description: ks250206/moonScienceCore/numeric パッケージの完全 API リファレンス。統一エラー型 NumericError、IEEE-754 許容誤差・数学定数、Kahan/Neumaier 補正和、log_sum_exp、グリッド生成、台形積分、中心差分勾配・ヤコビアン。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/numeric`
 
-`numeric` パッケージは全レイヤーで共有する統一エラー型 `NumericError`、IEEE-754 `Double` 定数・許容誤差、浮動小数点丸め誤差を抑える補正和、対数和指数 `log_sum_exp`、グリッド生成、台形積分、中心差分による数値勾配・ヤコビアンを提供します。
+`ks250206/moonScienceCore/numeric` は、`moonScienceCore` の全レイヤーで共有される数値計算の基盤パッケージです。統一エラー型 `NumericError`、IEEE-754 倍精度（`Double`）の機械イプシロンおよび数学定数、許容誤差付きの浮動小数点比較・クランプ関数、Kahan / Neumaier 補正和、オーバーフロー安全な `log_sum_exp`、等間隔・対数間隔グリッド生成、複合台形積分、および非一様格子対応の 2 次精度数値微分（1 次元勾配・スカラー微分・多変数勾配・ヤコビアン）を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・外部依存なし |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム概要
+
+- **許容誤差比較:** `approx_eq` および `all_close` は相対・絶対複合条件
+  $$
+  |a - b| \le \text{atol} + \text{rtol} \cdot \max(|a|, |b|)
+  $$
+  を評価し、`NaN` や符号の異なる無限大を安全に `false` として扱います。
+- **補正和（Compensated Summation）:** `kahan_sum` は丸め誤差の下位ビットを補正変数 $c$ に蓄積します。`neumaier_sum`・`dot_kahan`・`trapz` は改良型の Neumaier 法を採用しており、次に加算する項の絶対値が累積和を上回る場合でも精度低下を防ぎます。
+- **オーバーフロー安全な対数和指数:** $m = \max_i x_i$ によるシフト
+  $$
+  \ln\!\left(\sum_{i=0}^{n-1} e^{x_i}\right) = m + \ln\!\left(\sum_{i=0}^{n-1} e^{x_i - m}\right)
+  $$
+  により、大きな正値でのオーバーフローと負値でのアンダーフローの双方を回避します。
+- **非一様格子 2 次精度微分:** `gradient_1d` は内点で 3 点ラグランジュ補間の厳密重み（$h_- = x_i - x_{i-1}$, $h_+ = x_{i+1} - x_i$）、両端点で 2 次精度片側 3 点差分を用い、任意の非一様格子上でも 2 次多項式の導関数を厳密に再現します。
+- **中心有限差分:** `central_diff`・`numerical_gradient`・`numerical_jacobian` は座標スケールに応じたステップ幅 $h_i = \text{rel\_step} \cdot \max(1, |x_i|)$ で $\frac{f(x+h) - f(x-h)}{2h}$ を評価し、打ち切り誤差 $O(h^2)$ と丸め誤差 $O(\varepsilon/h)$ を最適化します（中心差分の最適スケールは $\varepsilon^{1/3} =$ `CBRT_EPS`）。
 
 ## クイックスタート
 
 ```moonbit
-fn numeric_example() -> Unit raise @numeric.NumericError {
+fn numeric_demo() -> Unit raise @numeric.NumericError {
+  // 1. [0, pi] の等間隔グリッド上で sin(x) を積分・微分
   let x = @numeric.linspace(0.0, @numeric.PI, 1001)
   let y = x.map(fn(t) { @math.sin(t) })
-  let area = @numeric.trapz(y, x) // ~= 2.0
-  let dy = @numeric.gradient_1d(y, x) // ~= cos(x)
+  let area = @numeric.trapz(y, x) // 約 2.0
+  let dy = @numeric.gradient_1d(y, x) // 約 cos(x)
+
+  // 2. オーバーフロー安全な log_sum_exp と Neumaier 補正和
   let lse = @numeric.log_sum_exp([1000.0, 1000.0, 1000.0]) // 1000 + ln(3)
-  println("area = \{area}, dy[0] = \{dy[0]}, lse = \{lse}")
+  let exact = @numeric.neumaier_sum([1.0, 1.0e100, 1.0, -1.0e100]) // 2.0
+
+  // 3. f(x, y) = x^2 + 3*x*y の中心差分勾配
+  let grad = @numeric.numerical_gradient(
+    fn(v) { v[0] * v[0] + 3.0 * v[0] * v[1] },
+    [2.0, 4.0],
+  ) // 約 [16.0, 6.0]
+
+  println("area=\{area}, dy[0]=\{dy[0]}, lse=\{lse}, exact=\{exact}, grad=\{grad}")
 }
 ```
 
 ---
 
-## エラー型 `NumericError`
+## 定数・エラー型
 
-| バリアント | 送出される条件 |
-| --- | --- |
-| `InvalidDimension(String)` | 行列・ベクトル・配列の次元不一致や負のサイズ |
-| `SingularMatrix(String)` | LU・QR・`Mat3::inv`・帯行列ソルバでのゼロピボット（特異行列） |
-| `NotPositiveDefinite(String)` | Cholesky・五重対角 $LDL^T$ での非正ピボット |
-| `NonConvergence(String)` | 反復解法が最大反復回数以内に収束しない場合 |
-| `InvalidInput(String)` | 領域違反引数（偶数ウィンドウ幅、空配列など） |
-| `NumericalInstability(String)` | 桁落ち・オーバーフロー等の数値不安定性 |
-| `BoundsError(String)` | 配列・行列・View の範囲外アクセス |
-| `OutOfRange(String)` | 数学関数の定義域外入力（例: `erfinv` への $[-1, 1]$ 外入力） |
+### 数値・数学定数
+
+```moonbit
+pub const EPSILON : Double = 2.220446049250313e-16
+pub const SQRT_EPS : Double = 1.4901161193847656e-8
+pub const CBRT_EPS : Double = 6.0554544523933429e-6
+pub const DEFAULT_RTOL : Double = 1.0e-9
+pub const DEFAULT_ATOL : Double = 1.0e-12
+pub const PI : Double = 3.14159265358979323846
+pub const TAU : Double = 6.28318530717958647692
+pub const SQRT_2 : Double = 1.41421356237309504880
+pub const SQRT_PI : Double = 1.77245385090551602730
+pub const LN_2 : Double = 0.69314718055994530942
+pub const LN_10 : Double = 2.30258509299404568402
+pub const E : Double = 2.71828182845904523536
+```
+
+| 定数 | 値 | 意味・用途 |
+| :--- | :--- | :--- |
+| `EPSILON` | `2.220446049250313e-16` | IEEE-754 倍精度（`Double`）機械イプシロン $\varepsilon = 2^{-52}$。 |
+| `SQRT_EPS` | `1.4901161193847656e-8` | $\sqrt{\varepsilon} \approx 1.49 \times 10^{-8}$。`numerical_jacobian` や前進差分の標準相対ステップ幅。 |
+| `CBRT_EPS` | `6.0554544523933429e-6` | $\varepsilon^{1/3} \approx 6.055 \times 10^{-6}$。中心有限差分（`central_diff`・`numerical_gradient`）の最適相対ステップ幅。 |
+| `DEFAULT_RTOL` | `1.0e-9` | `approx_eq`・`all_close` のデフォルト相対許容誤差。 |
+| `DEFAULT_ATOL` | `1.0e-12` | `approx_eq`・`all_close` のデフォルト絶対許容誤差。 |
+| `PI` | `3.14159265358979323846` | 円周率 $\pi$。 |
+| `TAU` | `6.28318530717958647692` | 全周角定数 $\tau = 2\pi$。 |
+| `SQRT_2` | `1.41421356237309504880` | 2 の平方根 $\sqrt{2}$。 |
+| `SQRT_PI` | `1.77245385090551602730` | $\pi$ の平方根 $\sqrt{\pi}$。 |
+| `LN_2` | `0.69314718055994530942` | 自然対数 $\ln 2$。 |
+| `LN_10` | `2.30258509299404568402` | 自然対数 $\ln 10$。 |
+| `E` | `2.71828182845904523536` | ネイピア数 $e$。 |
+
+### `NumericError`
+
+`numeric`・`vector`・`matrix`・`geometry`・`units` をはじめ `moonScienceCore` 全パッケージで共有される統一エラー型です。`Eq`・`@debug.Debug`・`Show`（`"VariantName(message)"` 形式）を実装します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+pub impl Show for NumericError
+```
+
+| バリアント | 発生条件 |
+| :--- | :--- |
+| `InvalidDimension(String)` | 配列・ベクトル・行列の形状不一致や負・非正の次元指定（`dot_kahan`・`trapz`・`cumtrapz`・`gradient_1d` の長さ不一致など）。 |
+| `SingularMatrix(String)` | 逆行列計算や連立一次方程式の分解中にゼロまたは数値的特異ピボットを検出した場合。 |
+| `NotPositiveDefinite(String)` | 対称正定値分解（Cholesky・$LDL^T$ 等）で非正ピボットを検出した場合。 |
+| `NonConvergence(String)` | 反復解法が最大反復回数以内に収束条件を満たさなかった場合。 |
+| `InvalidInput(String)` | 定義域違反の引数（`log_sum_exp` への空配列、`linspace`/`logspace` への負の `n`、`gradient_1d` への点数 2 未満など）。 |
+| `NumericalInstability(String)` | 桁落ち・オーバーフロー・アルゴリズム破綻などの数値不安定性を検出した場合。 |
+| `BoundsError(String)` | ベクトル・行列・ビューに対する範囲外インデックスアクセス。 |
+| `OutOfRange(String)` | 数学関数の有効定義域・値域外の引数。 |
 
 ---
 
-## 主要定数・関数一覧
+## 関数・メソッド完全リファレンス
 
-| カテゴリ | シンボル | 説明 |
-| --- | --- | --- |
-| **定数** | `EPSILON`, `SQRT_EPS`, `CBRT_EPS`, `DEFAULT_RTOL`, `DEFAULT_ATOL`, `PI`, `TAU`, `SQRT_2`, `SQRT_PI`, `LN_2`, `LN_10`, `E` | 倍精度定数・許容誤差 |
-| **比較・丸め** | `is_finite`, `approx_eq`, `all_close`, `clamp`, `sign`, `hypot` | 許容誤差比較 $\lvert a-b \rvert \le \text{atol} + \text{rtol}\max(\lvert a \rvert,\lvert b \rvert)$ |
-| **安定和・グリッド** | `kahan_sum`, `neumaier_sum`, `dot_kahan`, `log_sum_exp`, `linspace`, `logspace`, `diff`, `trapz`, `cumtrapz` | 桁落ち対策の総和・内積・グリッド・台形積分 |
-| **数値微分** | `gradient_1d`, `central_diff`, `numerical_gradient`, `numerical_jacobian` | 非一様格子対応 2 次精度微分・中心差分勾配/ヤコビアン |
+### 比較・クランプ・補助関数
+
+#### `is_finite`
+
+```moonbit
+pub fn is_finite(x : Double) -> Bool
+```
+
+`x` が `NaN` でも $\pm\infty$ でもない場合に `true` を返します。
+
+```moonbit
+let ok = @numeric.is_finite(3.14) // true
+let inf_ok = @numeric.is_finite(1.0 / 0.0) // false
+```
+
+#### `approx_eq`
+
+```moonbit
+pub fn approx_eq(
+  a : Double,
+  b : Double,
+  rtol? : Double = DEFAULT_RTOL,
+  atol? : Double = DEFAULT_ATOL,
+) -> Bool
+```
+
+`a == b`（同符号の無限大を含む）であるか、または両者が有限値かつ $|a - b| \le \text{atol} + \text{rtol} \cdot \max(|a|, |b|)$ を満たす場合に `true` を返します。いずれかが `NaN` または異符号の無限大の場合は `false` です。
+
+```moonbit
+let eq1 = @numeric.approx_eq(1.0, 1.0 + 1.0e-10) // true
+let eq2 = @numeric.approx_eq(1.0, 1.01, rtol=0.02, atol=0.0) // true
+```
+
+#### `all_close`
+
+```moonbit
+pub fn all_close(
+  a : Array[Double],
+  b : Array[Double],
+  rtol? : Double = DEFAULT_RTOL,
+  atol? : Double = DEFAULT_ATOL,
+) -> Bool
+```
+
+配列 `a` と `b` の長さが等しく、すべてのインデックス `i` で `approx_eq(a[i], b[i], rtol~, atol~)` が `true` のときに `true` を返します。
+
+```moonbit
+let same = @numeric.all_close([1.0, 2.0], [1.0 + 1.0e-11, 2.0 - 1.0e-11]) // true
+```
+
+#### `clamp`
+
+```moonbit
+pub fn clamp(x : Double, low : Double, high : Double) -> Double
+```
+
+`x` を閉区間 $[\text{low}, \text{high}]$ に収めます（`x < low` なら `low`、`x > high` なら `high`、それ以外は `x`）。
+
+```moonbit
+let c = @numeric.clamp(1.5, -1.0, 1.0) // 1.0
+```
+
+#### `sign`
+
+```moonbit
+pub fn sign(x : Double) -> Double
+```
+
+`x > 0.0` で `1.0`、`x < 0.0` で `-1.0`、それ以外（`0.0` または `NaN`）で `0.0` を返します。
+
+```moonbit
+let s = @numeric.sign(-4.2) // -1.0
+```
+
+#### `hypot`
+
+```moonbit
+pub fn hypot(x : Double, y : Double) -> Double
+```
+
+オーバーフロー・アンダーフローを回避してユークリッド斜辺長 $\sqrt{x^2 + y^2}$ を計算します（`@math.hypot` のラッパー）。
+
+```moonbit
+let r = @numeric.hypot(3.0e200, 4.0e200) // 5.0e200（中間オーバーフローなし）
+```
+
+---
+
+### 補正和・対数空間リダクション
+
+#### `kahan_sum`
+
+```moonbit
+pub fn kahan_sum(xs : Array[Double]) -> Double
+```
+
+古典的 Kahan 補正和により $\sum_{i=0}^{n-1} x_i$ を計算し、丸め誤差の蓄積を大幅に抑えます。空配列に対しては `0.0` を返します。
+
+```moonbit
+let xs = Array::make(10000, 0.1)
+let s = @numeric.kahan_sum(xs) // 約 1000.0
+```
+
+#### `neumaier_sum`
+
+```moonbit
+pub fn neumaier_sum(xs : Array[Double]) -> Double
+```
+
+改良型 Neumaier 補正和により $\sum_{i=0}^{n-1} x_i$ を計算します。途中で累積和より大きな絶対値の項が現れる場合（例: `[1.0, 1.0e100, 1.0, -1.0e100]`）でも高精度を維持します。空配列に対しては `0.0` を返します。
+
+```moonbit
+let s = @numeric.neumaier_sum([1.0, 1.0e100, 1.0, -1.0e100]) // 2.0
+```
+
+#### `dot_kahan`
+
+```moonbit
+pub fn dot_kahan(a : Array[Double], b : Array[Double]) -> Double raise NumericError
+```
+
+Neumaier 補正蓄積を用いて内積 $\sum_{i=0}^{n-1} a_i b_i$ を計算します。`a.length() != b.length()` の場合は `NumericError::InvalidDimension` を送出します。空配列同士では `0.0` を返します。
+
+```moonbit
+let dp = @numeric.dot_kahan([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) // 32.0
+```
+
+#### `log_sum_exp`
+
+```moonbit
+pub fn log_sum_exp(xs : Array[Double]) -> Double raise NumericError
+```
+
+最大値 $m = \max_i x_i$ でシフトすることで $\ln\!\left(\sum_{i=0}^{n-1} e^{x_i}\right)$ を数値安定に計算します。$m$ が $\pm\infty$ の場合はそのまま $m$ を返します。`xs` が空の場合は `NumericError::InvalidInput` を送出します。
+
+```moonbit
+let v = @numeric.log_sum_exp([1000.0, 1000.0]) // 1000.0 + LN_2
+```
+
+---
+
+### グリッド生成・離散差分
+
+#### `linspace`
+
+```moonbit
+pub fn linspace(
+  start : Double,
+  stop : Double,
+  n : Int,
+  endpoint? : Bool = true,
+) -> Array[Double] raise NumericError
+```
+
+`start` から `stop` までの等間隔な `n` 点を生成します。
+- `endpoint=true`（デフォルト）かつ `n >= 2` のとき、刻み幅は $(\text{stop} - \text{start}) / (n - 1)$ で末尾要素は厳密に `stop` になります。
+- `endpoint=false` かつ `n >= 2` のとき、刻み幅は $(\text{stop} - \text{start}) / n$ で `stop` は含まれません。
+- `n == 0` では `[]`、`n == 1` では `[start]` を返します。
+- `n < 0` の場合は `NumericError::InvalidInput` を送出します。
+
+```moonbit
+let g1 = @numeric.linspace(0.0, 1.0, 5) // [0.0, 0.25, 0.5, 0.75, 1.0]
+let g2 = @numeric.linspace(0.0, 1.0, 4, endpoint=false) // [0.0, 0.25, 0.5, 0.75]
+```
+
+#### `logspace`
+
+```moonbit
+pub fn logspace(
+  start_exp : Double,
+  stop_exp : Double,
+  n : Int,
+  base? : Double = 10.0,
+) -> Array[Double] raise NumericError
+```
+
+指数列 `linspace(start_exp, stop_exp, n)`（両端含む）に対し $\text{base}^{e_i}$ で構成される `n` 点の対数等間隔配列を生成します。`n < 0` で `NumericError::InvalidInput` を送出します。
+
+```moonbit
+let freqs = @numeric.logspace(0.0, 3.0, 4) // [1.0, 10.0, 100.0, 1000.0]
+let pow2 = @numeric.logspace(0.0, 4.0, 5, base=2.0) // [1.0, 2.0, 4.0, 8.0, 16.0]
+```
+
+#### `diff`
+
+```moonbit
+pub fn diff(xs : Array[Double]) -> Array[Double]
+```
+
+1 次前進差分 $\Delta x_i = x_{i+1} - x_i$（$i = 0, \dots, n - 2$）を返します。`xs.length() <= 1` のときは空配列 `[]` を返します。
+
+```moonbit
+let d = @numeric.diff([1.0, 3.0, 6.0, 10.0]) // [2.0, 3.0, 4.0]
+```
+
+---
+
+### 数値積分
+
+#### `trapz`
+
+```moonbit
+pub fn trapz(y : Array[Double], x : Array[Double]) -> Double raise NumericError
+```
+
+Neumaier 補正和を用いた複合台形積分 $\int y(x)\,dx \approx \sum_{i=0}^{n-2} \frac{y_i + y_{i+1}}{2}(x_{i+1} - x_i)$ を計算します。非一様格子 `x` に対応し、`y.length() < 2` のときは `0.0` を返します。`y.length() != x.length()` で `NumericError::InvalidDimension` を送出します。
+
+```moonbit
+let x = @numeric.linspace(0.0, 1.0, 101)
+let y = x.map(fn(t) { t * t })
+let integral = @numeric.trapz(y, x) // 約 1/3
+```
+
+#### `cumtrapz`
+
+```moonbit
+pub fn cumtrapz(
+  y : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise NumericError
+```
+
+累積台形積分 $F_k = \int_{x_0}^{x_k} y(x)\,dx$（$F_0 = 0.0$）を返します。空配列に対しては `[]` を返します。`y.length() != x.length()` で `NumericError::InvalidDimension` を送出します。
+
+```moonbit
+let x = [0.0, 1.0, 2.0, 3.0]
+let y = [1.0, 1.0, 1.0, 1.0]
+let cdf = @numeric.cumtrapz(y, x) // [0.0, 1.0, 2.0, 3.0]
+```
+
+---
+
+### 数値微分
+
+#### `gradient_1d`
+
+```moonbit
+pub fn gradient_1d(
+  y : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise NumericError
+```
+
+任意の（非一様を含む）1 次元格子 `x` 上で 2 次精度の数値導関数 $dy/dx$ を計算します。
+- `n == 2` のときは両端に割線傾き $(y_1 - y_0) / (x_1 - x_0)$ を返します。
+- `n >= 3` のときは内点で非一様 3 点ラグランジュ微分、両端点で 2 次精度片側 3 点差分を使用します。
+- `y.length() != x.length()` で `NumericError::InvalidDimension`、`y.length() < 2` で `NumericError::InvalidInput` を送出します。
+
+```moonbit
+let x = [0.0, 0.2, 0.7, 1.5]
+let y = x.map(fn(t) { t * t })
+let dy = @numeric.gradient_1d(y, x) // 厳密に [0.0, 0.4, 1.4, 3.0]
+```
+
+#### `central_diff`
+
+```moonbit
+pub fn central_diff(f : (Double) -> Double, x : Double, h? : Double) -> Double
+```
+
+スカラー関数 `f : (Double) -> Double` の中心有限差分 $f'(x) \approx \frac{f(x + h) - f(x - h)}{2h}$ を計算します。`h` を省略（`None`）した場合は適応ステップ $h = \text{CBRT\_EPS} \cdot \max(1.0, |x|)$ を用います。
+
+```moonbit
+let df = @numeric.central_diff(fn(t) { @math.exp(t) }, 1.0) // 約 E
+let df_custom = @numeric.central_diff(fn(t) { t * t * t }, 2.0, h=1.0e-5) // 約 12.0
+```
+
+#### `numerical_gradient`
+
+```moonbit
+pub fn numerical_gradient(
+  f : (Array[Double]) -> Double,
+  x : Array[Double],
+  rel_step? : Double = CBRT_EPS,
+) -> Array[Double]
+```
+
+スカラー目的関数 $f : \mathbb{R}^n \to \mathbb{R}$ の中心有限差分勾配 $\nabla f(x) \in \mathbb{R}^n$ を計算します。各成分 $x_i$ を $h_i = \text{rel\_step} \cdot \max(1.0, |x_i|)$ だけ作業コピー上で摂動して評価するため、元の配列 `x` は変更されません（評価回数 $2n$）。
+
+```moonbit
+let g = @numeric.numerical_gradient(
+  fn(p) { (p[0] - 1.0) * (p[0] - 1.0) + 2.0 * p[1] * p[1] },
+  [3.0, -2.0],
+) // 約 [4.0, -8.0]
+```
+
+#### `numerical_jacobian`
+
+```moonbit
+pub fn numerical_jacobian(
+  f : (Array[Double]) -> Array[Double],
+  x : Array[Double],
+  rel_step? : Double = SQRT_EPS,
+) -> Array[Array[Double]]
+```
+
+ベクトル値関数 $f : \mathbb{R}^n \to \mathbb{R}^m$ の $m \times n$ 中心有限差分ヤコビアン行列 $J_{ij} = \frac{\partial f_i}{\partial x_j}(x)$ を、`m` 行・各行 `n` 列の 2 次元配列として返します。`f(x)` を 1 回評価して出力次元 `m` を確定した後、各列について $h_j = \text{rel\_step} \cdot \max(1.0, |x_j|)$ で 2 回ずつ評価します（`x` は不変）。
+
+```moonbit
+let jac = @numeric.numerical_jacobian(
+  fn(v) { [v[0] * v[1], v[0] + v[1] * v[1]] },
+  [2.0, 3.0],
+)
+// jac ~= [[3.0, 2.0], [1.0, 6.0]]
+```

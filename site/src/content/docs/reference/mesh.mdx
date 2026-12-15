@@ -1,34 +1,516 @@
 ---
-title: mesh — Structured Grids & Unstructured TriMesh2D
-description: API reference for ks250206/moonScienceCore/mesh covering Grid1D, Grid2D, and unstructured 2D triangular meshes (TriMesh2D) with Delaunay generation and uniform 1-to-4 refinement.
+title: mesh — 1D/2D Grids, 2D TriMesh, 3D TetMesh, Quality & VTK Export
+description: Complete language-reference API documentation for ks250206/moonScienceCore/mesh covering Grid1D, Grid2D, structured & Delaunay TriMesh2D with uniform 1-to-4 refinement, conforming Kuhn-split & Delaunay TetMesh3D, geometric quality metrics, and ParaView legacy ASCII VTK export.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/mesh`
 
-The `mesh` package provides structured 1D/2D grids (`Grid1D`, `Grid2D`) and unstructured 2D triangular meshes (`TriMesh2D`) with automatic boundary tagging, area computation, Delaunay meshing, and uniform 1-to-4 midpoint refinement for `pde`.
+The `mesh` package provides structured Cartesian grids (`Grid1D`, `Grid2D`) and unstructured simplicial meshes (`TriMesh2D` in 2D, `TetMesh3D` in 3D) designed to feed directly into the FDM, FVM, and FEM solvers in `@pde`. It supports structured rectangular and brick-to-Kuhn generation, unstructured Delaunay meshing from scattered point clouds (`@spatial.delaunay_2d` / `@spatial.delaunay_3d`), conforming 1-to-4 midpoint refinement, normalized element quality diagnostics (`MeshQuality`, `TetQuality`), and ParaView-compatible legacy ASCII VTK export (`VTK_TRIANGLE` and `VTK_TETRA`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Geometric & Quality Conventions
+
+### Normalized Aspect Ratios
+
+Both 2D and 3D quality metrics normalize the longest-edge-to-inradius ratio so that a perfectly regular simplex attains $\text{AR} = 1.0$:
+
+- **2D Triangle (`TriMesh2D::quality`):** With edge lengths $a, b, c$, semi-perimeter $s = \frac{a+b+c}{2}$, area $A$, inradius $r_{\text{in}} = \frac{A}{s}$, and $l_{\max} = \max(a, b, c)$:
+  $$
+  \text{AR}_{2\text{D}} = \frac{l_{\max}}{2\sqrt{3}\, r_{\text{in}}} \ge 1
+  $$
+- **3D Tetrahedron (`TetMesh3D::quality`):** With volume $V = \frac{1}{6}\lvert (p_1 - p_0) \times (p_2 - p_0) \cdot (p_3 - p_0) \rvert$, surface area $S$, inradius $r_{\text{in}} = \frac{3V}{S}$, and longest edge $h_{\max}$:
+  $$
+  \text{AR}_{3\text{D}} = \frac{h_{\max}}{2\sqrt{6}\, r_{\text{in}}} \ge 1
+  $$
+
+### Conforming Brick-to-Kuhn Decomposition
+
+`TetMesh3D::box` subdivides each $n_x \times n_y \times n_z$ axis-aligned brick cell along the shared `(000 -> 111)` body diagonal into 6 positively oriented Kuhn tetrahedra of identical volume $\frac{\Delta x\,\Delta y\,\Delta z}{6}$, guaranteeing face conformity across all adjacent bricks.
 
 ## Quick Start
 
 ```moonbit
-fn mesh_example() -> Unit raise @numeric.NumericError {
-  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
-  let m = @mesh.TriMesh2D::rectangle(0.0, 2.0, 4, 0.0, 1.0, 2)
-  let fine = m.refine_uniform() // 4x triangle count, exact boundary propagation
-  println("grid1d = \{g1.len()}, tris = \{m.triangles.length()} -> \{fine.triangles.length()}, area = \{fine.total_area()}")
+fn mesh_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. Structured 2D triangular mesh + 1-to-4 uniform refinement + quality check
+  let coarse = @mesh.TriMesh2D::rectangle(0.0, 1.0, 4, 0.0, 1.0, 4)
+  let fine = coarse.refine_uniform()
+  let q2 = fine.quality()
+
+  // 2. 3D tetrahedral box mesh + 3D Poisson FEM + ParaView VTK export
+  let tet = @mesh.TetMesh3D::box(0.0, 1.0, 4, 0.0, 1.0, 4, 0.0, 1.0, 4)
+  let q3 = tet.quality()
+  let u = tet.points.map(fn(p) { p.x * p.x + p.y * p.y + p.z * p.z })
+  let vtk_str = tet.to_vtk(point_scalars=u, field_name="potential")
+
+  println(
+    "2D min_angle = \{q2.min_angle_deg} deg, 3D tets = \{q3.n_tets}, vtk len = \{vtk_str.length()}",
+  )
 }
 ```
 
-## Reference
+---
 
-| Type | Methods |
-| --- | --- |
-| `Grid1D` | `uniform(a, b, n)`, `len`, `dx(i)`, `cell_centers` |
-| `Grid2D` | `uniform(ax, bx, nx, ay, by, ny)`, `nx`, `ny`, `node_index(ix, iy)` |
-| `TriMesh2D` | `rectangle`, `from_points` (Delaunay), `triangle_area`, `total_area`, `refine_uniform`, `quality()` (`min_angle_deg`, aspect ratios), `to_vtk(point_scalars?, field_name?)` (ParaView legacy ASCII export) |
-| `TetMesh3D` | `box` (conforming 6-Kuhn tetrahedralization), `from_points` (3D Delaunay with exterior boundary tagging), `tet_volume`, `total_volume`, `quality()`, `to_vtk` (`VTK_TETRA` cell type 10) |
+## Constants & Errors
+
+This package defines no package-local constants or custom error types. Fallible constructors and exporters raise `@numeric.NumericError`.
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `mesh` |
+| :--- | :--- |
+| `InvalidInput(String)` | Invalid domain bounds (`b <= a`) or subdivision counts (`n < 2` for `Grid1D::uniform` / `Grid2D::uniform`, `nx < 1` / `ny < 1` / `nz < 1` for `TriMesh2D::rectangle` / `TetMesh3D::box`), or insufficient/degenerate points in `@spatial.delaunay_2d` / `@spatial.delaunay_3d`. |
+| `InvalidDimension(String)` | `point_scalars.length() != self.points.length()` in `TetMesh3D::to_vtk`. |
+
+---
+
+## Complete Types Reference
+
+### `Grid1D`
+
+1D structured grid storing ordered node coordinates $x_0, x_1, \dots, x_{n-1}$.
+
+```moonbit
+#derive(Debug)
+pub struct Grid1D {
+  x : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Array of `n` 1D node coordinates (defining `n - 1` cells). |
+
+### `Grid2D`
+
+2D structured tensor-product Cartesian grid over `(x[0..nx-1], y[0..ny-1])`.
+
+```moonbit
+#derive(Debug)
+pub struct Grid2D {
+  x : Array[Double]
+  y : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | `nx` node coordinates along the $x$-axis. |
+| `y` | `Array[Double]` | `ny` node coordinates along the $y$-axis. |
+
+### `TriMesh2D`
+
+Unstructured 2D triangular mesh with counter-clockwise triangles and tagged boundary vertices.
+
+```moonbit
+#derive(Debug)
+pub struct TriMesh2D {
+  vertices : Array[@vector.Vec2]
+  triangles : Array[(Int, Int, Int)]
+  boundary_nodes : Array[Int]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `vertices` | `Array[@vector.Vec2]` | 2D vertex coordinates. |
+| `triangles` | `Array[(Int, Int, Int)]` | 0-based vertex index triples `(i0, i1, i2)` for each triangle. |
+| `boundary_nodes` | `Array[Int]` | Indices of vertices lying on the domain boundary. |
+
+### `MeshQuality`
+
+Geometric quality summary returned by `TriMesh2D::quality`.
+
+```moonbit
+#derive(Debug)
+pub struct MeshQuality {
+  min_angle_deg : Double
+  max_aspect_ratio : Double
+  mean_aspect_ratio : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `min_angle_deg` | `Double` | Minimum interior angle across all triangles, in degrees ($60^\circ$ for equilateral triangles; `0.0` for empty meshes). |
+| `max_aspect_ratio` | `Double` | Worst (largest) normalized aspect ratio $\frac{l_{\max}}{2\sqrt{3}\,r_{\text{in}}}$ across all triangles (`1.0` is equilateral). |
+| `mean_aspect_ratio` | `Double` | Arithmetic mean of the normalized aspect ratio across all triangles. |
+
+### `TetMesh3D`
+
+Unstructured 3D tetrahedral mesh with per-node boolean boundary flags.
+
+```moonbit
+#derive(Debug)
+pub struct TetMesh3D {
+  points : Array[@vector.Vec3]
+  tets : Array[(Int, Int, Int, Int)]
+  boundary_nodes : Array[Bool]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `points` | `Array[@vector.Vec3]` | 3D vertex coordinates. |
+| `tets` | `Array[(Int, Int, Int, Int)]` | 0-based vertex index quadruples `(i0, i1, i2, i3)` for each tetrahedron. |
+| `boundary_nodes` | `Array[Bool]` | Parallel flag array of length `points.length()`; `true` iff vertex `i` lies on an exterior boundary face. |
+
+### `TetQuality`
+
+Volume and aspect-ratio quality diagnostics returned by `TetMesh3D::quality`.
+
+```moonbit
+#derive(Debug)
+pub struct TetQuality {
+  min_volume : Double
+  max_volume : Double
+  total_volume : Double
+  max_aspect_ratio : Double
+  n_tets : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `min_volume` | `Double` | Minimum positive tetrahedron volume (`0.0` if empty). |
+| `max_volume` | `Double` | Maximum positive tetrahedron volume (`0.0` if empty). |
+| `total_volume` | `Double` | Sum of all tetrahedron volumes. |
+| `max_aspect_ratio` | `Double` | Maximum normalized edge-to-inradius aspect ratio $\frac{h_{\max}}{2\sqrt{6}\,r_{\text{in}}}$ (`1.0` for a regular tetrahedron; `1.0e30` if degenerate). |
+| `n_tets` | `Int` | Number of tetrahedra in the mesh. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### 1D Grid Methods (`Grid1D`)
+
+#### `Grid1D::uniform`
+
+```moonbit
+pub fn Grid1D::uniform(
+  a : Double,
+  b : Double,
+  n : Int,
+) -> Grid1D raise @numeric.NumericError
+```
+
+Creates a uniform 1D grid of `n` evenly spaced nodes on `[a, b]` using `@numeric.linspace(a, b, n)`.
+
+- **Parameters:** `a`, `b` (`b > a`), `n` (`n >= 2`).
+- **Raises:** `@numeric.InvalidInput` if `n < 2` or `b <= a`.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 11) // dx = 0.1
+```
+
+#### `Grid1D::len`
+
+```moonbit
+pub fn Grid1D::len(self : Grid1D) -> Int
+```
+
+Returns the number of grid nodes `self.x.length()`.
+
+#### `Grid1D::dx`
+
+```moonbit
+pub fn Grid1D::dx(self : Grid1D, i : Int) -> Double
+```
+
+Returns the width `self.x[i + 1] - self.x[i]` of cell `i` (`0 <= i < self.len() - 1`).
+
+#### `Grid1D::cell_centers`
+
+```moonbit
+pub fn Grid1D::cell_centers(self : Grid1D) -> Array[Double]
+```
+
+Returns the `n - 1` cell midpoint coordinates `0.5 * (self.x[i] + self.x[i + 1])`, matching the cell ordering of `@pde.solve_diffusion_1d_fvm`.
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 5)
+let centers = g.cell_centers() // [0.125, 0.375, 0.625, 0.875]
+let h0 = g.dx(0) // 0.25
+```
+
+---
+
+### 2D Grid Methods (`Grid2D`)
+
+#### `Grid2D::uniform`
+
+```moonbit
+pub fn Grid2D::uniform(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+) -> Grid2D raise @numeric.NumericError
+```
+
+Creates a uniform 2D Cartesian grid on `[ax, bx] x [ay, by]` with `nx` nodes along $x$ and `ny` nodes along $y$.
+
+- **Raises:** `@numeric.InvalidInput` if `nx < 2`, `ny < 2`, `bx <= ax`, or `by <= ay`.
+
+#### `Grid2D::nx`
+
+```moonbit
+pub fn Grid2D::nx(self : Grid2D) -> Int
+```
+
+Returns the number of nodes in the $x$-direction (`self.x.length()`).
+
+#### `Grid2D::ny`
+
+```moonbit
+pub fn Grid2D::ny(self : Grid2D) -> Int
+```
+
+Returns the number of nodes in the $y$-direction (`self.y.length()`).
+
+#### `Grid2D::node_index`
+
+```moonbit
+pub fn Grid2D::node_index(self : Grid2D, ix : Int, iy : Int) -> Int
+```
+
+Maps 2D grid coordinates `(ix, iy)` to the row-major flat node index `iy * self.nx() + ix` used by `@pde.solve_poisson_2d_fdm` and `@pde.solve_heat_2d_fdm`.
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 2.0, 21, 0.0, 1.0, 11)
+let center_idx = g.node_index(10, 5) // 5 * 21 + 10 = 115
+```
+
+---
+
+### 2D Triangular Mesh Methods (`TriMesh2D`)
+
+#### `TriMesh2D::rectangle`
+
+```moonbit
+pub fn TriMesh2D::rectangle(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+) -> TriMesh2D raise @numeric.NumericError
+```
+
+Generates a structured triangular mesh over `[ax, bx] x [ay, by]` by dividing the domain into `nx x ny` rectangles and splitting each quad into 2 counter-clockwise triangles (`(nx + 1) * (ny + 1)` vertices, `2 * nx * ny` triangles), automatically tagging all perimeter vertices in `boundary_nodes`.
+
+- **Parameters:** Domain bounds (`bx > ax`, `by > ay`) and cell counts (`nx >= 1`, `ny >= 1`).
+- **Raises:** `@numeric.InvalidInput` if `nx < 1`, `ny < 1`, `bx <= ax`, or `by <= ay`.
+
+```moonbit
+let mesh = @mesh.TriMesh2D::rectangle(0.0, 2.0, 8, 0.0, 1.0, 4)
+```
+
+#### `TriMesh2D::from_points`
+
+```moonbit
+pub fn TriMesh2D::from_points(
+  points : Array[@vector.Vec2],
+) -> TriMesh2D raise @numeric.NumericError
+```
+
+Constructs an unstructured 2D triangular mesh from arbitrary points via `@spatial.delaunay_2d(points)`, tagging the convex hull vertices (`@spatial.convex_hull_2d(points)`) as `boundary_nodes`.
+
+- **Raises:** Propagates `@numeric.NumericError` from `@spatial.delaunay_2d` / `@spatial.convex_hull_2d` (e.g., fewer than 3 non-collinear points).
+
+```moonbit
+let pts = [
+  @vector.Vec2::new(0.0, 0.0),
+  @vector.Vec2::new(1.0, 0.0),
+  @vector.Vec2::new(1.0, 1.0),
+  @vector.Vec2::new(0.0, 1.0),
+  @vector.Vec2::new(0.5, 0.5),
+]
+let mesh = @mesh.TriMesh2D::from_points(pts)
+```
+
+#### `TriMesh2D::triangle_area`
+
+```moonbit
+pub fn TriMesh2D::triangle_area(self : TriMesh2D, tri_idx : Int) -> Double
+```
+
+Returns the unsigned Euclidean area $\frac{1}{2}\lvert (b - a) \times (c - a) \rvert$ of triangle `tri_idx`.
+
+#### `TriMesh2D::total_area`
+
+```moonbit
+pub fn TriMesh2D::total_area(self : TriMesh2D) -> Double
+```
+
+Returns the sum of areas of all triangles in the mesh.
+
+#### `TriMesh2D::refine_uniform`
+
+```moonbit
+pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D
+```
+
+Performs a conforming 1-to-4 midpoint subdivision of every triangle, producing $4 \times$ as many triangles with half the edge length. Uses a single-pass packed `Int64` edge midpoint map so shared interior edges generate a single vertex and are automatically unmarked from `boundary_nodes`, while boundary-edge midpoints remain tagged as boundary nodes.
+
+```moonbit
+let coarse = @mesh.TriMesh2D::rectangle(0.0, 1.0, 4, 0.0, 1.0, 4)
+let fine = coarse.refine_uniform() // 128 triangles (4 * 32)
+```
+
+#### `TriMesh2D::quality`
+
+```moonbit
+pub fn TriMesh2D::quality(self : TriMesh2D) -> MeshQuality
+```
+
+Computes the minimum interior angle (in degrees) and maximum/mean normalized aspect ratios across all triangles. Returns zeros for an empty mesh.
+
+```moonbit
+let q = mesh.quality()
+println("min angle = \{q.min_angle_deg} deg, max AR = \{q.max_aspect_ratio}")
+```
+
+#### `TriMesh2D::to_vtk`
+
+```moonbit
+pub fn TriMesh2D::to_vtk(
+  self : TriMesh2D,
+  point_scalars? : Array[Double],
+  field_name? : String = "solution",
+) -> String
+```
+
+Exports the 2D triangular mesh to ParaView legacy ASCII VTK format (`DATASET UNSTRUCTURED_GRID`, cell type `5` = `VTK_TRIANGLE`, with $z = 0.0$). If `point_scalars` is `Some(vals)` and `vals.length() == self.vertices.length()`, appends a `POINT_DATA` `SCALARS` section named `field_name` (if lengths differ, `POINT_DATA` is omitted without raising).
+
+```moonbit
+let vtk = mesh.to_vtk(point_scalars=u, field_name="temperature")
+```
+
+---
+
+### 3D Tetrahedral Mesh Methods (`TetMesh3D`)
+
+#### `TetMesh3D::box`
+
+```moonbit
+pub fn TetMesh3D::box(
+  ax : Double,
+  bx : Double,
+  nx : Int,
+  ay : Double,
+  by : Double,
+  ny : Int,
+  az : Double,
+  bz : Double,
+  nz : Int,
+) -> TetMesh3D raise @numeric.NumericError
+```
+
+Generates a conforming 3D tetrahedral mesh on `[ax, bx] x [ay, by] x [az, bz]` with `nx x ny x nz` bricks, each partitioned into 6 positively oriented Kuhn tetrahedra (`(nx + 1) * (ny + 1) * (nz + 1)` points, `6 * nx * ny * nz` tetrahedra). Automatically marks all 6 outer faces in `boundary_nodes`.
+
+- **Raises:** `@numeric.InvalidInput` if any of `nx, ny, nz < 1` or `bx <= ax`, `by <= ay`, `bz <= az`.
+
+```moonbit
+let box = @mesh.TetMesh3D::box(0.0, 1.0, 4, 0.0, 1.0, 4, 0.0, 1.0, 4)
+```
+
+#### `TetMesh3D::from_points`
+
+```moonbit
+pub fn TetMesh3D::from_points(
+  points : Array[@vector.Vec3],
+) -> TetMesh3D raise @numeric.NumericError
+```
+
+Builds an unstructured 3D tetrahedral mesh from scattered 3D points via `@spatial.delaunay_3d(points)`. Automatically detects exterior boundary faces (triangular faces incident to exactly 1 tetrahedron) in $\mathcal{O}(T \log T)$ time via canonical face-key sorting and marks all exterior vertices as `true` in `boundary_nodes`.
+
+- **Raises:** Propagates `@numeric.NumericError` from `@spatial.delaunay_3d` (e.g., fewer than 4 non-coplanar points).
+
+```moonbit
+let pts = [
+  @vector.Vec3::new(0.0, 0.0, 0.0),
+  @vector.Vec3::new(1.0, 0.0, 0.0),
+  @vector.Vec3::new(0.0, 1.0, 0.0),
+  @vector.Vec3::new(0.0, 0.0, 1.0),
+  @vector.Vec3::new(1.0, 1.0, 1.0),
+]
+let tet = @mesh.TetMesh3D::from_points(pts)
+```
+
+#### `TetMesh3D::tet_volume`
+
+```moonbit
+pub fn TetMesh3D::tet_volume(self : TetMesh3D, ti : Int) -> Double
+```
+
+Returns the positive volume $\frac{1}{6}\lvert (p_1 - p_0) \times (p_2 - p_0) \cdot (p_3 - p_0) \rvert$ of tetrahedron `ti`.
+
+#### `TetMesh3D::total_volume`
+
+```moonbit
+pub fn TetMesh3D::total_volume(self : TetMesh3D) -> Double
+```
+
+Returns the total volume summed over all tetrahedra in the mesh.
+
+#### `TetMesh3D::quality`
+
+```moonbit
+pub fn TetMesh3D::quality(self : TetMesh3D) -> TetQuality
+```
+
+Computes minimum, maximum, and total tetrahedron volumes, tetrahedron count, and maximum normalized edge-to-inradius aspect ratio. Returns zeros if `self.tets` is empty.
+
+```moonbit
+let q = box.quality()
+println("total vol = \{q.total_volume}, max AR = \{q.max_aspect_ratio}")
+```
+
+#### `TetMesh3D::to_vtk`
+
+```moonbit
+pub fn TetMesh3D::to_vtk(
+  self : TetMesh3D,
+  point_scalars? : Array[Double],
+  field_name? : String = "u",
+) -> String raise @numeric.NumericError
+```
+
+Exports the 3D tetrahedral mesh (and optional nodal scalar field) to ParaView legacy ASCII VTK format (`DATASET UNSTRUCTURED_GRID`, cell type `10` = `VTK_TETRA`).
+
+- **Parameters:**
+  - `point_scalars` *(optional)*: Nodal scalar array of exact length `self.points.length()`.
+  - `field_name` *(default `"u"`)*: VTK `SCALARS` attribute name.
+- **Returns:** Legacy VTK ASCII document string.
+- **Raises:** `@numeric.InvalidDimension` if `point_scalars` is `Some(vals)` and `vals.length() != self.points.length()`.
+
+```moonbit
+let vtk = box.to_vtk(point_scalars=u_nodal, field_name="u_fem")
+```

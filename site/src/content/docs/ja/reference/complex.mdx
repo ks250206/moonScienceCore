@@ -1,39 +1,376 @@
 ---
-title: complex — 複素数・極形式・複素初等関数
-description: ks250206/moonScienceCore/complex の API リファレンス。オーバーフロー安全な Smith 除算、極形式、桁落ちしない主値 sqrt、複素指数・対数・三角・双曲線・逆三角関数。
+title: complex — 倍精度複素数演算
+description: ks250206/moonScienceCore/complex パッケージの完全 API リファレンス。Smith アルゴリズムによるオーバーフロー安全な除算、主値平方根・対数・べき乗、高周波対応 tan/tanh、Kahan 方式の桁落ち回避 asin/acos/atan。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/complex`
 
-`complex` パッケージは IEEE-754 倍精度複素数 $z = a + bi$ を提供します。`hypot` によるオーバーフロー安全な絶対値、Smith アルゴリズムによる安全な除算、全象限で桁落ちしない主値平方根、および複素初等関数群を備え、`fft`・`linalg`・`special`・`signal`・`fit`（EIS 複素インピーダンス解析）の共通型として利用されます。
+`ks250206/moonScienceCore/complex` は、倍精度複素数型 `Complex` と四則演算子オーバーロード（`+`, `-`, `*`, `/`, 単項 `-`）、極座標変換、および数値安定性を強化した初等関数・三角関数・双曲線関数・逆三角関数群を提供します。**Smith 法によるオーバーフロー安全除算**、**リスケーリング付き桁落ち回避主値平方根**、**飽和保護付き `tan` / `tanh`**（高周波インピーダンス分光や多層膜光学に必須）、および C99 `casin` / Python `cmath.asin` と全象限で一致する **Kahan 方式 `asin` / `acos`** を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム概要
+
+複素数 $z = a + bi$（$a, b \in \mathbb{R}$）は IEEE-754 倍精度の直交成分 `re`・`im` として表現されます。
+
+- **Smith アルゴリズム除算:** $(a + bi)/(c + di)$ を計算する際、$|c| \ge |d|$ に応じて比 $r = d/c$（または $r = c/d$）を用いることで $c^2 + d^2$ の中間オーバーフローを回避します（`1e300` 近傍でも安全）。
+- **主値平方根:** $\sqrt{(|z| + x)/2}$ における桁落ちを避けるため $x = \operatorname{Re}(z)$ の符号で分岐し、$|x| > 10^{150}$ または $|y| > 10^{150}$ の大振幅入力では事前に $1/4$ リスケーリングを適用します。`NaN` および符号付き $\pm\infty$ も IEEE-754 規則に従って処理します。
+- **主値（Principal Branch）の規約:**
+  - $\arg(z) \in (-\pi, \pi]$（`@math.atan2(im, re)`）。
+  - $\ln(z) = \ln |z| + i\arg(z)$（負の実軸 $(-\infty, 0]$ を分岐切断とする）。
+  - $\sqrt{z}$ は $\operatorname{Re}(\sqrt{z}) \ge 0$ となる主値根を返します。
+- **飽和保護付き `tan` / `tanh`:** $|\operatorname{Re}(z)| > 20$ で $\tanh(z)$ は倍精度で $\pm 1$ に、$|\operatorname{Im}(z)| > 20$ で $\tan(z)$ は $\pm i$ に収束するため、閾値 `20.0` を超えた入力には漸近極限を直接返し、`sinh` / `cosh` のオーバーフローを防ぎます（高周波 Warburg 拡散インピーダンス等で重要）。
+- **Kahan 方式の `asin`:** $r_1 = \operatorname{hypot}(|u|+1, |v|)$、$r_2 = \operatorname{hypot}(|u|-1, |v|)$、$a = \frac{1}{2}(r_1 + r_2)$ と桁落ちしない $a - 1$ 評価式により、全象限かつ $|z| > 10^8$ の大振幅域でも高精度を維持します。
 
 ## クイックスタート
 
 ```moonbit
-fn complex_example() -> Unit {
-  let z = @complex.Complex::from_polar(2.0, @numeric.PI / 3.0)
-  let w = @complex.Complex::new(1.0, -2.0)
-  let q = z / w // Smith オーバーフロー安全除算
-  let s = q.sqrt()
-  println("q = (\{q.re}, \{q.im}), |s| = \{s.norm()}")
+fn complex_demo() -> Unit {
+  let z1 = @complex.Complex::new(3.0, 4.0)
+  let z2 = @complex.Complex::from_polar(2.0, @numeric.PI / 6.0)
+
+  // 演算子オーバーロード (+, -, *, /, 単項 -)
+  let sum = z1 + z2
+  let ratio = z1 / z2
+
+  // オイラーの等式: exp(i * pi) + 1 == 0
+  let euler = (@complex.Complex::i().scale(@numeric.PI)).exp() + @complex.Complex::one()
+  let is_zero = euler.approx_eq(@complex.Complex::zero()) // true
+
+  // 高周波 Warburg 拡散インピーダンス: tanh(sqrt(i * omega * tau))
+  let w = @complex.Complex::from_imag(1.0e6).sqrt().tanh() // 約 1 + 0i（オーバーフローなし）
+  println("sum=\{sum}, ratio=\{ratio}, euler_zero=\{is_zero}, w=\{w}")
 }
 ```
 
 ---
 
-## 型・メソッド一覧
+## 定数・エラー型
 
-`pub(all) struct Complex { re : Double; im : Double }`（`Add`, `Sub`, `Mul`, `Div`, `Neg`, `Eq`, `Debug` 実装済み）
+本パッケージに `pub const` および `suberror` は定義されていません。すべての演算は IEEE-754 `Double` 上の全域関数として動作し、必要に応じて標準的な `NaN`・$\pm\infty$ 伝播規則に従います。
 
-| カテゴリ | メソッド | 説明 |
-| --- | --- | --- |
-| **コンストラクタ** | `new`, `zero`, `one`, `i`, `from_real`, `from_imag`, `from_polar(r, theta)` | 直交形式・極形式 $re^{i\theta}$ からの生成 |
-| **基本演算・極形式** | `conj`, `norm`, `norm_sq`, `arg`, `to_polar`, `scale`, `inv`, `is_finite`, `approx_eq` | 共役、絶対値、偏角 $\in (-\pi, \pi]$、逆数 |
-| **初等関数** | `exp`, `ln`, `sqrt`, `pow`, `pow_real` | 指数・主値対数・主値平方根・複素/実数べき乗 |
-| **三角・双曲線** | `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`, `asin`, `acos`, `atan` | 複素三角・双曲線・主値逆三角関数 |
+---
+
+## 型リファレンス
+
+### `Complex`
+
+実部・虚部フィールドが公開されている倍精度複素数構造体です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Complex {
+  re : Double
+  im : Double
+}
+pub impl Add for Complex
+pub impl Sub for Complex
+pub impl Neg for Complex
+pub impl Mul for Complex
+pub impl Div for Complex
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `re` | `Double` | 実部 $\operatorname{Re}(z)$。 |
+| `im` | `Double` | 虚部 $\operatorname{Im}(z)$。 |
+
+#### 実装トレイト・演算子
+
+| トレイト / 演算子 | 意味 |
+| :--- | :--- |
+| `Eq`（`==`, `!=`） | 実部・虚部の厳密な IEEE-754 一致判定。許容誤差付き比較には `Complex::approx_eq` を使用してください。 |
+| `@debug.Debug` | 構造的デバッグ出力。 |
+| `Add`（`+`） | 複素加算 $(a + bi) + (c + di) = (a + c) + (b + d)i$。 |
+| `Sub`（`-`） | 複素減算 $(a + bi) - (c + di) = (a - c) + (b - d)i$。 |
+| `Neg`（単項 `-`） | 符号反転 $-(a + bi) = (-a) + (-b)i$。 |
+| `Mul`（`*`） | 複素乗算 $(a + bi)(c + di) = (ac - bd) + (ad + bc)i$。 |
+| `Div`（`/`） | Smith アルゴリズムによるオーバーフロー安全な複素除算 $(a + bi)/(c + di)$。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### コンストラクタ
+
+#### `Complex::new`
+
+```moonbit
+pub fn Complex::new(re : Double, im : Double) -> Complex
+```
+
+実部 `re`・虚部 `im` から `re + i * im` を生成します。
+
+#### `Complex::zero` / `Complex::one` / `Complex::i`
+
+```moonbit
+pub fn Complex::zero() -> Complex
+pub fn Complex::one() -> Complex
+pub fn Complex::i() -> Complex
+```
+
+それぞれ加法単位元 $0 + 0i$、乗法単位元 $1 + 0i$、虚数単位 $0 + 1i$ を返します。
+
+#### `Complex::from_real` / `Complex::from_imag`
+
+```moonbit
+pub fn Complex::from_real(x : Double) -> Complex
+pub fn Complex::from_imag(y : Double) -> Complex
+```
+
+実数 $x$ を $x + 0i$ に埋め込む `from_real`、純虚数 $0 + yi$ を生成する `from_imag` です。
+
+#### `Complex::from_polar`
+
+```moonbit
+pub fn Complex::from_polar(r : Double, theta : Double) -> Complex
+```
+
+極座標 `(r, theta)`（`theta` はラジアン）から $r e^{i\theta} = r\cos\theta + i\,r\sin\theta$ を構築します。
+
+```moonbit
+let a = @complex.Complex::new(1.0, -2.0)
+let z0 = @complex.Complex::zero()
+let z1 = @complex.Complex::one()
+let zi = @complex.Complex::i()
+let xr = @complex.Complex::from_real(5.0)
+let yi = @complex.Complex::from_imag(3.0)
+let p = @complex.Complex::from_polar(2.0, @numeric.PI / 4.0) // sqrt(2) + i*sqrt(2)
+```
+
+---
+
+### 代数演算・極座標・述語
+
+#### `Complex::scale`
+
+```moonbit
+pub fn Complex::scale(self : Complex, s : Double) -> Complex
+```
+
+実数スカラー `s` 倍 $(s\cdot\text{re}) + i(s\cdot\text{im})$ を返します。
+
+#### `Complex::conj`
+
+```moonbit
+pub fn Complex::conj(self : Complex) -> Complex
+```
+
+複素共役 $\bar{z} = \text{re} - i\,\text{im}$ を返します。
+
+#### `Complex::norm_sq`
+
+```moonbit
+pub fn Complex::norm_sq(self : Complex) -> Double
+```
+
+絶対値の 2 乗 $|z|^2 = \text{re}^2 + \text{im}^2$ を返します（平方根計算を省けますが、$|z| > 10^{154}$ ではオーバーフローに注意してください）。
+
+#### `Complex::norm`
+
+```moonbit
+pub fn Complex::norm(self : Complex) -> Double
+```
+
+`@math.hypot` を用いたオーバーフロー安全な絶対値 $|z| = \sqrt{\text{re}^2 + \text{im}^2}$ を返します。
+
+#### `Complex::arg`
+
+```moonbit
+pub fn Complex::arg(self : Complex) -> Double
+```
+
+`@math.atan2(self.im, self.re)` により主偏角 $\arg(z) \in (-\pi, \pi]$（ラジアン）を返します。
+
+#### `Complex::to_polar`
+
+```moonbit
+pub fn Complex::to_polar(self : Complex) -> (Double, Double)
+```
+
+極座標タプル `(self.norm(), self.arg())` を返します。
+
+#### `Complex::inv`
+
+```moonbit
+pub fn Complex::inv(self : Complex) -> Complex
+```
+
+Smith 法除算により乗法逆元 $1 / z$（`Complex::one() / self`）を返します。
+
+```moonbit
+let z = @complex.Complex::new(3.0, 4.0)
+let s = z.scale(2.0) // 6 + 8i
+let c = z.conj() // 3 - 4i
+let n2 = z.norm_sq() // 25.0
+let n = z.norm() // 5.0
+let (r, theta) = z.to_polar() // (5.0, atan2(4, 3))
+let inv_z = z.inv() // 0.12 - 0.16i
+```
+
+#### `Complex::is_finite`
+
+```moonbit
+pub fn Complex::is_finite(self : Complex) -> Bool
+```
+
+実部・虚部がともに有限値（`@numeric.is_finite`）であれば `true` を返します。
+
+#### `Complex::approx_eq`
+
+```moonbit
+pub fn Complex::approx_eq(
+  self : Complex,
+  other : Complex,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+実部同士および虚部同士がそれぞれ指定の `rtol`・`atol` で `@numeric.approx_eq` を満たす場合に `true` を返します。
+
+```moonbit
+let ok = @complex.Complex::new(1.0, 2.0).approx_eq(
+  @complex.Complex::new(1.0 + 1.0e-11, 2.0),
+) // true
+```
+
+---
+
+### 指数・対数・平方根・べき乗
+
+#### `Complex::exp`
+
+```moonbit
+pub fn Complex::exp(self : Complex) -> Complex
+```
+
+複素指数関数 $e^z = e^{\text{re}}(\cos(\text{im}) + i\sin(\text{im}))$ を計算します。
+
+#### `Complex::ln`
+
+```moonbit
+pub fn Complex::ln(self : Complex) -> Complex
+```
+
+主値自然対数 $\ln(z) = \ln |z| + i\arg(z)$（$\operatorname{Im}(\ln z) \in (-\pi, \pi]$）を計算します。
+
+#### `Complex::sqrt`
+
+```moonbit
+pub fn Complex::sqrt(self : Complex) -> Complex
+```
+
+$\operatorname{Re}(\sqrt{z}) \ge 0$ の主値平方根を、オーバーフロー回避リスケーリングと桁落ち防止式で計算します。`NaN` や $\pm\infty$ に対しても標準的な極限値を返します。
+
+#### `Complex::pow`
+
+```moonbit
+pub fn Complex::pow(self : Complex, exponent : Complex) -> Complex
+```
+
+主値複素べき乗 $z^w = \exp(w \ln z)$ を計算します。$z = 0 + 0i$ のときは $w = 0 + 0i$ なら `Complex::one()`、それ以外は `Complex::zero()` を返します。
+
+#### `Complex::pow_real`
+
+```moonbit
+pub fn Complex::pow_real(self : Complex, p : Double) -> Complex
+```
+
+極座標表現を用いて実数べき乗 $z^p = |z|^p e^{i p \arg(z)}$ を直接計算します。
+
+```moonbit
+let z = @complex.Complex::new(-1.0, 0.0)
+let root = z.sqrt() // 0 + 1i
+let log_z = z.ln() // 0 + pi*i
+let cube = @complex.Complex::new(1.0, 1.0).pow_real(3.0) // -2 + 2i
+let ipow = @complex.Complex::i().pow(@complex.Complex::i()) // exp(-pi/2) + 0i
+```
+
+---
+
+### 三角関数・双曲線関数
+
+#### `Complex::sin` / `Complex::cos` / `Complex::tan`
+
+```moonbit
+pub fn Complex::sin(self : Complex) -> Complex
+pub fn Complex::cos(self : Complex) -> Complex
+pub fn Complex::tan(self : Complex) -> Complex
+```
+
+複素三角関数を計算します。
+- $\sin(a + bi) = \sin a \cosh b + i \cos a \sinh b$
+- $\cos(a + bi) = \cos a \cosh b - i \sin a \sinh b$
+- $\tan(z) = \sin(z) / \cos(z)$。$\operatorname{Im}(z) > 20$ で `0 + 1i`、$\operatorname{Im}(z) < -20$ で `0 - 1i` の漸近値を返し、`NaN` 入力では `(NaN, NaN)` を返します。
+
+#### `Complex::sinh` / `Complex::cosh` / `Complex::tanh`
+
+```moonbit
+pub fn Complex::sinh(self : Complex) -> Complex
+pub fn Complex::cosh(self : Complex) -> Complex
+pub fn Complex::tanh(self : Complex) -> Complex
+```
+
+複素双曲線関数を計算します。
+- $\sinh(a + bi) = \sinh a \cos b + i \cosh a \sin b$
+- $\cosh(a + bi) = \cosh a \cos b + i \sinh a \sin b$
+- $\tanh(z) = \sinh(z) / \cosh(z)$。$\operatorname{Re}(z) > 20$ で `1 + 0i`、$\operatorname{Re}(z) < -20$ で `-1 + 0i` の漸近値を返し、`NaN` 入力では `(NaN, NaN)` を返します。
+
+```moonbit
+let z = @complex.Complex::new(0.5, 1.2)
+let s = z.sin()
+let c = z.cos()
+let t = z.tan()
+let sh = z.sinh()
+let ch = z.cosh()
+let th = z.tanh()
+// 恒等式: sin(z)^2 + cos(z)^2 == 1
+let id_ok = (s * s + c * c).approx_eq(@complex.Complex::one()) // true
+```
+
+---
+
+### 逆三角関数
+
+#### `Complex::asin`
+
+```moonbit
+pub fn Complex::asin(self : Complex) -> Complex
+```
+
+Kahan の桁落ち回避分岐式を用いて主値逆正弦 $\arcsin(z)$ を計算します。全 4 象限および大振幅 $|z|$ において C99 `casin`・Python `cmath.asin`・NumPy `arcsin` と一致します。成分に `NaN` を含む場合は `(NaN, NaN)` を返します。
+
+#### `Complex::acos`
+
+```moonbit
+pub fn Complex::acos(self : Complex) -> Complex
+```
+
+主値逆余弦 $\arccos(z) = \frac{\pi}{2} - \arcsin(z)$ を計算します。
+
+#### `Complex::atan`
+
+```moonbit
+pub fn Complex::atan(self : Complex) -> Complex
+```
+
+主値逆正接 $\arctan(z) = \frac{i}{2}\ln\!\left(\frac{1 - iz}{1 + iz}\right)$ を計算します。
+
+```moonbit
+let z = @complex.Complex::new(1.5, -0.7)
+let a = z.asin()
+let roundtrip = a.sin().approx_eq(z) // true
+let b = z.acos()
+let c = z.atan()
+let c_ok = c.tan().approx_eq(z) // true
+```

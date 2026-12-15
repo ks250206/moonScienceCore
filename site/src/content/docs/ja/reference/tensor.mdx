@@ -1,44 +1,628 @@
 ---
-title: tensor — NDArray・ブロードキャスト・バッチ Matmul・Tensordot・Einsum
-description: ks250206/moonScienceCore/tensor の API リファレンス。任意階数 NDArray、NumPy 互換ブロードキャスト、軸操作・リダクション、バッチ N 次元 matmul、tensordot、outer、einsum 縮約。
+title: tensor — N 次元テンソル・ブロードキャスト・Einsum・ニューラルネット演算
+description: ks250206/moonScienceCore/tensor パッケージの完全 API リファレンス。連続メモリ N 次元 Tensor、NumPy 互換ブロードキャスト、タイル化転置、GEMM 高速化バッチ matmul、tensordot、多項 einsum、gather/scatter_add、活性化関数、softmax/layer_norm、損失関数、im2col conv1d/conv2d、2D プーリング。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/tensor`
 
-`tensor` パッケージ（Phase 6）は `moonScienceCore` の上に汎用階数 `NDArray`（`Tensor { shape, strides, data }`）を提供します。NumPy 互換の右揃えブロードキャスト、任意軸転置・スライス・結合、軸リダクション、バッチ $N$ 次元 `matmul`、外積 `outer`、汎用 `tensordot`、およびアインシュタイン縮約 `einsum` を備えています。
+`ks250206/moonScienceCore/tensor` は、科学技術計算・テンソル代数・深層学習向けの高性能な行優先連続 **N 次元配列（`Tensor`）** パッケージです。除算なしオドメータによる NumPy 互換 **ブロードキャスト**、32×32 キャッシュタイル化 **転置**、GEMM 高速化 **バッチ `matmul`**、**`tensordot`**、多項 **`einsum`**（自動 GEMM ルーティング＋貪欲ペア縮約）、スライス・結合・スタック、**`gather` / `scatter_add` / `where_select` / `clip`**、数値安定な **活性化関数・正規化**（`relu`, `leaky_relu`, `sigmoid`, `softplus`, `gelu`, `silu`, `tanh`, `logsumexp`, `softmax`, `log_softmax`, `layer_norm`）、**損失関数・ダイバージェンス**（`mse_loss`, `huber_loss`, `cross_entropy_loss`, `kl_divergence`）、および `im2col` + GEMM による **1D/2D 畳み込み・2D プーリング** を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit BLIS 3×4 GEMM カーネル） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64)（`@accel` 有効時は `matmul` / `einsum` / `conv1d` / `conv2d` をネイティブ BLAS で自動高速化） |
+
+## 数理・アルゴリズム仕様
+
+- **行優先連続メモリ配置**: 形状 `[d_0, d_1, ..., d_{r-1}]` のテンソルは 1 次元 `FixedArray[Double]` に C 順ストライド $s_k = \prod_{j=k+1}^{r-1} d_j$ で格納されます。0 次元スカラテンソルは `shape = []`, `strides = []`, `size() == 1` です。
+- **除算なしカーネル**: `broadcast_zip`, `where_select`, `transpose`, `slice_axis`, `concat`, 軸縮約は単位ストライド内側ループと除算なし座標オドメータを採用し、2D および末尾 2D バッチ転置には 32×32 タイル化を適用します。
+- **GEMM 高速化縮約**: `matmul`, `tensordot`, `einsum`（2 項および 3 項以上の貪欲ペア縮約）, `conv1d`, `conv2d` は `@matrix.dgemm_raw` / `@accel.dgemm_fast`（フォールバックは純粋 MoonBit BLIS 3×4）へディスパッチされます。
+- **数値安定性**: `sum` は Neumaier 補償加算を用い、`sigmoid`, `softplus`, `logsumexp`, `softmax`, `log_softmax`, `cross_entropy_loss` はオーバーフロー・アンダーフローを防ぐ最大値シフト・分岐安定式で実装されています。
 
 ## クイックスタート
 
 ```moonbit
-fn tensor_example() -> Unit raise @numeric.NumericError {
-  // ブロードキャスト [2, 3] + [1, 3] -> [2, 3]
-  let a = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-  let bias = @tensor.Tensor::new([1, 3], [10.0, 20.0, 30.0])
-  let shifted = a.add(bias)
+fn tensor_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. ブロードキャスト付きバッチ行列積: [2, 3, 4] @ [4, 2] -> [2, 3, 2]
+  let a = @tensor.Tensor::ones([2, 3, 4])
+  let b = @tensor.Tensor::full([4, 2], 0.5)
+  let c = @tensor.matmul(a, b)
 
-  // バッチ行列積: [2, 2, 3] @ [1, 3, 2] -> [2, 2, 2]
-  let ba = @tensor.Tensor::ones([2, 2, 3])
-  let bb = @tensor.Tensor::ones([1, 3, 2])
-  let bc = @tensor.matmul(ba, bb)
+  // 2. Einstein 縮約記法
+  let m1 = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  let m2 = @tensor.Tensor::new([3, 2], [1.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+  let prod = @tensor.einsum("ij,jk->ik", [m1, m2])
 
-  // tensordot による一般縮約（Frobenius ノルム二乗）
-  let frob_sq = @tensor.tensordot(a, a, [0, 1], [0, 1]).get([])
-  println("shifted[1,2] = \{shifted.get([1, 2])}, bc shape = \{bc.shape}, ||a||_F^2 = \{frob_sq}")
+  // 3. 2D 畳み込み + GELU + MaxPool + Softmax
+  let img = @tensor.Tensor::ones([1, 1, 4, 4])
+  let kernel = @tensor.Tensor::full([2, 1, 3, 3], 0.25)
+  let feat = @tensor.conv2d(img, kernel, stride=1, padding=1).gelu()
+  let pooled = @tensor.max_pool2d(feat, 2)
+  let probs = prod.softmax(1)
+
+  println("c shape=\{c.shape}, pooled shape=\{pooled.shape}, probs=\{probs.data}")
 }
 ```
 
-## リファレンス
+---
 
-| カテゴリ | メソッド / 関数 |
-| --- | --- |
-| **生成・相互変換** | `Tensor::new`, `zeros`, `ones`, `full`, `from_matrix`, `to_matrix` |
-| **形状・添字・結合** | `ndim`, `size`, `get(indices)`, `set_in_place(indices, val)`, `reshape`, `transpose(axes?)`, `squeeze`, `unsqueeze`, `slice_axis`, `concat`, `stack` |
-| **ブロードキャスト演算** | `broadcast_shape`, `broadcast_zip`, `add`, `sub`, `mul`, `div`, `map`, `approx_eq` |
-| **軸リダクション** | `sum`, `mean`, `sum_axis(axis, keepdims?)`, `mean_axis(axis, keepdims?)`, `max_argmin_axis(axis, find_min?)` |
-| **縮約演算** | `matmul(a, b)`（1D・2D・バッチ $N$ 次元）, `tensordot(a, b, axes_a, axes_b)`, `outer(a, b)`, `einsum(subscripts, operands)` |
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を持たず、失敗し得る関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `tensor` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 負の軸長、`new`/`from_fixed`/`reshape` の要素数不一致、`to_matrix` への非 2 次元テンソル、ブロードキャスト不能な形状、`matmul`/`tensordot`/`einsum`/`conv1d`/`conv2d`/`max_pool2d`/`avg_pool2d`/`concat`/`stack`/`scatter_add`/`where_select`/`mse_loss`/`huber_loss`/`cross_entropy_loss`/`kl_divergence` における次元不一致、または `logsumexp`/`softmax`/`log_softmax`/`layer_norm` の空軸。 |
+| `@numeric.InvalidInput(String)` | `concat`/`stack` への空リスト、`mean`/`mse_loss`/`huber_loss` への空テンソル、`transpose` の不正な軸置換、`einsum` の構文不正または未定義出力ラベル、`clip` の `min_val > max_val` / `NaN`、`layer_norm` の負・`NaN` の `eps`、`huber_loss` の非正 `delta`、不正な `stride`/`padding`/`kernel_size`。 |
+| `@numeric.OutOfRange(String)` | 範囲外の軸番号（`[0, ndim)`、ただし `unsqueeze`/`stack` は `[0, ndim]`）、または `max_argmin_axis` の空軸。 |
+| `@numeric.BoundsError(String)` | `get`/`set_in_place` の範囲外添字、`slice_axis` の不正区間 `[start, stop)`、`gather`/`scatter_add` の範囲外インデックス、または `cross_entropy_loss` の範囲外クラス番号。 |
+
+---
+
+## トレイト
+
+`Tensor` は `Eq` と `@debug.Debug` を derive しています。二項テンソル演算はブロードキャスト形状不一致によりエラーを送出し得るため、演算子トレイトではなくエラー送出メソッド（`add`, `sub`, `mul`, `div`）として提供されます。
+
+---
+
+## 型リファレンス
+
+### `Tensor`
+
+行優先連続バッファ `FixedArray[Double]` に裏打ちされた任意階数の倍精度テンソル（`NDArray`）です。
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Tensor {
+  shape : Array[Int]
+  strides : Array[Int]
+  data : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `shape` | `Array[Int]` | 各軸の長さ `[d_0, d_1, ..., d_{r-1}]`（0 次元スカラでは `[]`）。 |
+| `strides` | `Array[Int]` | 各軸の C 順（行優先）要素ストライド。 |
+| `data` | `FixedArray[Double]` | 総要素数 $\prod_i d_i$ の連続データ配列。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### コンストラクタ・行列相互変換
+
+#### `Tensor::new`
+
+```moonbit
+pub fn Tensor::new(
+  shape : Array[Int],
+  values : Array[Double],
+) -> Tensor raise @numeric.NumericError
+```
+
+行優先フラット配列 `values` から指定 `shape` の `Tensor` を生成します。
+
+- **送出エラー:** 負の軸長または `values.length() != product(shape)` で `@numeric.InvalidDimension`。
+
+```moonbit
+let t = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+```
+
+#### `Tensor::from_fixed`
+
+```moonbit
+pub fn Tensor::from_fixed(
+  shape : Array[Int],
+  data : FixedArray[Double],
+) -> Tensor raise @numeric.NumericError
+```
+
+`FixedArray[Double]` を防御的コピーして指定 `shape` の `Tensor` を生成します。
+
+- **送出エラー:** 負の軸長または `data.length() != product(shape)` で `@numeric.InvalidDimension`。
+
+#### `Tensor::zeros` / `Tensor::ones` / `Tensor::full`
+
+```moonbit
+pub fn Tensor::zeros(shape : Array[Int]) -> Tensor raise @numeric.NumericError
+pub fn Tensor::ones(shape : Array[Int]) -> Tensor raise @numeric.NumericError
+pub fn Tensor::full(shape : Array[Int], val : Double) -> Tensor raise @numeric.NumericError
+```
+
+全要素が `0.0`、`1.0`、または任意定数 `val` のテンソルを生成します。
+
+- **送出エラー:** 負の軸長で `@numeric.InvalidDimension`。
+
+#### `Tensor::from_matrix` / `Tensor::to_matrix`
+
+```moonbit
+pub fn Tensor::from_matrix(m : @matrix.Matrix) -> Tensor
+pub fn Tensor::to_matrix(self : Tensor) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+2 次元 `@matrix.Matrix` と階数 2 の `Tensor` を相互変換します（内部バッファをコピー）。
+
+- **送出エラー:** `to_matrix` は `self.ndim() != 2` で `@numeric.InvalidDimension`。
+
+```moonbit
+let m = @matrix.Matrix::identity(3)
+let t = @tensor.Tensor::from_matrix(m)
+let back = t.to_matrix()
+```
+
+---
+
+### メタデータ・要素アクセス・近似比較
+
+#### `Tensor::ndim` / `Tensor::size`
+
+```moonbit
+pub fn Tensor::ndim(self : Tensor) -> Int
+pub fn Tensor::size(self : Tensor) -> Int
+```
+
+階数（`shape.length()`）および総要素数（`data.length()`）を返します。
+
+#### `Tensor::get` / `Tensor::set_in_place`
+
+```moonbit
+pub fn Tensor::get(self : Tensor, indices : Array[Int]) -> Double raise @numeric.NumericError
+pub fn Tensor::set_in_place(self : Tensor, indices : Array[Int], val : Double) -> Unit raise @numeric.NumericError
+```
+
+多次元添字 `indices` の要素を取得または in-place 更新します。
+
+- **送出エラー:** 添字個数不一致で `@numeric.InvalidDimension`、範囲外添字で `@numeric.BoundsError`。
+
+#### `Tensor::approx_eq`
+
+```moonbit
+pub fn Tensor::approx_eq(
+  self : Tensor,
+  other : Tensor,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+形状が一致し、全要素が `@numeric.approx_eq(a, b, rtol~, atol~)` を満たす場合に `true` を返します。
+
+---
+
+### 形状操作・スライス・結合・スタック
+
+#### `Tensor::reshape`
+
+```moonbit
+pub fn Tensor::reshape(
+  self : Tensor,
+  new_shape : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+行優先順を保ったまま `new_shape` に変形した新しいテンソルを返します。
+
+- **送出エラー:** 負の軸長または要素数不一致で `@numeric.InvalidDimension`。
+
+#### `Tensor::transpose`
+
+```moonbit
+pub fn Tensor::transpose(
+  self : Tensor,
+  axes? : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+指定順列 `axes`（省略時は全軸反転）に従って軸を置換します。恒等置換・2D・末尾 2D バッチ転置には 32×32 キャッシュタイル化高速パスが適用されます。
+
+- **送出エラー:** `axes.length() != ndim` で `@numeric.InvalidDimension`、不正置換で `@numeric.InvalidInput`。
+
+#### `Tensor::squeeze` / `Tensor::unsqueeze`
+
+```moonbit
+pub fn Tensor::squeeze(self : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::unsqueeze(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+```
+
+`squeeze` は長さ `1` の軸をすべて除去し、`unsqueeze` は位置 `axis`（`[0, ndim]`）に長さ `1` の軸を挿入します。
+
+- **送出エラー:** `unsqueeze` は `axis < 0 || axis > ndim` で `@numeric.OutOfRange`。
+
+#### `Tensor::slice_axis`
+
+```moonbit
+pub fn Tensor::slice_axis(
+  self : Tensor,
+  axis : Int,
+  start : Int,
+  stop : Int,
+) -> Tensor raise @numeric.NumericError
+```
+
+`axis` に沿った半開区間 `[start, stop)` の部分テンソルを切り出します。
+
+- **送出エラー:** 不正 `axis` で `@numeric.OutOfRange`、`start < 0 || stop > shape[axis] || start > stop` で `@numeric.BoundsError`。
+
+#### `concat` / `stack`
+
+```moonbit
+pub fn concat(tensors : Array[Tensor], axis : Int) -> Tensor raise @numeric.NumericError
+pub fn stack(tensors : Array[Tensor], axis : Int) -> Tensor raise @numeric.NumericError
+```
+
+- `concat`: 既存の軸 `axis` に沿って連結します（他の全軸長が一致している必要があります）。
+- `stack`: 同一形状のテンソル群を新規挿入軸 `axis`（`[0, ndim]`）に沿って積み重ねます。
+
+```moonbit
+let a = @tensor.Tensor::ones([2, 3])
+let b = @tensor.Tensor::zeros([2, 3])
+let cat = @tensor.concat([a, b], 0)   // 形状 [4, 3]
+let stk = @tensor.stack([a, b], 0)    // 形状 [2, 2, 3]
+```
+
+---
+
+### ブロードキャスト・要素別演算・マスク・インデキシング
+
+#### `broadcast_shape`
+
+```moonbit
+pub fn broadcast_shape(
+  a : Array[Int],
+  b : Array[Int],
+) -> Array[Int] raise @numeric.NumericError
+```
+
+2 つの形状 `a`, `b` の右揃え NumPy 互換ブロードキャスト結果形状を計算します。
+
+- **送出エラー:** 対応軸が異なりどちらも `1` でない場合 `@numeric.InvalidDimension`。
+
+#### `Tensor::broadcast_zip`
+
+```moonbit
+pub fn Tensor::broadcast_zip(
+  self : Tensor,
+  other : Tensor,
+  op : (Double, Double) -> Double,
+) -> Tensor raise @numeric.NumericError
+```
+
+完全な NumPy ブロードキャストのもとで任意の二項関数 `op` を要素別適用します。
+
+#### `Tensor::add` / `Tensor::sub` / `Tensor::mul` / `Tensor::div`
+
+```moonbit
+pub fn Tensor::add(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::sub(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::mul(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::div(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+同形状高速パスと自動 NumPy ブロードキャスト対応の要素別四則演算です。
+
+#### `Tensor::map`
+
+```moonbit
+pub fn Tensor::map(self : Tensor, f : (Double) -> Double) -> Tensor
+```
+
+単項関数 `f` を全要素へ適用し、同形状の新しいテンソルを返します。
+
+#### `Tensor::clip`
+
+```moonbit
+pub fn Tensor::clip(
+  self : Tensor,
+  min_val : Double,
+  max_val : Double,
+) -> Tensor raise @numeric.NumericError
+```
+
+全要素を区間 `[min_val, max_val]` にクランプします。
+
+- **送出エラー:** `min_val > max_val` または `NaN` の場合 `@numeric.InvalidInput`。
+
+#### `where_select`
+
+```moonbit
+pub fn where_select(
+  mask : Array[Bool],
+  a : Tensor,
+  b : Tensor,
+) -> Tensor raise @numeric.NumericError
+```
+
+`mask[i]` が `true` の位置では `a[i]`、`false` の位置では `b[i]` を選択して新しいテンソルを返します。`a` と `b` の NumPy ブロードキャストに対応します（`mask.length()` はブロードキャスト後の総要素数と一致する必要があります）。
+
+- **送出エラー:** ブロードキャスト不能または `mask.length()` 不一致で `@numeric.InvalidDimension`。
+
+#### `Tensor::gather`
+
+```moonbit
+pub fn Tensor::gather(
+  self : Tensor,
+  axis : Int,
+  indices : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+`axis` に沿って `indices` で指定されたスライスを抽出し、`axis` 長が `indices.length()` の新しいテンソルを返します。
+
+- **送出エラー:** 不正 `axis` で `@numeric.OutOfRange`、範囲外添字で `@numeric.BoundsError`。
+
+#### `Tensor::scatter_add`
+
+```moonbit
+pub fn Tensor::scatter_add(
+  self : Tensor,
+  axis : Int,
+  indices : Array[Int],
+  updates : Tensor,
+) -> Tensor raise @numeric.NumericError
+```
+
+`self` のコピーに対し、`axis` の位置 `indices` へ `updates` の対応スライスを加算累積したテンソルを返します。重複インデックスも安全に加算されます。
+
+- **送出エラー:** 不正 `axis` で `@numeric.OutOfRange`、`updates` 形状不一致で `@numeric.InvalidDimension`、範囲外添字で `@numeric.BoundsError`。
+
+```moonbit
+let base = @tensor.Tensor::zeros([4, 2])
+let upd = @tensor.Tensor::ones([3, 2])
+let out = base.scatter_add(0, [1, 3, 1], upd) // 行 1 が [2.0, 2.0]、行 3 が [1.0, 1.0]
+```
+
+---
+
+### 縮約演算
+
+#### `Tensor::sum` / `Tensor::mean`
+
+```moonbit
+pub fn Tensor::sum(self : Tensor) -> Double
+pub fn Tensor::mean(self : Tensor) -> Double raise @numeric.NumericError
+```
+
+Neumaier 補償加算による全要素総和および算術平均（`mean` は空テンソルで `@numeric.InvalidInput` を送出）。
+
+#### `Tensor::sum_axis` / `Tensor::mean_axis`
+
+```moonbit
+pub fn Tensor::sum_axis(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+
+pub fn Tensor::mean_axis(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+```
+
+単位ストライド 3 重ループによる軸総和・軸平均（`mean_axis` は追加配列を確保せず in-place スケーリング）。
+
+- **送出エラー:** `axis < 0 || axis >= ndim` で `@numeric.OutOfRange`。
+
+#### `Tensor::max_argmin_axis`
+
+```moonbit
+pub fn Tensor::max_argmin_axis(
+  self : Tensor,
+  axis : Int,
+  find_min? : Bool = false,
+) -> (Tensor, Array[Int]) raise @numeric.NumericError
+```
+
+`axis` に沿った最大値と argmax 添字の組 `(values, indices)` を返します（`find_min=true` の場合は最小値と argmin）。
+
+- **送出エラー:** `axis` 範囲外または `shape[axis] == 0` で `@numeric.OutOfRange`。
+
+#### `Tensor::logsumexp`
+
+```moonbit
+pub fn Tensor::logsumexp(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+```
+
+最大値シフトにより数値安定化した $\ln \sum_k \exp(x_k)$ を `axis` に沿って計算します。
+
+- **送出エラー:** 不正 `axis` で `@numeric.OutOfRange`、空軸で `@numeric.InvalidDimension`。
+
+---
+
+### テンソル縮約・Einstein 縮約記法
+
+#### `matmul`
+
+```moonbit
+pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+先頭バッチ次元のブロードキャストに対応した N 次元バッチ行列積 `[..., M, K] @ [..., K, N] -> [..., M, N]` および 1 次元内積 `[K] @ [K] -> []`（スカラテンソル）を計算します。内部で `@matrix.dgemm_raw` / `@accel.dgemm_fast` を呼び出します。
+
+- **送出エラー:** 階数・内側次元・バッチブロードキャスト不一致で `@numeric.InvalidDimension`。
+
+#### `tensordot`
+
+```moonbit
+pub fn tensordot(
+  a : Tensor,
+  b : Tensor,
+  axes_a : Array[Int],
+  axes_b : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+`a` の軸列 `axes_a` と `b` の軸列 `axes_b` を対応付けて縮約します。不要な転置を省きゼロコピー reshape + 高速 GEMM で計算します。
+
+- **送出エラー:** `axes_a` と `axes_b` の長さ不一致または縮約軸長不一致で `@numeric.InvalidDimension`。
+
+#### `outer`
+
+```moonbit
+pub fn outer(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+一般テンソル外積（`tensordot(a, b, [], [])`）を計算し、形状 `a.shape + b.shape` のテンソルを返します。
+
+#### `einsum`
+
+```moonbit
+pub fn einsum(
+  subscripts : String,
+  operands : Array[Tensor],
+) -> Tensor raise @numeric.NumericError
+```
+
+明示出力型（`'->'` 必須）の Einstein 縮約記法です。転置（`"ij->ji"`）、トレース（`"ii->"`）、対角抽出（`"ii->i"`）、内積・外積・アダマール積（`"ij,ij->"`, `"i,j->ij"`, `"ij,ij->ij"`）、バッチ行列積（`"bij,bjk->bik"`）、および多項縮約（`"ij,jk,kl->il"`）に対応します。2 項縮約は自動的にバッチ GEMM へルーティングされ、3 項以上は貪欲ペア順序最適化を行い、対角・トレースを含む式は除算なしオドメータで評価します。
+
+- **送出エラー:** `'->'` 欠落・オペランド個数不一致・未定義出力ラベルで `@numeric.InvalidInput`、階数・ラベル次元不一致で `@numeric.InvalidDimension`。
+
+```moonbit
+let tr = @tensor.einsum("ii->", [mat])
+let chain = @tensor.einsum("ij,jk,kl->il", [a, b, c])
+```
+
+---
+
+### ニューラルネットワーク活性化関数・正規化
+
+```moonbit
+pub fn Tensor::relu(self : Tensor) -> Tensor
+pub fn Tensor::leaky_relu(self : Tensor, alpha? : Double = 0.01) -> Tensor
+pub fn Tensor::sigmoid(self : Tensor) -> Tensor
+pub fn Tensor::softplus(self : Tensor, beta? : Double = 1.0) -> Tensor raise @numeric.NumericError
+pub fn Tensor::gelu(self : Tensor) -> Tensor
+pub fn Tensor::silu(self : Tensor) -> Tensor
+pub fn Tensor::tanh(self : Tensor) -> Tensor
+pub fn Tensor::softmax(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+pub fn Tensor::log_softmax(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+pub fn Tensor::layer_norm(self : Tensor, axis : Int, eps? : Double = 1.0e-5) -> Tensor raise @numeric.NumericError
+```
+
+- `relu`: $\max(0, x)$。
+- `leaky_relu`: $x > 0$ で $x$、それ以外で $\alpha x$。
+- `sigmoid`: オーバーフロー耐性 $1 / (1 + e^{-x})$。
+- `softplus`: オーバーフロー耐性 $\frac{1}{\beta}\ln(1 + e^{\beta x})$。
+- `gelu`: 厳密ガウス誤差線形単位 $\frac{1}{2} x \bigl(1 + \operatorname{erf}(x/\sqrt{2})\bigr)$。
+- `silu`: Swish 活性化 $x \cdot \sigma(x)$。
+- `tanh`: 双曲線正接 $\tanh(x)$。
+- `softmax` / `log_softmax`: 最大値シフト付き確率・対数確率正規化（不正 `axis` で `@numeric.OutOfRange`、空軸で `@numeric.InvalidDimension`）。
+- `layer_norm`: `axis` に沿った $(x - \mu) / \sqrt{\sigma^2 + \varepsilon}$ 正規化（不正 `axis`・空軸・負または `NaN` の `eps` でエラー送出）。
+
+---
+
+### 損失関数・ダイバージェンス
+
+#### `mse_loss`
+
+```moonbit
+pub fn mse_loss(pred : Tensor, target : Tensor) -> Double raise @numeric.NumericError
+```
+
+平均二乗誤差 $\frac{1}{N}\sum_{i=1}^N (p_i - t_i)^2$。形状不一致で `@numeric.InvalidDimension`、空テンソルで `@numeric.InvalidInput` を送出します。
+
+#### `huber_loss`
+
+```moonbit
+pub fn huber_loss(
+  pred : Tensor,
+  target : Tensor,
+  delta? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+$\lvert d \rvert \le \delta$ で $\frac{1}{2}d^2$、それ以外で $\delta(\lvert d \rvert - \frac{1}{2}\delta)$ を平均する Huber（smooth L1）損失です。形状不一致で `@numeric.InvalidDimension`、`delta <= 0`・`NaN`・空テンソルで `@numeric.InvalidInput` を送出します。
+
+#### `cross_entropy_loss`
+
+```moonbit
+pub fn cross_entropy_loss(
+  logits : Tensor,
+  targets : Array[Int],
+) -> Double raise @numeric.NumericError
+```
+
+2 次元 `logits`（`[batch, num_classes]`）とクラス番号 `targets`（長さ `batch`）に対する平均負対数尤度を `log_softmax(1)` 経由で安定計算します。次元不正で `@numeric.InvalidDimension`、範囲外クラス番号で `@numeric.BoundsError` を送出します。
+
+#### `kl_divergence`
+
+```moonbit
+pub fn kl_divergence(
+  log_p : Tensor,
+  log_q : Tensor,
+) -> Double raise @numeric.NumericError
+```
+
+同形状の対数確率テンソル間の Kullback–Leibler ダイバージェンス $D_{\text{KL}}(P \parallel Q) = \sum_i e^{\ln p_i} (\ln p_i - \ln q_i)$ を計算します（確率 0 の項は安全にスキップ）。形状不一致で `@numeric.InvalidDimension` を送出します。
+
+---
+
+### 畳み込み・空間プーリング
+
+#### `conv1d`
+
+```moonbit
+pub fn conv1d(
+  input : Tensor,
+  weight : Tensor,
+  bias? : Tensor,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> Tensor raise @numeric.NumericError
+```
+
+`im2col` + `@matrix.dgemm_raw` による 1 次元相互相関／畳み込みです。
+- `input`: `[N, C_in, L]`
+- `weight`: `[C_out, C_in, K]`
+- `bias`（任意）: `[C_out]`
+- **返り値:** `[N, C_out, L_out]`（$L_{\text{out}} = \lfloor (L + 2\cdot\text{padding} - K) / \text{stride} \rfloor + 1$）。
+
+#### `conv2d`
+
+```moonbit
+pub fn conv2d(
+  input : Tensor,
+  weight : Tensor,
+  bias? : Tensor,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> Tensor raise @numeric.NumericError
+```
+
+`im2col` + `@matrix.dgemm_raw` による 2 次元相互相関／畳み込みです。
+- `input`: `[N, C_in, H, W]`
+- `weight`: `[C_out, C_in, KH, KW]`
+- `bias`（任意）: `[C_out]`
+- **返り値:** `[N, C_out, H_out, W_out]`。
+
+#### `max_pool2d` / `avg_pool2d`
+
+```moonbit
+pub fn max_pool2d(
+  input : Tensor,
+  kernel_size : Int,
+  stride? : Int,
+) -> Tensor raise @numeric.NumericError
+
+pub fn avg_pool2d(
+  input : Tensor,
+  kernel_size : Int,
+  stride? : Int,
+) -> Tensor raise @numeric.NumericError
+```
+
+`[N, C, H, W]` 入力に対する正方形窓 `kernel_size`・ステップ `stride`（省略時は `kernel_size`）の 2D 最大／平均プーリングです。返り値形状は `[N, C, H_out, W_out]`（$H_{\text{out}} = \lfloor(H - K)/S\rfloor + 1$）。
+
+- **送出エラー:** `input` が 4D でないか空間サイズが `kernel_size` 未満の場合 `@numeric.InvalidDimension`、`kernel_size <= 0` または `stride <= 0` で `@numeric.InvalidInput`。

@@ -1,48 +1,632 @@
 ---
-title: matrix — Mat3・密行列・ゼロコピー View
-description: ks250206/moonScienceCore/matrix の API リファレンス。スタック指向 3x3 Mat3、連続メモリ行優先 Matrix、メモリ明示確保 mat_mul_into、ゼロコピー MatrixView。
+title: matrix — Mat3・密行列・MatrixView・複素行列
+description: ks250206/moonScienceCore/matrix パッケージの完全 API リファレンス。3x3 行列 Mat3、行優先密行列 Matrix、ゼロコピー部分行列 MatrixView、SoA 複素行列 ComplexMatrix、および BLIS 型パック DGEMM カーネル。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/matrix`
 
-`matrix` パッケージは、結晶格子行列や 3D 回転行列向けのゼロヒープ確保 3×3 型 `Mat3`、連続メモリ行優先の密行列 `Matrix { rows, cols, data : FixedArray[Double] }`、および部分行列へのゼロコピー参照 `MatrixView` を提供します。
+`ks250206/moonScienceCore/matrix` は、`moonScienceCore` 全体で使用される密行列型と高性能行列積カーネルを提供します。
+- **`Mat3`**: 演算子オーバーロード（`+`, `-`, `*`, 単項 `-`）、閉形式余因子逆行列・行列式・3 次連立方程式解法を備えた軽量 3×3 行列（3D 変換・結晶格子計算に最適）。
+- **`Matrix`**: 連続 `FixedArray[Double]` ベースの行優先密実数行列。32×32 キャッシュタイリング転置、4 行展開行列ベクトル積、および BLIS 型パック 3×4 DGEMM（`dgemm_raw`、`@accel` 有効時はネイティブ高速化）を備えています。
+- **`MatrixView`**: 既存の `Matrix` に対するゼロコピー・ストライド付き読み取り専用部分行列ビュー。
+- **`ComplexMatrix`**: 実部・虚部を独立配列に格納する Structure-of-Arrays（SoA）型密複素行列。一時行列ゼロの 4 回実数 `dgemm_raw` で複素行列積を高速実行します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit BLIS GEMM） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64)（任意で `@accel` BLAS 高速化） |
+
+## 数理・アルゴリズム概要
+
+- **純粋 MoonBit BLIS 型 GEMM（`dgemm_pure_offset`）:** 行優先バッファ上で $C \leftarrow \alpha A B + \beta C$ を計算します。マクロタイリング（$m_c = 48$, $k_c = 64$, $n_c = 64$）、4 列幅の連続 `B` マイクロパネルパッキング、および 16 レジスタ環境でスピルを起こさない 3×4 レジスタ常駐マイクロカーネル（12 アキュムレータ）を使用し、$m, n, k \le 4$ ではゼロアロケーション高速パスへ分岐します。`a`・`b` と `c` のエイリアシングも防御的コピーで安全に処理します。
+- **ネイティブ高速化ディスパッチ（`dgemm_raw`）:** `@accel.is_enabled()` かつ $m \cdot n \cdot k \ge 2048$ の場合に `@accel.dgemm_fast` へ自動ディスパッチし、それ以外は `dgemm_pure_offset` にフォールバックします。
+- **SoA 複素行列積（`ComplexMatrix::mat_mul`）:** $A = A_r + i A_i$, $B = B_r + i B_i$ に対し
+  $$
+  \operatorname{Re}(AB) = A_r B_r - A_i B_i, \qquad \operatorname{Im}(AB) = A_r B_i + A_i B_r
+  $$
+  を出力 `re`・`im` バッファへ直接 4 回の `dgemm_raw` で累積します（一時行列割り当てなし）。
+- **キャッシュタイリング転置・エルミート随伴:** `Matrix::transpose`・`ComplexMatrix::transpose`・`ComplexMatrix::adjoint` は 32×32 ブロック単位で転置を行います。
+- **オーバーフロー安全なノルム:** `Matrix::frobenius_norm` は LAPACK 式動的リスケーリング、`ComplexMatrix::frobenius_norm` は最大絶対成分による事前リスケーリングを行います。
 
 ## クイックスタート
 
 ```moonbit
-fn matrix_example() -> Unit raise @numeric.NumericError {
+fn matrix_demo() -> Unit raise @numeric.NumericError {
+  // 1. Mat3 による 3x3 連立一次方程式の求解
+  let m3 = @matrix.Mat3::new(2.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0)
+  let x3 = m3.solve(@vector.Vec3::new(1.0, 2.0, 3.0))
+
+  // 2. 密行列積とゼロコピー部分行列ビュー
   let a = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-  let b = @matrix.Matrix::from_rows([[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]])
-  let c = a.mat_mul(b) // 2x2 [[58, 64], [139, 154]]
-  let view = a.view(0, 1, 2, 2) // ゼロコピー部分行列 View
-  println("c[0,0] = \{c.get(0, 0)}, view[1,1] = \{view.get(1, 1)}")
+  let b = a.transpose()
+  let gram = a.mat_mul(b) // 2x2 対称行列
+  let v = gram.view(0, 0, 2, 1) // 第 1 列のゼロコピービュー
+
+  // 3. 複素エルミート行列（パウリ Y 行列）
+  let py = @matrix.ComplexMatrix::from_rows([
+    [@complex.Complex::zero(), @complex.Complex::from_imag(-1.0)],
+    [@complex.Complex::from_imag(1.0), @complex.Complex::zero()],
+  ])
+  let is_h = py.is_hermitian() // true
+  let sq = py.mat_mul(py) // 単位行列 I_2
+
+  println("x3=\{x3}, gram[0,0]=\{v.get(0, 0)}, hermitian=\{is_h}, tr(Y^2)=\{sq.trace()}")
 }
 ```
 
 ---
 
-## 型・メソッド一覧
+## 定数・エラー型
 
-| 型 | 主なメソッド | 説明 |
-| --- | --- | --- |
-| **`Mat3`** | `new`, `zero`, `identity`, `diag`, `from_rows`, `from_cols`, `row`, `col`, `Add`/`Sub`/`Neg`/`Mul`, `scale`, `transpose`, `trace`, `det`, `inv`, `mul_vec3`, `solve`, `frobenius_norm`, `to_matrix`, `approx_eq` | 9 スカラーフィールドの 3×3 行列（余因子逆行列・3×3 連立一次方程式を高速処理） |
-| **`Matrix`** | `new`, `from_fixed`, `from_rows`, `zeros`, `ones`, `identity`, `diag`, `from_fn`, `shape`, `get`, `with_set`, `set_in_place`, `get_row`, `get_col`, `transpose`, `add`, `sub`, `Neg`, `scale`, `mat_mul`, `mat_mul_into`, `mat_vec`, `mul_vector`, `trace`, `frobenius_norm`, `norm_1`, `norm_inf`, `is_symmetric`, `view`, `approx_eq` | 行優先密行列（`ikj` キャッシュ効率乗算・メモリ再利用 `mat_mul_into` 対応） |
-| **`MatrixView`** | `rows`, `cols`, `get`, `subview`, `to_matrix` | 親配列を共有するストライド付きゼロコピー読み取りビュー |
+本パッケージは独自の定数・エラー型を定義せず、`@numeric.NumericError` を送出します。
+- `InvalidDimension`: 負の次元、形状不一致、不揃い行、`dgemm_*` のバッファ不足、非正方行列への `trace`、`ComplexMatrix::zeros` での $2^{28}$ 要素超過。
+- `BoundsError`: `Mat3`・`Matrix`・`MatrixView` での範囲外インデックス。
+- `OutOfRange`: `ComplexMatrix::get` / `ComplexMatrix::set` での範囲外インデックス。
+- `SingularMatrix`: `Mat3::inv` / `Mat3::solve` で $|\det(A)| \le 10^{-30}$ の場合。
 
 ---
 
-## 複素行列 `ComplexMatrix`（`v0.2.0`）
+## 型リファレンス
 
-`ComplexMatrix` は実部・虚部を Structure-of-Arrays (`re`, `im`) で保持し、複素線形代数・ハミルトニアン計算・インピーダンス解析を高速実行します。
+### `Mat3`
 
-| カテゴリ | メソッド |
-| --- | --- |
-| **生成** | `ComplexMatrix::zeros`, `identity`, `from_real`, `from_real_imag`, `from_rows`, `copy` |
-| **要素アクセス** | `rows`, `cols`, `get`, `set`, `unsafe_get_re`, `unsafe_get_im`, `unsafe_set_parts`, `real_part`, `imag_part` |
-| **演算** | `add`, `sub`, `scale`, `scale_real`, `conj`, `transpose`, `adjoint`（$A^H$）, `mat_mul`, `mat_vec`, `frobenius_norm`, `trace`, `is_hermitian(tol?)` |
+行優先の 9 フィールドで構成されたスタックフレンドリーな 3×3 実数行列です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Mat3 {
+  m00 : Double
+  m01 : Double
+  m02 : Double
+  m10 : Double
+  m11 : Double
+  m12 : Double
+  m20 : Double
+  m21 : Double
+  m22 : Double
+}
+pub impl Add for Mat3
+pub impl Sub for Mat3
+pub impl Neg for Mat3
+pub impl Mul for Mat3
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `m00`, `m01`, `m02` | `Double` | 第 0 行の要素 $A_{00}, A_{01}, A_{02}$。 |
+| `m10`, `m11`, `m12` | `Double` | 第 1 行の要素 $A_{10}, A_{11}, A_{12}$。 |
+| `m20`, `m21`, `m22` | `Double` | 第 2 行の要素 $A_{20}, A_{21}, A_{22}$。 |
+
+実装演算子・トレイト: `Add`（`+`）、`Sub`（`-`）、`Neg`（単項 `-`）、`Mul`（`*`・3×3 行列積）、`Eq`、`@debug.Debug`。
+
+### `Matrix`
+
+連続行優先バッファ（`data[r * cols + c]`）に格納された任意サイズの密実数行列です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct Matrix {
+  rows : Int
+  cols : Int
+  data : FixedArray[Double]
+}
+pub impl Neg for Matrix
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `rows` | `Int` | 行数 $m \ge 0$。 |
+| `cols` | `Int` | 列数 $n \ge 0$。 |
+| `data` | `FixedArray[Double]` | 長さ `rows * cols` の連続行優先バッファ。 |
+
+実装演算子・トレイト: `Neg`（単項 `-`）、`Eq`、`@debug.Debug`。
+
+### `MatrixView`
+
+`Matrix` の矩形部分領域を参照するゼロコピー・ストライド付き読み取り専用ビューです。
+
+```moonbit
+pub struct MatrixView {
+  row_offset : Int
+  col_offset : Int
+  rows : Int
+  cols : Int
+  stride : Int
+  data : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `row_offset` | `Int` | 親バッファ上の開始行インデックス。 |
+| `col_offset` | `Int` | 親バッファ上の開始列インデックス。 |
+| `rows` | `Int` | ビューの行数。 |
+| `cols` | `Int` | ビューの列数。 |
+| `stride` | `Int` | 行ストライド（親行列の列数）。 |
+| `data` | `FixedArray[Double]` | 親行列と共有される連続配列（親をインプレース変更するとビューにも反映されます）。 |
+
+### `ComplexMatrix`
+
+Structure-of-Arrays（`re`, `im`）形式の行優先連続配列に格納された密複素行列です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexMatrix {
+  rows : Int
+  cols : Int
+  re : FixedArray[Double]
+  im : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `rows` | `Int` | 行数（$> 0$）。 |
+| `cols` | `Int` | 列数（$> 0$）。 |
+| `re` | `FixedArray[Double]` | 行優先の実部バッファ。 |
+| `im` | `FixedArray[Double]` | 行優先の虚部バッファ。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 低レベル GEMM カーネル
+
+#### `dgemm_pure_offset`
+
+```moonbit
+pub fn dgemm_pure_offset(
+  m : Int,
+  n : Int,
+  k_dim : Int,
+  alpha : Double,
+  a : FixedArray[Double],
+  off_a : Int,
+  b : FixedArray[Double],
+  off_b : Int,
+  beta : Double,
+  c : FixedArray[Double],
+  off_c : Int,
+) -> Unit raise @numeric.NumericError
+```
+
+オフセット付き行優先バッファ上で `C[off_c..] = alpha * A[off_a..] * B[off_b..] + beta * C[off_c..]`（`A`: `m × k_dim`, `B`: `k_dim × n`, `C`: `m × n`）を計算する純粋 MoonBit BLIS 型パック 3×4 GEMM です。`a` や `b` が `c` と同一バッファの場合も安全に処理します。負の次元・オフセットやバッファ長不足で `@numeric.InvalidDimension` を送出します。
+
+#### `dgemm_raw`
+
+```moonbit
+pub fn dgemm_raw(
+  m : Int,
+  n : Int,
+  k_dim : Int,
+  alpha : Double,
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  beta : Double,
+  c : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+オフセット `0` の行優先 `FixedArray[Double]` 上で `C = alpha * A * B + beta * C` を計算します。`@accel.is_enabled()` かつ `m * n * k_dim >= 2048` なら `@accel.dgemm_fast` を呼び出し、それ以外は `dgemm_pure_offset` を実行します。負次元またはバッファ不足で `@numeric.InvalidDimension` を送出します。
+
+#### `mat_mul_accum_raw`
+
+```moonbit
+pub fn mat_mul_accum_raw(
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  c : FixedArray[Double],
+  m : Int,
+  k_dim : Int,
+  n : Int,
+) -> Unit raise @numeric.NumericError
+```
+
+`C += A * B` を累積するラッパー関数（`dgemm_raw(m, n, k_dim, 1.0, a, b, 1.0, c)`）です。引数順 `(m, k_dim, n)` に注意してください。
+
+```moonbit
+let a : FixedArray[Double] = [1.0, 2.0, 3.0, 4.0]
+let b : FixedArray[Double] = [5.0, 6.0, 7.0, 8.0]
+let c = FixedArray::make(4, 0.0)
+@matrix.dgemm_raw(2, 2, 2, 1.0, a, b, 0.0, c) // c = [19, 22, 43, 50]
+@matrix.mat_mul_accum_raw(a, b, c, 2, 2, 2) // c = [38, 44, 86, 100]
+```
+
+---
+
+### `Mat3` メソッド
+
+#### `Mat3::new` / `Mat3::zero` / `Mat3::identity` / `Mat3::diag`
+
+```moonbit
+pub fn Mat3::new(
+  m00 : Double, m01 : Double, m02 : Double,
+  m10 : Double, m11 : Double, m12 : Double,
+  m20 : Double, m21 : Double, m22 : Double,
+) -> Mat3
+pub fn Mat3::zero() -> Mat3
+pub fn Mat3::identity() -> Mat3
+pub fn Mat3::diag(d0 : Double, d1 : Double, d2 : Double) -> Mat3
+```
+
+9 成分指定、零行列、単位行列 $I_3$、対角行列 $\operatorname{diag}(d_0, d_1, d_2)$ を生成します。
+
+#### `Mat3::from_rows` / `Mat3::from_cols` / `Mat3::row` / `Mat3::col`
+
+```moonbit
+pub fn Mat3::from_rows(r0 : @vector.Vec3, r1 : @vector.Vec3, r2 : @vector.Vec3) -> Mat3
+pub fn Mat3::from_cols(c0 : @vector.Vec3, c1 : @vector.Vec3, c2 : @vector.Vec3) -> Mat3
+pub fn Mat3::row(self : Mat3, r : Int) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Mat3::col(self : Mat3, c : Int) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+3 本の行または列ベクトル（`@vector.Vec3`）から `Mat3` を生成し、また `r` 行目・`c` 列目を取得します。`row`・`col` は `[0, 3)` 範囲外で `@numeric.BoundsError` を送出します。
+
+#### `Mat3::scale` / `Mat3::transpose` / `Mat3::trace` / `Mat3::det`
+
+```moonbit
+pub fn Mat3::scale(self : Mat3, s : Double) -> Mat3
+pub fn Mat3::transpose(self : Mat3) -> Mat3
+pub fn Mat3::trace(self : Mat3) -> Double
+pub fn Mat3::det(self : Mat3) -> Double
+```
+
+スカラー倍 $s A$、転置 $A^T$、トレース $m_{00} + m_{11} + m_{22}$、および厳密行列式 $\det(A)$。
+
+#### `Mat3::inv` / `Mat3::mul_vec3` / `Mat3::solve`
+
+```moonbit
+pub fn Mat3::inv(self : Mat3) -> Mat3 raise @numeric.NumericError
+pub fn Mat3::mul_vec3(self : Mat3, v : @vector.Vec3) -> @vector.Vec3
+pub fn Mat3::solve(self : Mat3, b : @vector.Vec3) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+- `inv`: 余因子行列による閉形式逆行列 $A^{-1}$。$|\det(A)| \le 10^{-30}$ で `@numeric.SingularMatrix` を送出します。
+- `mul_vec3`: 行列ベクトル積 $A v$。
+- `solve`: $A x = b$ の解 `self.inv().mul_vec3(b)`。特異行列で `@numeric.SingularMatrix` を送出します。
+
+#### `Mat3::frobenius_norm` / `Mat3::to_matrix` / `Mat3::approx_eq`
+
+```moonbit
+pub fn Mat3::frobenius_norm(self : Mat3) -> Double
+pub fn Mat3::to_matrix(self : Mat3) -> Matrix
+pub fn Mat3::approx_eq(
+  self : Mat3,
+  other : Mat3,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+フロベニウスノルム $\sqrt{\sum_{i,j} m_{ij}^2}$、3×3 の `Matrix` への変換、および要素ごとの許容誤差比較。
+
+```moonbit
+let d = @matrix.Mat3::diag(2.0, 4.0, 5.0)
+let inv_d = d.inv() // diag(0.5, 0.25, 0.2)
+let prod = d * inv_d // 単位行列
+let ok = prod.approx_eq(@matrix.Mat3::identity()) // true
+```
+
+---
+
+### `Matrix` コンストラクタ
+
+#### `Matrix::new` / `Matrix::from_fixed` / `Matrix::from_rows`
+
+```moonbit
+pub fn Matrix::new(rows : Int, cols : Int, values : Array[Double]) -> Matrix raise @numeric.NumericError
+pub fn Matrix::from_fixed(rows : Int, cols : Int, data : FixedArray[Double]) -> Matrix raise @numeric.NumericError
+pub fn Matrix::from_rows(rows_data : Array[Array[Double]]) -> Matrix raise @numeric.NumericError
+```
+
+- `new` / `from_fixed`: 平坦な行優先データから `rows × cols` 行列を生成します（`from_fixed` は防御的コピー）。負次元や要素数不一致で `@numeric.InvalidDimension` を送出します。
+- `from_rows`: 2 次元配列から生成します（空配列は `0 × 0` 行列）。行長が不揃いの場合は `@numeric.InvalidDimension` を送出します。
+
+#### `Matrix::zeros` / `Matrix::ones` / `Matrix::identity` / `Matrix::diag` / `Matrix::from_fn`
+
+```moonbit
+pub fn Matrix::zeros(rows : Int, cols : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::ones(rows : Int, cols : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::identity(n : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::diag(values : Array[Double]) -> Matrix
+pub fn Matrix::from_fn(rows : Int, cols : Int, f : (Int, Int) -> Double) -> Matrix raise @numeric.NumericError
+```
+
+零行列・全 1 行列・単位行列・対角行列・関数生成行列のコンストラクタ。負の次元指定で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let a = @matrix.Matrix::from_fn(3, 3, fn(i, j) { if i == j { 2.0 } else { -1.0 } })
+let eye = @matrix.Matrix::identity(3)
+let d = @matrix.Matrix::diag([1.0, 2.0, 3.0])
+```
+
+---
+
+### `Matrix` 参照・更新・変換
+
+#### `Matrix::rows` / `Matrix::cols` / `Matrix::shape` / `Matrix::is_square` / `Matrix::copy` / `Matrix::raw_data`
+
+```moonbit
+pub fn Matrix::rows(self : Matrix) -> Int
+pub fn Matrix::cols(self : Matrix) -> Int
+pub fn Matrix::shape(self : Matrix) -> (Int, Int)
+pub fn Matrix::is_square(self : Matrix) -> Bool
+pub fn Matrix::copy(self : Matrix) -> Matrix
+pub fn Matrix::raw_data(self : Matrix) -> FixedArray[Double]
+```
+
+形状照会、ディープコピー、および高性能数値カーネル向けの内部行優先バッファ参照（`raw_data`）。
+
+#### `Matrix::get` / `Matrix::unsafe_get` / `Matrix::unsafe_set` / `Matrix::set_in_place` / `Matrix::with_set`
+
+```moonbit
+pub fn Matrix::get(self : Matrix, r : Int, c : Int) -> Double raise @numeric.NumericError
+pub fn Matrix::unsafe_get(self : Matrix, r : Int, c : Int) -> Double
+pub fn Matrix::unsafe_set(self : Matrix, r : Int, c : Int, v : Double) -> Unit
+pub fn Matrix::set_in_place(self : Matrix, r : Int, c : Int, v : Double) -> Unit raise @numeric.NumericError
+pub fn Matrix::with_set(self : Matrix, r : Int, c : Int, v : Double) -> Matrix raise @numeric.NumericError
+```
+
+- `get`・`set_in_place`・`with_set`: 境界チェック付き読み出し、インプレース書き換え、および非破壊コピー更新。範囲外で `@numeric.BoundsError` を送出します。
+- `unsafe_get`・`unsafe_set`: 数値ループ向けの無検査高速読み書き。
+
+#### `Matrix::get_row` / `Matrix::get_col` / `Matrix::to_rows`
+
+```moonbit
+pub fn Matrix::get_row(self : Matrix, r : Int) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::get_col(self : Matrix, c : Int) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::to_rows(self : Matrix) -> Array[Array[Double]]
+```
+
+指定行・指定列、または全行の 2 次元配列コピーを取り出します。範囲外インデックスで `@numeric.BoundsError` を送出します。
+
+```moonbit
+let m = @matrix.Matrix::from_rows([[1.0, 2.0], [3.0, 4.0]])
+let r1 = m.get_row(1) // [3.0, 4.0]
+let c0 = m.get_col(0) // [1.0, 3.0]
+let m2 = m.with_set(0, 1, 9.0) // [[1.0, 9.0], [3.0, 4.0]]
+```
+
+---
+
+### `Matrix` 代数演算・ノルム・述語・ビュー
+
+#### `Matrix::transpose` / `Matrix::add` / `Matrix::sub` / `Matrix::scale`
+
+```moonbit
+pub fn Matrix::transpose(self : Matrix) -> Matrix
+pub fn Matrix::add(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::sub(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::scale(self : Matrix, s : Double) -> Matrix
+```
+
+32×32 キャッシュタイリング転置 $A^T$、要素ごとの加減算（形状不一致で `@numeric.InvalidDimension`）、およびスカラー倍 $s A$。
+
+#### `Matrix::mat_mul` / `Matrix::mat_mul_into`
+
+```moonbit
+pub fn Matrix::mat_mul(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::mat_mul_into(self : Matrix, other : Matrix, out : Matrix) -> Unit raise @numeric.NumericError
+```
+
+`dgemm_raw` による行列積 $A B$。`mat_mul` は新規行列を返し、`mat_mul_into` は事前確保済み `out` へ書き込みます。内積次元や出力形状が一致しない場合は `@numeric.InvalidDimension` を送出します。
+
+#### `Matrix::mat_vec` / `Matrix::mul_vector`
+
+```moonbit
+pub fn Matrix::mat_vec(self : Matrix, x : Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::mul_vector(self : Matrix, x : @vector.Vector) -> @vector.Vector raise @numeric.NumericError
+```
+
+4 行展開による行列ベクトル積 $A x$（`Array[Double]` および `@vector.Vector` 版）。列数とベクトル長が一致しない場合は `@numeric.InvalidDimension` を送出します。
+
+#### `Matrix::trace` / `Matrix::frobenius_norm` / `Matrix::norm_1` / `Matrix::norm_inf`
+
+```moonbit
+pub fn Matrix::trace(self : Matrix) -> Double raise @numeric.NumericError
+pub fn Matrix::frobenius_norm(self : Matrix) -> Double
+pub fn Matrix::norm_1(self : Matrix) -> Double
+pub fn Matrix::norm_inf(self : Matrix) -> Double
+```
+
+- `trace`: 対角和 $\sum_i A_{ii}$（非正方行列で `@numeric.InvalidDimension`）。
+- `frobenius_norm`: オーバーフロー安全なフロベニウスノルム $\|A\|_F$。
+- `norm_1`: 最大絶対列和 $\max_j \sum_i |A_{ij}|$。
+- `norm_inf`: 最大絶対行和 $\max_i \sum_j |A_{ij}|$。
+
+#### `Matrix::is_symmetric` / `Matrix::approx_eq`
+
+```moonbit
+pub fn Matrix::is_symmetric(
+  self : Matrix,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+pub fn Matrix::approx_eq(
+  self : Matrix,
+  other : Matrix,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+正方行列の対称性判定（$A_{ij} \approx A_{ji}$）および要素ごとの許容誤差付き一致判定。
+
+#### `Matrix::view`
+
+```moonbit
+pub fn Matrix::view(
+  self : Matrix,
+  r0 : Int,
+  c0 : Int,
+  nrows : Int,
+  ncols : Int,
+) -> MatrixView raise @numeric.NumericError
+```
+
+行 `[r0, r0 + nrows)`・列 `[c0, c0 + ncols)` を指すゼロコピー `MatrixView` を生成します。範囲外または負のサイズ・オフセットで `@numeric.BoundsError` を送出します。
+
+```moonbit
+let a = @matrix.Matrix::from_rows([[1.0, 2.0], [2.0, 5.0]])
+let y = a.mat_vec([1.0, -1.0]) // [-1.0, -3.0]
+let sym = a.is_symmetric() // true
+let n1 = a.norm_1() // 7.0
+let sub = a.view(0, 1, 2, 1) // 第 2 列の 2x1 ビュー
+```
+
+---
+
+### `MatrixView` メソッド
+
+#### `MatrixView::rows` / `MatrixView::cols` / `MatrixView::get` / `MatrixView::subview` / `MatrixView::to_matrix`
+
+```moonbit
+pub fn MatrixView::rows(self : MatrixView) -> Int
+pub fn MatrixView::cols(self : MatrixView) -> Int
+pub fn MatrixView::get(self : MatrixView, r : Int, c : Int) -> Double raise @numeric.NumericError
+pub fn MatrixView::subview(
+  self : MatrixView,
+  r0 : Int,
+  c0 : Int,
+  nrows : Int,
+  ncols : Int,
+) -> MatrixView raise @numeric.NumericError
+pub fn MatrixView::to_matrix(self : MatrixView) -> Matrix
+```
+
+ビューの行数・列数取得、ローカル座標 `(r, c)` での境界チェック付き読み出し、入れ子の部分ビュー生成（範囲外で `@numeric.BoundsError`）、および独立した連続 `Matrix` への実体化（`to_matrix`）を提供します。
+
+```moonbit
+let m = @matrix.Matrix::identity(4)
+let block = m.view(1, 1, 3, 3)
+let corner = block.subview(1, 1, 2, 2)
+let owned = corner.to_matrix() // 2x2 単位 Matrix
+```
+
+---
+
+### `ComplexMatrix` コンストラクタ・参照
+
+#### `ComplexMatrix::zeros` / `ComplexMatrix::identity`
+
+```moonbit
+pub fn ComplexMatrix::zeros(rows : Int, cols : Int) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::identity(n : Int) -> ComplexMatrix raise @numeric.NumericError
+```
+
+`rows × cols` の複素零行列および `n × n` の複素単位行列を生成します。`rows <= 0`・`cols <= 0` または総要素数 $> 2^{28}$ で `@numeric.InvalidDimension` を送出します。
+
+#### `ComplexMatrix::from_real` / `ComplexMatrix::from_real_imag` / `ComplexMatrix::from_rows`
+
+```moonbit
+pub fn ComplexMatrix::from_real(a : Matrix) -> ComplexMatrix
+pub fn ComplexMatrix::from_real_imag(real_m : Matrix, imag_m : Matrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::from_rows(rows_data : Array[Array[@complex.Complex]]) -> ComplexMatrix raise @numeric.NumericError
+```
+
+- `from_real`: 実数 `Matrix` を虚部 `0.0` の `ComplexMatrix` へ昇格します。
+- `from_real_imag`: 同形状の実部・虚部 `Matrix` から合成します（形状不一致で `@numeric.InvalidDimension`）。
+- `from_rows`: `@complex.Complex` の 2 次元配列から生成します（空行列・不揃い行で `@numeric.InvalidDimension`）。
+
+#### `ComplexMatrix::rows` / `ComplexMatrix::cols` / `ComplexMatrix::raw_re` / `ComplexMatrix::raw_im` / `ComplexMatrix::copy`
+
+```moonbit
+pub fn ComplexMatrix::rows(self : ComplexMatrix) -> Int
+pub fn ComplexMatrix::cols(self : ComplexMatrix) -> Int
+pub fn ComplexMatrix::raw_re(self : ComplexMatrix) -> FixedArray[Double]
+pub fn ComplexMatrix::raw_im(self : ComplexMatrix) -> FixedArray[Double]
+pub fn ComplexMatrix::copy(self : ComplexMatrix) -> ComplexMatrix
+```
+
+形状照会、SoA 内部バッファ（`raw_re`・`raw_im`）への直接参照、およびディープコピー。
+
+#### `ComplexMatrix::get` / `ComplexMatrix::set` / `ComplexMatrix::unsafe_get_re` / `ComplexMatrix::unsafe_get_im` / `ComplexMatrix::unsafe_set_parts`
+
+```moonbit
+pub fn ComplexMatrix::get(self : ComplexMatrix, i : Int, j : Int) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::set(self : ComplexMatrix, i : Int, j : Int, v : @complex.Complex) -> Unit raise @numeric.NumericError
+pub fn ComplexMatrix::unsafe_get_re(self : ComplexMatrix, i : Int, j : Int) -> Double
+pub fn ComplexMatrix::unsafe_get_im(self : ComplexMatrix, i : Int, j : Int) -> Double
+pub fn ComplexMatrix::unsafe_set_parts(self : ComplexMatrix, i : Int, j : Int, re : Double, im : Double) -> Unit
+```
+
+- `get` / `set`: 境界チェック付き読み書き。範囲外インデックスで `@numeric.OutOfRange` を送出します。
+- `unsafe_get_re` / `unsafe_get_im` / `unsafe_set_parts`: ボクシングなしの無検査高速アクセス。
+
+#### `ComplexMatrix::real_part` / `ComplexMatrix::imag_part`
+
+```moonbit
+pub fn ComplexMatrix::real_part(self : ComplexMatrix) -> Matrix
+pub fn ComplexMatrix::imag_part(self : ComplexMatrix) -> Matrix
+```
+
+実部または虚部を新しい実数 `Matrix` として抽出します。
+
+---
+
+### `ComplexMatrix` 代数演算・線形作用素
+
+#### `ComplexMatrix::add` / `ComplexMatrix::sub` / `ComplexMatrix::scale` / `ComplexMatrix::scale_real`
+
+```moonbit
+pub fn ComplexMatrix::add(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::sub(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::scale(self : ComplexMatrix, alpha : @complex.Complex) -> ComplexMatrix
+pub fn ComplexMatrix::scale_real(self : ComplexMatrix, alpha : Double) -> ComplexMatrix
+```
+
+要素ごとの複素加減算（形状不一致で `@numeric.InvalidDimension`）、複素スカラー倍、および実スカラー倍。
+
+#### `ComplexMatrix::conj` / `ComplexMatrix::transpose` / `ComplexMatrix::adjoint`
+
+```moonbit
+pub fn ComplexMatrix::conj(self : ComplexMatrix) -> ComplexMatrix
+pub fn ComplexMatrix::transpose(self : ComplexMatrix) -> ComplexMatrix
+pub fn ComplexMatrix::adjoint(self : ComplexMatrix) -> ComplexMatrix
+```
+
+- `conj`: 要素ごとの複素共役 $\overline{A}$。
+- `transpose`: 32×32 キャッシュタイリング非共役転置 $A^T$。
+- `adjoint`: 32×32 キャッシュタイリング・エルミート随伴 $A^H = \overline{A}^T$。
+
+#### `ComplexMatrix::mat_mul` / `ComplexMatrix::mat_vec`
+
+```moonbit
+pub fn ComplexMatrix::mat_mul(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::mat_vec(
+  self : ComplexMatrix,
+  v : Array[@complex.Complex],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+- `mat_mul`: SoA バッファ上で 4 回の実数 `dgemm_raw` を実行する複素行列積 $A B$（内積次元不一致で `@numeric.InvalidDimension`）。
+- `mat_vec`: 複素行列ベクトル積 $A v$（次元不一致で `@numeric.InvalidDimension`）。
+
+#### `ComplexMatrix::frobenius_norm` / `ComplexMatrix::trace` / `ComplexMatrix::is_hermitian`
+
+```moonbit
+pub fn ComplexMatrix::frobenius_norm(self : ComplexMatrix) -> Double
+pub fn ComplexMatrix::trace(self : ComplexMatrix) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::is_hermitian(self : ComplexMatrix, tol? : Double = 1.0e-12) -> Bool
+```
+
+- `frobenius_norm`: リスケーリングによるオーバーフロー安全なフロベニウスノルム $\sqrt{\sum_{i,j} |A_{ij}|^2}$。
+- `trace`: 正方複素行列のトレース $\sum_i A_{ii}$（非正方で `@numeric.InvalidDimension`）。
+- `is_hermitian`: 正方行列かつ $\|A - A^H\|_{\max} \le \text{tol} \cdot \max(1, \|A\|_{\max})$（対角成分の虚部も含む）を満たす場合に `true` を返します。
+
+```moonbit
+let h = @matrix.ComplexMatrix::from_rows([
+  [@complex.Complex::from_real(2.0), @complex.Complex::new(1.0, -1.0)],
+  [@complex.Complex::new(1.0, 1.0), @complex.Complex::from_real(3.0)],
+])
+let ok = h.is_hermitian() // true
+let ah = h.adjoint() // h と一致
+let tr = h.trace() // 5 + 0i
+let fnrm = h.frobenius_norm() // sqrt(17)
+```

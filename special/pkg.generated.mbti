@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn assoc_laguerre_l(Int32, Double, Double) -> Double raise @numeric.NumericError
+
 pub fn assoc_legendre_p(Int32, Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn bessel_i0(Double) -> Double
@@ -39,7 +41,11 @@ pub fn betainc(Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn binomial(Int32, Int32) -> Double raise @numeric.NumericError
 
+pub fn boys_fn(Int32, Double) -> Double raise @numeric.NumericError
+
 pub fn chebyshev_t(Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn clebsch_gordan(Double, Double, Double, Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn debye(Int32, Double) -> Double raise @numeric.NumericError
 
@@ -67,6 +73,8 @@ pub fn gammainc(Double, Double) -> Double raise @numeric.NumericError
 
 pub fn gammaincc(Double, Double) -> Double raise @numeric.NumericError
 
+pub fn gaunt_coeff(Int32, Int32, Int32, Int32, Int32, Int32) -> Double raise @numeric.NumericError
+
 pub fn hermite_h(Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn lambert_w0(Double) -> Double raise @numeric.NumericError
@@ -83,6 +91,8 @@ pub fn lgamma(Double) -> Double
 
 pub fn ln_factorial(Int32) -> Double raise @numeric.NumericError
 
+pub fn real_spherical_harmonic(Int32, Int32, Double, Double) -> Double raise @numeric.NumericError
+
 pub fn spherical_harmonic(Int32, Int32, Double, Double) -> @complex.Complex raise @numeric.NumericError
 
 pub fn spherical_jn(Int32, Double) -> Double raise @numeric.NumericError
@@ -92,6 +102,8 @@ pub fn spherical_yn(Int32, Double) -> Double raise @numeric.NumericError
 pub fn voigt_profile(Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn voigt_profile_array(Array[Double], Double, Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn wigner_3j(Double, Double, Double, Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn wofz(@complex.Complex) -> @complex.Complex
 

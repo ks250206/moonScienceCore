@@ -1,63 +1,317 @@
 ---
-title: geometry — Quaternions, Rotations & Transforms
-description: API reference for ks250206/moonScienceCore/geometry covering unit Quaternions, SLERP, Rodrigues rotation matrices, Transform3D, and spherical coordinate conversions.
+title: geometry — Quaternions, 3D Transforms & Coordinate Systems
+description: Complete API reference for ks250206/moonScienceCore/geometry covering unit Quaternions (Hamilton product, Shepperd's matrix conversion, SLERP), Rodrigues rotations, 3D affine/rigid Transform3D, and spherical/cylindrical coordinate conversions.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/geometry`
 
-The `geometry` package provides 3D orientation and coordinate-frame primitives built on `@vector.Vec3` and `@matrix.Mat3`: unit quaternions with Shepperd's matrix conversion and SLERP, Rodrigues axis-angle rotation matrices, composable rigid/affine `Transform3D` frames, and spherical/Cartesian coordinate conversions.
+The `geometry` package provides 3D orientation and coordinate-transformation primitives built on `@vector.Vec3` and `@matrix.Mat3`. It includes **quaternions** (`Quaternion`) with Hamilton multiplication, axis-angle and intrinsic ZYX Euler constructors, **Shepperd's numerically stable rotation-matrix conversion**, shortest-arc **SLERP** interpolation, **Rodrigues rotation matrices**, **3D rigid/affine transforms** (`Transform3D`), and bidirectional **spherical** and **cylindrical** coordinate conversions.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Unit quaternion rotations:** A rotation by angle $\theta$ around unit axis $\hat{u}$ is encoded as
+  $$
+  q = \cos\frac{\theta}{2} + \sin\frac{\theta}{2}\,\left(u_x i + u_y j + u_z k\right), \qquad \|q\| = 1.
+  $$
+  Vector rotation `rotate_vec3` uses the fast cross-product identity ($t = 2(\mathbf{u} \times v)$, $v' = v + w t + \mathbf{u} \times t$), avoiding full quaternion-to-matrix construction.
+- **Shepperd's method (`from_rotation_matrix`):** Selects the largest diagonal element among $\{\operatorname{tr}(R), R_{00}, R_{11}, R_{22}\}$ as the square-root pivot to eliminate division-by-small-number instability for rotations near $\pi$, then normalizes the resulting quaternion.
+- **Shortest-arc SLERP:** Flips $q_1 \leftarrow -q_1$ whenever $q_0 \cdot q_1 < 0$ so interpolation always follows the shortest geodesic on $S^3$, and falls back to normalized linear interpolation (NLERP) when $|q_0 \cdot q_1| > 0.9995$ to prevent $0/0$ near $\theta_0 \approx 0$.
+- **Rigid/affine transforms (`Transform3D`):** Represents $T(x) = A x + b$ with composition
+  $$
+  (T_1 \circ T_2)(x) = (A_1 A_2) x + (A_1 b_2 + b_1), \qquad T^{-1}(x) = A^{-1} x - A^{-1} b.
+  $$
+- **Physics coordinate conventions:**
+  - Spherical $(r, \theta, \phi)$: polar angle $\theta \in [0, \pi]$ measured from $+z$, azimuth $\phi \in (-\pi, \pi]$ in the $xy$-plane: $(r\sin\theta\cos\phi,\; r\sin\theta\sin\phi,\; r\cos\theta)$.
+  - Cylindrical $(\rho, \phi, z)$: radial distance $\rho = \sqrt{x^2 + y^2}$, azimuth $\phi = \operatorname{atan2}(y, x)$, height $z$.
 
 ## Quick Start
 
 ```moonbit
-fn geometry_example() -> Unit raise @numeric.NumericError {
-  let q = @geometry.Quaternion::from_axis_angle(
-    @vector.Vec3::unit_z(),
-    @numeric.PI * 0.5,
-  )
-  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // ~= (0, 1, 0)
-  let half_q = @geometry.Quaternion::identity().slerp(q, 0.5)
+fn geometry_demo() -> Unit raise @numeric.NumericError {
+  // 1. Rotate a vector 90 deg about the Z axis using a Quaternion
+  let q = @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_z(), @numeric.PI * 0.5)
+  let rotated = q.rotate_vec3(@vector.Vec3::unit_x()) // ~ (0, 1, 0)
+
+  // 2. Interpolate halfway via SLERP
+  let half = @geometry.Quaternion::identity().slerp(q, 0.5) // 45 deg about Z
+
+  // 3. Build and invert a 3D rigid transform
   let tf = @geometry.Transform3D::from_rotation_translation(
-    half_q,
+    q,
     @vector.Vec3::new(1.0, 2.0, 3.0),
   )
-  let p = tf.apply(rotated)
-  println("p = (\{p.x}, \{p.y}, \{p.z})")
+  let p = @vector.Vec3::new(4.0, 0.0, 0.0)
+  let back = tf.inverse().apply(tf.apply(p)) // ~ p
+
+  // 4. Spherical coordinate round-trip
+  let (r, theta, phi) = @geometry.cartesian_to_spherical(p)
+  let p2 = @geometry.spherical_to_cartesian(r, theta, phi)
+
+  println("rotated=\{rotated}, half=\{half}, back=\{back}, p2=\{p2}")
 }
 ```
 
 ---
 
-## Types & Functions Reference
+## Constants & Errors
+
+This package defines no new constants or error types. Operations that normalize a zero quaternion or zero rotation axis raise `@numeric.InvalidInput`; inverting a `Transform3D` with a singular `linear` matrix raises `@numeric.SingularMatrix`.
+
+---
+
+## Complete Types Reference
 
 ### `Quaternion`
 
-Represents $q = w + xi + yj + zk$. Implements `Mul` (Hamilton product), `Eq`, and `Debug`.
+Four-component quaternion $q = w + x i + y j + z k$ representing 3D rotations and orientations.
 
-| Method | Description |
-| --- | --- |
-| `new`, `identity`, `norm`, `normalize`, `conj`, `inv` | Basic quaternion algebra. |
-| `from_axis_angle(axis, angle)` | Unit rotation quaternion $\cos(\theta/2) + \hat{u}\sin(\theta/2)$. |
-| `from_euler_zyx(yaw, pitch, roll)` | Intrinsic ZYX Euler conversion. |
-| `from_rotation_matrix(m)` | Numerically stable Shepperd extraction from `Mat3`. |
-| `to_rotation_matrix()` | Converts unit quaternion to proper orthogonal `Mat3`. |
-| `rotate_vec3(v)` | Fast vector rotation $v + 2w(u \times v) + 2(u \times (u \times v))$. |
-| `slerp(other, t)` | Shortest-arc spherical linear interpolation for $t \in [0, 1]$. |
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Quaternion {
+  w : Double
+  x : Double
+  y : Double
+  z : Double
+}
+pub impl Mul for Quaternion
+```
 
-### `Transform3D` & Coordinate Helpers
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `w` | `Double` | Scalar (real) component. |
+| `x` | `Double` | $i$ imaginary component. |
+| `y` | `Double` | $j$ imaginary component. |
+| `z` | `Double` | $k$ imaginary component. |
 
-| Symbol | Description |
-| --- | --- |
-| `Transform3D { linear : Mat3, translation : Vec3 }` | Rigid/affine 3D frame: `identity`, `from_rotation_translation`, `apply`, `compose`, `inverse`. |
-| `rodrigues_rotation(axis, angle) -> Mat3` | $3 \times 3$ rotation matrix about an arbitrary axis. |
-| `spherical_to_cartesian(r, theta, phi) -> Vec3` | Physics convention: polar $\theta \in [0, \pi]$, azimuth $\phi \in (-\pi, \pi]$. |
-| `cartesian_to_spherical(v) -> (Double, Double, Double)` | Inverse conversion returning `(r, theta, phi)`. |
+#### Implemented Traits & Operators
+
+| Trait / Operator | Semantics |
+| :--- | :--- |
+| `Mul` (`*`) | Hamilton quaternion product $q_1 q_2$ (composes rotations: $(q_1 q_2)$ applies $q_2$ then $q_1$). |
+| `Eq` (`==`, `!=`) | Exact component-wise equality. Note that $q$ and $-q$ represent the same 3D rotation. |
+| `@debug.Debug` | Structural debug representation. |
+
+### `Transform3D`
+
+3D rigid or general affine coordinate transformation $x' = \text{linear} \cdot x + \text{translation}$.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Transform3D {
+  linear : @matrix.Mat3
+  translation : @vector.Vec3
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `linear` | `@matrix.Mat3` | 3×3 linear part (rotation, reflection, shear, or scaling matrix). |
+| `translation` | `@vector.Vec3` | 3D translation vector added after the linear map. |
+
+Implements `Eq` and `@debug.Debug`.
+
+---
+
+## Complete Functions & Methods Reference
+
+### `Quaternion` Constructors & Conversions
+
+#### `Quaternion::new` / `Quaternion::identity`
+
+```moonbit
+pub fn Quaternion::new(w : Double, x : Double, y : Double, z : Double) -> Quaternion
+pub fn Quaternion::identity() -> Quaternion
+```
+
+Constructs `{ w, x, y, z }` or the identity rotation `(1, 0, 0, 0)`.
+
+#### `Quaternion::from_axis_angle`
+
+```moonbit
+pub fn Quaternion::from_axis_angle(
+  axis : @vector.Vec3,
+  angle : Double,
+) -> Quaternion raise @numeric.NumericError
+```
+
+Constructs a unit quaternion representing a right-handed rotation by `angle` radians about `axis` (automatically normalized). Raises `@numeric.InvalidInput` if `axis` is the zero vector.
+
+#### `Quaternion::from_euler_zyx`
+
+```moonbit
+pub fn Quaternion::from_euler_zyx(yaw : Double, pitch : Double, roll : Double) -> Quaternion
+```
+
+Constructs a unit quaternion from intrinsic Z–Y–X Euler angles (radians): `yaw` about $Z$, `pitch` about $Y$, and `roll` about $X$ ($q = q_z(\text{yaw})\,q_y(\text{pitch})\,q_x(\text{roll})$).
+
+#### `Quaternion::from_rotation_matrix`
+
+```moonbit
+pub fn Quaternion::from_rotation_matrix(
+  m : @matrix.Mat3,
+) -> Quaternion raise @numeric.NumericError
+```
+
+Converts a proper 3×3 rotation matrix `m` ($\det(m) = +1$, $m^T m = I$) to a unit quaternion via Shepperd's branch-selected method and normalizes the result. Raises `@numeric.InvalidInput` if normalization encounters a degenerate zero norm.
+
+#### `Quaternion::to_rotation_matrix`
+
+```moonbit
+pub fn Quaternion::to_rotation_matrix(
+  self : Quaternion,
+) -> @matrix.Mat3 raise @numeric.NumericError
+```
+
+Normalizes `self` and converts it into the equivalent 3×3 rotation `@matrix.Mat3`. Raises `@numeric.InvalidInput` if `self` is the zero quaternion.
+
+```moonbit
+let q1 = @geometry.Quaternion::from_euler_zyx(@numeric.PI * 0.5, 0.0, 0.0)
+let r = q1.to_rotation_matrix()
+let q2 = @geometry.Quaternion::from_rotation_matrix(r)
+```
+
+---
+
+### `Quaternion` Algebra, Rotation & Interpolation
+
+#### `Quaternion::norm` / `Quaternion::normalize` / `Quaternion::conj` / `Quaternion::inv`
+
+```moonbit
+pub fn Quaternion::norm(self : Quaternion) -> Double
+pub fn Quaternion::normalize(self : Quaternion) -> Quaternion raise @numeric.NumericError
+pub fn Quaternion::conj(self : Quaternion) -> Quaternion
+pub fn Quaternion::inv(self : Quaternion) -> Quaternion raise @numeric.NumericError
+```
+
+- `norm`: Euclidean norm $\sqrt{w^2 + x^2 + y^2 + z^2}$.
+- `normalize`: unit quaternion $q / \|q\|$; raises `@numeric.InvalidInput` if $\|q\| = 0$.
+- `conj`: conjugate $w - x i - y j - z k$ (equals $q^{-1}$ for unit quaternions).
+- `inv`: multiplicative inverse $\bar{q} / \|q\|^2$; raises `@numeric.InvalidInput` if $\|q\|^2 = 0$.
+
+#### `Quaternion::rotate_vec3`
+
+```moonbit
+pub fn Quaternion::rotate_vec3(
+  self : Quaternion,
+  v : @vector.Vec3,
+) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+Normalizes `self` and applies the 3D rotation $q (0, v) q^{-1}$ directly to `v`. Raises `@numeric.InvalidInput` if `self` is the zero quaternion.
+
+#### `Quaternion::slerp`
+
+```moonbit
+pub fn Quaternion::slerp(
+  self : Quaternion,
+  other : Quaternion,
+  t : Double,
+) -> Quaternion raise @numeric.NumericError
+```
+
+Shortest-arc spherical linear interpolation (SLERP) from `self` (`t = 0.0`) to `other` (`t = 1.0`). Normalizes both endpoints, flips sign if their dot product is negative, and smoothly transitions to normalized linear interpolation when $|q_0 \cdot q_1| > 0.9995$. Raises `@numeric.InvalidInput` if either quaternion is zero.
+
+```moonbit
+let qa = @geometry.Quaternion::identity()
+let qb = @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_y(), @numeric.PI * 0.5)
+let qm = qa.slerp(qb, 0.5)
+let v = qm.rotate_vec3(@vector.Vec3::unit_x()) // rotated 45 deg about Y
+let id = qb * qb.inv() // identity
+```
+
+---
+
+### Rodrigues Rotation & `Transform3D` Methods
+
+#### `rodrigues_rotation`
+
+```moonbit
+pub fn rodrigues_rotation(
+  axis : @vector.Vec3,
+  angle : Double,
+) -> @matrix.Mat3 raise @numeric.NumericError
+```
+
+Computes the 3×3 rotation matrix for a right-handed rotation by `angle` radians about `axis` (equivalent to `Quaternion::from_axis_angle(axis, angle).to_rotation_matrix()`). Raises `@numeric.InvalidInput` if `axis` is zero.
+
+```moonbit
+let rot_x = @geometry.rodrigues_rotation(@vector.Vec3::unit_x(), @numeric.PI * 0.5)
+let v = rot_x.mul_vec3(@vector.Vec3::unit_y()) // ~ (0, 0, 1)
+```
+
+#### `Transform3D::identity` / `Transform3D::from_rotation_translation`
+
+```moonbit
+pub fn Transform3D::identity() -> Transform3D
+pub fn Transform3D::from_rotation_translation(
+  q : Quaternion,
+  translation : @vector.Vec3,
+) -> Transform3D raise @numeric.NumericError
+```
+
+Creates the identity transform ($I_3, \mathbf{0}$) or a rigid transform from quaternion `q` (converted via `q.to_rotation_matrix()`) and translation vector. `from_rotation_translation` raises `@numeric.InvalidInput` if `q` is zero.
+
+#### `Transform3D::apply` / `Transform3D::compose` / `Transform3D::inverse`
+
+```moonbit
+pub fn Transform3D::apply(self : Transform3D, p : @vector.Vec3) -> @vector.Vec3
+pub fn Transform3D::compose(self : Transform3D, other : Transform3D) -> Transform3D
+pub fn Transform3D::inverse(self : Transform3D) -> Transform3D raise @numeric.NumericError
+```
+
+- `apply`: evaluates `self.linear.mul_vec3(p) + self.translation`.
+- `compose`: returns $T_{\text{self}} \circ T_{\text{other}}$ such that `(a.compose(b)).apply(p) == a.apply(b.apply(p))`.
+- `inverse`: computes $T^{-1}(x) = A^{-1}x - A^{-1}b$; raises `@numeric.SingularMatrix` if `self.linear` is singular.
+
+```moonbit
+let t1 = @geometry.Transform3D::from_rotation_translation(
+  @geometry.Quaternion::from_axis_angle(@vector.Vec3::unit_z(), @numeric.PI * 0.5),
+  @vector.Vec3::new(0.0, 1.0, 0.0),
+)
+let t2 = @geometry.Transform3D::{
+  linear: @matrix.Mat3::diag(2.0, 2.0, 2.0),
+  translation: @vector.Vec3::new(1.0, 0.0, 0.0),
+}
+let combined = t1.compose(t2)
+let inv = combined.inverse()
+```
+
+---
+
+### Coordinate System Conversions
+
+#### `spherical_to_cartesian` / `cartesian_to_spherical`
+
+```moonbit
+pub fn spherical_to_cartesian(r : Double, theta : Double, phi : Double) -> @vector.Vec3
+pub fn cartesian_to_spherical(v : @vector.Vec3) -> (Double, Double, Double)
+```
+
+Converts between physics spherical coordinates `(r, theta, phi)` (where `theta` is the polar angle from $+z$ in $[0, \pi]$ and `phi` is the azimuth in $(-\pi, \pi]$) and Cartesian `@vector.Vec3`. At the origin (`r == 0.0`), `cartesian_to_spherical` returns `(0.0, 0.0, 0.0)`.
+
+#### `cylindrical_to_cartesian` / `cartesian_to_cylindrical`
+
+```moonbit
+pub fn cylindrical_to_cartesian(rho : Double, phi : Double, z : Double) -> @vector.Vec3
+pub fn cartesian_to_cylindrical(v : @vector.Vec3) -> (Double, Double, Double)
+```
+
+Converts between cylindrical coordinates `(rho, phi, z)` (`rho = hypot(x, y)`, `phi = atan2(y, x)`) and Cartesian `@vector.Vec3`.
+
+```moonbit
+let p = @geometry.spherical_to_cartesian(2.0, @numeric.PI * 0.5, @numeric.PI * 0.5) // ~ (0, 2, 0)
+let (r, theta, phi) = @geometry.cartesian_to_spherical(p)
+let (rho, az, z) = @geometry.cartesian_to_cylindrical(p) // (2.0, pi/2, 0.0)
+let p_back = @geometry.cylindrical_to_cartesian(rho, az, z)
+```

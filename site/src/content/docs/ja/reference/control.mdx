@@ -1,0 +1,809 @@
+---
+title: control — PID・Kalman/EKF/UKF/RTS・状態空間・LQR/LQE
+description: ks250206/moonScienceCore/control パッケージの完全 API リファレンス。アンチワインドアップ・微分フィルタ付き離散 PID、線形/拡張/アンセンテッド Kalman フィルタ、RTS 固定区間平滑化、LTI 状態空間離散化（ZOH/Tustin）、ボード線図・ステップ応答、可制御性・可観測性判定、LQR/DLQR/LQE 最適制御・推定。
+---
+
+**パッケージ:** `ks250206/moonScienceCore/control`
+
+`ks250206/moonScienceCore/control` は、フィードバック制御、ベイズ状態推定、および線形時不変（LTI）状態空間解析・最適制御設計を純粋 MoonBit で実装したパッケージです。測定値微分・1次ローパス微分フィルタ・条件付き積分アンチワインドアップ・バンプレス転送を備えた `PidController`、Joseph 形式共分散更新による線形 `KalmanFilter`、固定区間 Rauch–Tung–Striebel 平滑化器（`rts_smoother`）、自動数値ヤコビアンフォールバック付き `ExtendedKalmanFilter`（EKF）、Merwe スケーリング `UnscentedKalmanFilter`（UKF）、Van Loan ブロック行列指数による厳密 ZOH 離散化（`c2d_zoh`）と双一次変換（`c2d_tustin`）、ボード線図周波数応答（`bode_response`）・ステップ応答（`step_response`）、SVD ランク判定による可制御性・可観測性解析、および Riccati 方程式に基づく最適レギュレータ・推定器設計（`lqr`, `dlqr`, `lqe`）を提供します。
+
+## 対応ターゲット・対応 OS
+
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **測定値微分付き離散 PID:** 目標値 $r_k$、測定値 $y_k$、偏差 $e_k = r_k - y_k$、サンプル周期 $\Delta t > 0$ に対し、微分項は $-k_d \frac{y_k - y_{k-1}}{\Delta t}$ のみに作用し、$\alpha = \frac{\tau_d}{\tau_d + \Delta t}$ の無条件安定 1 次ローパスフィルタを通過します。
+  $$
+  d_k = \alpha d_{k-1} + (1 - \alpha)\!\left(-k_d \frac{y_k - y_{k-1}}{\Delta t}\right)
+  $$
+  これにより目標値ステップ変化時の微分キックを完全に防止します。出力が `[out_min, out_max]` で飽和し、積分増分 $\Delta I_k = k_i e_k \Delta t$ がさらに飽和を深める方向にある場合、条件付き積分アンチワインドアップが積分更新を凍結します。
+- **Joseph 形式 Kalman フィルタと RTS 平滑化:** 状態方程式 $x_k = F x_{k-1} + B u_{k-1} + w_k$（$w_k \sim \mathcal{N}(0, Q)$）および観測方程式 $z_k = H x_k + v_k$（$v_k \sim \mathcal{N}(0, R)$）に対し、明示的な逆行列を使わず $S^T K^T = (P H^T)^T$ を直接解いてカルマンゲイン $K$ を求め、対称半正定値性を保つ Joseph 形式で共分散を更新します。
+  $$
+  P_{k|k} = (I - K H) P_{k|k-1} (I - K H)^T + K R K^T
+  $$
+  固定区間 RTS 平滑化器は前向きフィルタリングの後、後退再帰 $G_k = P_{k|k} F^T P_{k+1|k}^{-1}$、$\hat{x}_{k|T-1} = \hat{x}_{k|k} + G_k(\hat{x}_{k+1|T-1} - \hat{x}_{k+1|k})$ を実行します。
+- **非線形フィルタリング（EKF / UKF）:** `ExtendedKalmanFilter` は解析ヤコビアンまたは `@numeric.numerical_jacobian` による中心差分ヤコビアンで線形化します。`UnscentedKalmanFilter` は $\lambda = \alpha^2(n + \kappa) - n$ の Merwe スケーリングを用い、`@linalg.cholesky` で求めた平方根因子から $2n + 1$ 個のシグマ点を伝播します。
+- **厳密 ZOH / Tustin 離散化:** `c2d_zoh` は Van Loan (1978) の拡大ブロック行列指数
+  $$
+  \exp\!\left(\begin{bmatrix} A & B \\ 0 & 0 \end{bmatrix} \Delta t\right) = \begin{bmatrix} A_d & B_d \\ 0 & I \end{bmatrix}
+  $$
+  を計算するため、純積分器など $A$ が特異な系でも厳密に離散化できます。`c2d_tustin` は $M = I - \frac{\Delta t}{2} A$ による厳密な台形（双一次）変換を行います。
+- **最適制御・最適推定（LQR / DLQR / LQE）:** 連続 LQR は `@linalg.solve_care` で $J = \int_0^\infty (x^T Q x + u^T R u)\,dt$ を最小化する $K = R^{-1} B^T P$ を、離散 DLQR は `@linalg.solve_dare` で $K = (R + B^T P B)^{-1} B^T P A$ を求めます。連続 LQE は双対 CARE を解いて定常 Kalman–Bucy オブザーバゲイン $L = P C^T R_{\text{meas}}^{-1}$ を返します。
+
+## クイックスタート
+
+```moonbit
+fn control_demo() -> Unit raise @numeric.NumericError {
+  // 1. 二重積分プラント: dx1/dt = x2, dx2/dt = u, y = x1
+  let a = @matrix.Matrix::from_rows([[0.0, 1.0], [0.0, 0.0]])
+  let b = @matrix.Matrix::from_rows([[0.0], [1.0]])
+  let c = @matrix.Matrix::from_rows([[1.0, 0.0]])
+  let d = @matrix.Matrix::from_rows([[0.0]])
+  let sys = @control.StateSpace::new(a, b, c, d)
+
+  // 可制御性・可観測性の判定と連続時間 LQR 設計
+  let ctrl_ok = @control.is_controllable(a, b) // true
+  let obsv_ok = @control.is_observable(a, c)   // true
+  let q = @matrix.Matrix::identity(2)
+  let r = @matrix.Matrix::from_rows([[1.0]])
+  let (k_lqr, _p) = @control.lqr(a, b, q, r)
+
+  // 2. 厳密 ZOH 離散化とボード周波数応答
+  let disc = @control.c2d_zoh(sys, 0.05)
+  let bode = @control.bode_response(sys, [0.1, 1.0, 10.0])
+
+  // 3. 飽和制限・アンチワインドアップ付き離散 PID コントローラ
+  let pid = @control.PidController::new(
+    2.0, 0.5, 0.1,
+    out_min=-10.0,
+    out_max=10.0,
+    tau_d=0.02,
+  )
+  let u0 = pid.step(1.0, 0.0, 0.01)
+
+  // 4. 1次元等速モデルの線形 Kalman フィルタ
+  let f_kf = disc.a
+  let h_kf = @matrix.Matrix::from_rows([[1.0, 0.0]])
+  let q_kf = @matrix.Matrix::identity(2).scale(1.0e-3)
+  let r_kf = @matrix.Matrix::from_rows([[0.05]])
+  let kf = @control.KalmanFilter::new(
+    f_kf, h_kf, q_kf, r_kf,
+    [0.0, 0.0],
+    @matrix.Matrix::identity(2),
+  )
+  kf.predict()
+  kf.update([0.12])
+  println("ctrl=\{ctrl_ok}, obsv=\{obsv_ok}, k0=\{k_lqr.get(0, 0)}, bode0=\{bode.mag_db[0]}, u0=\{u0}, x=\{kf.state()}")
+}
+```
+
+---
+
+## 定数・エラー型
+
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
+
+| バリアント | `control` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 行列・ベクトルの形状不一致（非正方または空の `A`/`F`、`B`/`C`/`D`/`H`/`Q`/`R`/`x0`/`P0`/`z`/`u`/`controls` の次元不一致、非線形コールバックやヤコビアンの出力次元不一致）。 |
+| `@numeric.InvalidInput(String)` | 非有限の PID ゲイン・出力制限、`out_min > out_max`、`tau_d < 0`、`dt <= 0`、`n_steps < 1`、UKF の `alpha <= 0` や `n + lambda <= 0`、`b` 未設定の `KalmanFilter` への制御入力 `u` 指定。 |
+| `@numeric.BoundsError(String)` | `bode_response` または `step_response` の `input_idx` / `output_idx` が範囲外。 |
+| `@numeric.SingularMatrix(String)` | イノベーション共分散 $S$ や RTS 予測共分散 $P_{k+1\mid k}$ が特異、Tustin の $I - \frac{\Delta t}{2}A$ が特異、または `bode_response` で $j\omega I - A$ が虚軸上の極と一致。 |
+| `@numeric.NotPositiveDefinite(String)` | UKF のシグマ点生成（`@linalg.cholesky`）で共分散行列が正定値でない。 |
+| `@numeric.NonConvergence(String)` | `lqr` / `dlqr` / `lqe` 内部の Riccati / Schur ソルバが収束しない。 |
+
+---
+
+## 型リファレンス
+
+### `PidController`
+
+測定値微分・1次ローパス微分フィルタ・出力飽和・条件付き積分アンチワインドアップを備えた離散時間 PID コントローラです。
+
+```moonbit
+pub struct PidController {
+  kp : Double
+  ki : Double
+  kd : Double
+  out_min : Double?
+  out_max : Double?
+  tau_d : Double
+  anti_windup : Bool
+  mut integral : Double
+  mut prev_measurement : Double?
+  mut d_filtered : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `kp` | `Double` | 比例ゲイン $k_p$。 |
+| `ki` | `Double` | 積分ゲイン $k_i$。 |
+| `kd` | `Double` | 微分ゲイン $k_d$。 |
+| `out_min` | `Double?` | 任意のアクチュエータ出力下限。 |
+| `out_max` | `Double?` | 任意のアクチュエータ出力上限。 |
+| `tau_d` | `Double` | 1次微分ローパスフィルタ時定数 $\tau_d \ge 0$（`0.0` でフィルタなし）。 |
+| `anti_windup` | `Bool` | 出力飽和時の条件付き積分クランプを有効にするか。 |
+| `integral` | `Double` | 可変の積分累積寄与。 |
+| `prev_measurement` | `Double?` | 測定値微分に用いる前回測定値（初回前および `measurement` なしリセット直後は `None`）。 |
+| `d_filtered` | `Double` | フィルタ通過後の微分項状態。 |
+
+### `KalmanFilter`
+
+Joseph 形式共分散更新と直接線形ソルブを用いる離散時間線形 Kalman フィルタです。
+
+```moonbit
+pub struct KalmanFilter {
+  f : @matrix.Matrix
+  h : @matrix.Matrix
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+  b : @matrix.Matrix?
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `f` | `@matrix.Matrix` | 状態遷移行列 $F \in \mathbb{R}^{n \times n}$。 |
+| `h` | `@matrix.Matrix` | 観測行列 $H \in \mathbb{R}^{m \times n}$。 |
+| `q` | `@matrix.Matrix` | プロセスノイズ共分散行列 $Q \in \mathbb{R}^{n \times n}$。 |
+| `r` | `@matrix.Matrix` | 観測ノイズ共分散行列 $R \in \mathbb{R}^{m \times m}$。 |
+| `b` | `@matrix.Matrix?` | 任意の制御入力行列 $B \in \mathbb{R}^{n \times p}$。 |
+| `x` | `Array[Double]` | 現在の状態推定ベクトル $\hat{x} \in \mathbb{R}^n$。 |
+| `p` | `@matrix.Matrix` | 現在の対称誤差共分散行列 $P \in \mathbb{R}^{n \times n}$。 |
+
+### `RtsResult`
+
+固定区間 Rauch–Tung–Striebel 平滑化器 `rts_smoother` の戻り値です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RtsResult {
+  smoothed_states : Array[Array[Double]]
+  smoothed_covs : Array[@matrix.Matrix]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `smoothed_states` | `Array[Array[Double]]` | 各時刻 $k = 0, \dots, T-1$ の平滑化状態推定値 $\hat{x}_{k\mid T-1}$。 |
+| `smoothed_covs` | `Array[@matrix.Matrix]` | 各時刻 $k = 0, \dots, T-1$ の平滑化誤差共分散行列 $P_{k\mid T-1}$。 |
+
+### `ExtendedKalmanFilter`
+
+Joseph 形式共分散更新と自動中心差分ヤコビアンフォールバックを備えた非線形拡張 Kalman フィルタ（EKF）です。
+
+```moonbit
+pub struct ExtendedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 現在の状態推定ベクトル $\hat{x} \in \mathbb{R}^n$。 |
+| `p` | `@matrix.Matrix` | 現在の対称誤差共分散行列 $P \in \mathbb{R}^{n \times n}$。 |
+
+### `UnscentedKalmanFilter`
+
+Cholesky 分解で生成した $2n + 1$ 個の Merwe スケーリング・シグマ点を伝播するアンセンテッド Kalman フィルタ（UKF）です。
+
+```moonbit
+pub struct UnscentedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+  n : Int
+  lambda : Double
+  wm : FixedArray[Double]
+  wc : FixedArray[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 現在の状態推定ベクトル $\hat{x} \in \mathbb{R}^n$。 |
+| `p` | `@matrix.Matrix` | 現在の対称誤差共分散行列 $P \in \mathbb{R}^{n \times n}$。 |
+| `n` | `Int` | 状態次元 $n \ge 1$。 |
+| `lambda` | `Double` | Merwe 合成スケーリング係数 $\lambda = \alpha^2(n + \kappa) - n$。 |
+| `wm` | `FixedArray[Double]` | 平均再構成用シグマ点重み。 |
+| `wc` | `FixedArray[Double]` | 共分散再構成用シグマ点重み。 |
+
+### `StateSpace`
+
+連続時間または離散時間の線形時不変（LTI）状態空間表現 $(A, B, C, D)$ です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct StateSpace {
+  a : @matrix.Matrix
+  b : @matrix.Matrix
+  c : @matrix.Matrix
+  d : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `a` | `@matrix.Matrix` | 状態行列 $A \in \mathbb{R}^{n \times n}$。 |
+| `b` | `@matrix.Matrix` | 入力行列 $B \in \mathbb{R}^{n \times m}$。 |
+| `c` | `@matrix.Matrix` | 出力行列 $C \in \mathbb{R}^{p \times n}$。 |
+| `d` | `@matrix.Matrix` | 直達行列 $D \in \mathbb{R}^{p \times m}$。 |
+
+### `BodeResult`
+
+`bode_response` が返す連続時間周波数応答データです。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BodeResult {
+  omegas : Array[Double]
+  mag_db : Array[Double]
+  phase_rad : Array[Double]
+  response : Array[@complex.Complex]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `omegas` | `Array[Double]` | 評価角周波数 $\omega_k$（rad/s）。 |
+| `mag_db` | `Array[Double]` | ゲイン $20 \log_{10} \lvert H(j\omega_k)\rvert$（dB）。 |
+| `phase_rad` | `Array[Double]` | 位相角 $\arg H(j\omega_k) \in (-\pi, \pi]$（rad）。 |
+| `response` | `Array[@complex.Complex]` | 複素伝達関数値 $H(j\omega_k) = C (j\omega_k I - A)^{-1} B + D$。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### PID コントローラ（`PidController`）
+
+#### `PidController::new`
+
+```moonbit
+pub fn PidController::new(
+  kp : Double,
+  ki : Double,
+  kd : Double,
+  out_min? : Double,
+  out_max? : Double,
+  tau_d? : Double = 0.0,
+  anti_windup? : Bool = true,
+) -> PidController raise @numeric.NumericError
+```
+
+比例ゲイン `kp`、積分ゲイン `ki`、微分ゲイン `kd` を持つ離散 PID コントローラを構築します。`out_min`・`out_max` で出力飽和範囲を指定し、`tau_d` で 1 次微分ローパスフィルタ時定数（`0.0` で無フィルタ）、`anti_windup` で条件付き積分クランプ（既定 `true`）を設定します。非有限値・`tau_d < 0`・`out_min > out_max` では `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let pid = @control.PidController::new(
+  1.5, 0.4, 0.05,
+  out_min=0.0,
+  out_max=100.0,
+  tau_d=0.02,
+  anti_windup=true,
+)
+```
+
+#### `PidController::reset`
+
+```moonbit
+pub fn PidController::reset(
+  self : PidController,
+  measurement? : Double,
+  output? : Double,
+  setpoint? : Double,
+) -> Unit
+```
+
+コントローラ内部状態をリセットします。`measurement` を渡すと初回ステップの微分スパイクを防ぎ、`output` を渡すと出力範囲にクランプした値で積分器を初期化してバンプレス転送を実現します。`d_filtered` は `0.0` にリセットされます。
+
+```moonbit
+pid.reset(measurement=25.0, output=40.0)
+```
+
+#### `PidController::integral`
+
+```moonbit
+pub fn PidController::integral(self : PidController) -> Double
+```
+
+現在の累積積分寄与を返します。
+
+```moonbit
+let i_term = pid.integral()
+```
+
+#### `PidController::step`
+
+```moonbit
+pub fn PidController::step(
+  self : PidController,
+  setpoint : Double,
+  measurement : Double,
+  dt : Double,
+) -> Double
+```
+
+サンプル間隔 `dt` だけ PID コントローラを進め、クランプ済みの制御出力を返します。測定値微分（`-kd * dy/dt` に `tau_d` フィルタを適用）を用いるため目標値ステップでも微分キックが発生しません。`dt <= 0` または非有限の場合は内部状態を更新せず現在出力をクランプして返します。
+
+```moonbit
+let u = pid.step(50.0, 48.2, 0.01)
+```
+
+---
+
+### 線形 Kalman フィルタと RTS 平滑化
+
+#### `KalmanFilter::new`
+
+```moonbit
+pub fn KalmanFilter::new(
+  f : @matrix.Matrix,
+  h : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  b? : @matrix.Matrix,
+) -> KalmanFilter raise @numeric.NumericError
+```
+
+状態遷移行列 `f`（$n \times n$）、観測行列 `h`（$m \times n$）、プロセスノイズ共分散 `q`（$n \times n$）、観測ノイズ共分散 `r`（$m \times m$）、初期状態 `x0`（長さ $n$）、初期共分散 `p0`（$n \times n$、自動対称化）、および任意の制御入力行列 `b`（$n \times p$）を検証して線形 `KalmanFilter` を生成します。次元不整合では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let kf = @control.KalmanFilter::new(f, h, q, r, [0.0, 0.0], p0, b=b_mat)
+```
+
+#### `KalmanFilter::predict`
+
+```moonbit
+pub fn KalmanFilter::predict(
+  self : KalmanFilter,
+  u? : Array[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+予測ステップ $\hat{x} \leftarrow F\hat{x} (+ Bu)$、$P \leftarrow \frac{1}{2}(M + M^T)$（$M = F P F^T + Q$）を実行します。`b` が `None` なのに `u` を渡すと `@numeric.InvalidInput`、`u` の長さが `b.cols()` と一致しないと `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+kf.predict(u=[1.0])
+```
+
+#### `KalmanFilter::update`
+
+```moonbit
+pub fn KalmanFilter::update(
+  self : KalmanFilter,
+  z : Array[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+観測ベクトル `z`（長さ $m$）による更新ステップを実行します。`@linalg.solve_matrix` でカルマンゲイン $K = P H^T S^{-1}$ を求め、状態更新と対称化 Joseph 形式共分散更新を行います。長さ不一致で `@numeric.InvalidDimension`、$S$ が特異なら `@numeric.SingularMatrix` を送出します。
+
+```moonbit
+kf.update([1.25])
+```
+
+#### `KalmanFilter::state`
+
+```moonbit
+pub fn KalmanFilter::state(self : KalmanFilter) -> Array[Double]
+```
+
+現在の状態推定ベクトル $\hat{x}$ のコピーを返します。
+
+```moonbit
+let x_hat = kf.state()
+```
+
+#### `KalmanFilter::covariance`
+
+```moonbit
+pub fn KalmanFilter::covariance(self : KalmanFilter) -> @matrix.Matrix
+```
+
+現在の誤差共分散行列 $P$ のコピーを返します。
+
+```moonbit
+let p_hat = kf.covariance()
+```
+
+#### `rts_smoother`
+
+```moonbit
+pub fn rts_smoother(
+  f : @matrix.Matrix,
+  h : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  measurements : Array[Array[Double]],
+  b? : @matrix.Matrix,
+  controls? : Array[Array[Double]],
+) -> RtsResult raise @numeric.NumericError
+```
+
+観測列 `measurements[0..T-1]` に対する固定区間 Rauch–Tung–Striebel 最適平滑化を実行します。`(x0, p0)` を $k=0$ 観測前の事前分布として前向きフィルタを実行し、その後ろ向き RTS パスで全時刻の事後分布を求めます。`measurements` が空の場合は空配列を返します。次元不整合や `controls` 長不正（$T-1$ でも $T$ でもない）で `@numeric.InvalidDimension`、特異共分散で `@numeric.SingularMatrix` を送出します。
+
+```moonbit
+let res = @control.rts_smoother(f, h, q, r, x0, p0, measurements)
+let x0_smooth = res.smoothed_states[0]
+```
+
+---
+
+### 非線形フィルタリング（`ExtendedKalmanFilter` / `UnscentedKalmanFilter`）
+
+#### `ExtendedKalmanFilter::new`
+
+```moonbit
+pub fn ExtendedKalmanFilter::new(
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+) -> ExtendedKalmanFilter raise @numeric.NumericError
+```
+
+空でない初期状態 `x0`（長さ $n$）と $n \times n$ 初期共分散 `p0`（自動対称化）から EKF を構築します。次元不正では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let ekf = @control.ExtendedKalmanFilter::new([1.0, 0.0], @matrix.Matrix::identity(2))
+```
+
+#### `ExtendedKalmanFilter::predict`
+
+```moonbit
+pub fn ExtendedKalmanFilter::predict(
+  self : ExtendedKalmanFilter,
+  f_fn : (Array[Double]) -> Array[Double],
+  q : @matrix.Matrix,
+  f_jac? : (Array[Double]) -> @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+非線形状態遷移関数 `f_fn` とプロセスノイズ `q`（$n \times n$）で EKF 予測を行います。解析ヤコビアン `f_jac` を省略した場合は `@numeric.numerical_jacobian` による中心差分ヤコビアンを自動計算します。次元不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+ekf.predict(
+  fn(x) { [x[0] + 0.1 * x[1], x[1] - 0.1 * @math.sin(x[0])] },
+  q_proc,
+)
+```
+
+#### `ExtendedKalmanFilter::update`
+
+```moonbit
+pub fn ExtendedKalmanFilter::update(
+  self : ExtendedKalmanFilter,
+  h_fn : (Array[Double]) -> Array[Double],
+  z : Array[Double],
+  r : @matrix.Matrix,
+  h_jac? : (Array[Double]) -> @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+非線形観測モデル `h_fn`、観測値 `z`（長さ $m \ge 1$）、観測ノイズ `r`（$m \times m$）を用いて Joseph 形式の EKF 更新を行います。`h_jac` 省略時は自動数値ヤコビアンを使用します。次元不一致で `@numeric.InvalidDimension`、特異な $S$ で `@numeric.SingularMatrix` を送出します。
+
+```moonbit
+ekf.update(fn(x) { [x[0] * x[0]] }, [0.95], r_meas)
+```
+
+#### `ExtendedKalmanFilter::state`
+
+```moonbit
+pub fn ExtendedKalmanFilter::state(self : ExtendedKalmanFilter) -> Array[Double]
+```
+
+現在の EKF 状態推定ベクトルのコピーを返します。
+
+```moonbit
+let x = ekf.state()
+```
+
+#### `ExtendedKalmanFilter::covariance`
+
+```moonbit
+pub fn ExtendedKalmanFilter::covariance(
+  self : ExtendedKalmanFilter,
+) -> @matrix.Matrix
+```
+
+現在の EKF 誤差共分散行列のコピーを返します。
+
+```moonbit
+let p = ekf.covariance()
+```
+
+#### `UnscentedKalmanFilter::new`
+
+```moonbit
+pub fn UnscentedKalmanFilter::new(
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  alpha? : Double = 0.1,
+  beta? : Double = 2.0,
+  kappa? : Double = 0.0,
+) -> UnscentedKalmanFilter raise @numeric.NumericError
+```
+
+初期状態 `x0`、初期共分散 `p0`、および Merwe スケーリング係数 `alpha`（既定 `1.0e-3`、有限かつ `> 0`）、`beta`（既定 `2.0`、ガウス分布で最適）、`kappa`（既定 `0.0`）を指定して UKF を構築します。次元不正で `@numeric.InvalidDimension`、`alpha <= 0` や `n + lambda <= 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let ukf = @control.UnscentedKalmanFilter::new(
+  [1.0, 0.0],
+  @matrix.Matrix::identity(2).scale(0.1),
+  alpha=0.1,
+  beta=2.0,
+  kappa=0.0,
+)
+```
+
+#### `UnscentedKalmanFilter::predict`
+
+```moonbit
+pub fn UnscentedKalmanFilter::predict(
+  self : UnscentedKalmanFilter,
+  f_fn : (Array[Double]) -> Array[Double],
+  q : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+`@linalg.cholesky` で $2n + 1$ 個の Merwe シグマ点を生成し、`f_fn` を通して伝播させた重み付き平均と対称化共分散（`+ q`）へ更新します。次元不一致で `@numeric.InvalidDimension`、$(n+\lambda)P$ が正定値でない場合は `@numeric.NotPositiveDefinite` を送出します。
+
+```moonbit
+ukf.predict(fn(x) { [x[0] + 0.1 * x[1], x[1]] }, q_proc)
+```
+
+#### `UnscentedKalmanFilter::update`
+
+```moonbit
+pub fn UnscentedKalmanFilter::update(
+  self : UnscentedKalmanFilter,
+  h_fn : (Array[Double]) -> Array[Double],
+  z : Array[Double],
+  r : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+シグマ点を `h_fn` で観測空間へ写像し、イノベーション共分散 $S$ と相互共分散 $P_{xz}$ からゲイン $K = P_{xz} S^{-1}$ を解いて状態と対称化共分散 $P \leftarrow P - K S K^T$ を更新します。`@numeric.InvalidDimension`、`@numeric.NotPositiveDefinite`、または `@numeric.SingularMatrix` を送出し得ます。
+
+```moonbit
+ukf.update(fn(x) { [(x[0] * x[0] + x[1] * x[1]).sqrt()] }, [1.02], r_meas)
+```
+
+#### `UnscentedKalmanFilter::state`
+
+```moonbit
+pub fn UnscentedKalmanFilter::state(
+  self : UnscentedKalmanFilter,
+) -> Array[Double]
+```
+
+現在の UKF 状態推定ベクトルのコピーを返します。
+
+```moonbit
+let x = ukf.state()
+```
+
+#### `UnscentedKalmanFilter::covariance`
+
+```moonbit
+pub fn UnscentedKalmanFilter::covariance(
+  self : UnscentedKalmanFilter,
+) -> @matrix.Matrix
+```
+
+現在の UKF 誤差共分散行列のコピーを返します。
+
+```moonbit
+let p = ukf.covariance()
+```
+
+---
+
+### LTI 状態空間・離散化・応答解析
+
+#### `StateSpace::new`
+
+```moonbit
+pub fn StateSpace::new(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  c : @matrix.Matrix,
+  d : @matrix.Matrix,
+) -> StateSpace raise @numeric.NumericError
+```
+
+`a`（$n \times n$）、`b`（$n \times m$）、`c`（$p \times n$）、`d`（$p \times m$）（$n, m, p \ge 1$）の形状を検証・複製して `StateSpace` を構築します。形状不正では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let ss = @control.StateSpace::new(a, b, c, d)
+```
+
+#### `c2d_zoh`
+
+```moonbit
+pub fn c2d_zoh(
+  ss : StateSpace,
+  dt : Double,
+) -> StateSpace raise @numeric.NumericError
+```
+
+サンプリング周期 `dt > 0` に対する厳密なゼロ次ホールド（ZOH）離散化を、Van Loan 拡大ブロック行列 $\begin{bmatrix} A & B \\ 0 & 0 \end{bmatrix} \Delta t$ の行列指数 `@linalg.expm` により計算します。`C`, `D` はそのまま保持され、特異な `A` でも高精度に動作します。`dt <= 0` または非有限で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let disc_zoh = @control.c2d_zoh(ss, 0.01)
+```
+
+#### `c2d_tustin`
+
+```moonbit
+pub fn c2d_tustin(
+  ss : StateSpace,
+  dt : Double,
+) -> StateSpace raise @numeric.NumericError
+```
+
+サンプリング周期 `dt > 0` に対する厳密な双一次（Tustin / 台形）変換を実行します。$M = I - \frac{\Delta t}{2}A$ として $A_d = M^{-1}(I + \frac{\Delta t}{2}A)$、$B_d = \Delta t M^{-1} B$、$C_d = C M^{-1}$、$D_d = D + \frac{\Delta t}{2} C M^{-1} B$ を計算します。`dt <= 0` または非有限で `@numeric.InvalidInput`、$M$ が特異なら `@numeric.SingularMatrix` を送出します。
+
+```moonbit
+let disc_tustin = @control.c2d_tustin(ss, 0.01)
+```
+
+#### `bode_response`
+
+```moonbit
+pub fn bode_response(
+  ss : StateSpace,
+  omegas : Array[Double],
+  input_idx? : Int = 0,
+  output_idx? : Int = 0,
+) -> BodeResult raise @numeric.NumericError
+```
+
+SISO チャネル `(input_idx -> output_idx)` の連続時間周波数応答 $H(j\omega) = C (j\omega I - A)^{-1} B + D$ を角周波数配列 `omegas`（rad/s）上で `@linalg.solve_complex` により評価します。インデックス範囲外で `@numeric.BoundsError`、$j\omega I - A$ が特異な場合は `@numeric.SingularMatrix` を送出します。
+
+```moonbit
+let bode = @control.bode_response(ss, [0.1, 1.0, 10.0, 100.0])
+```
+
+#### `step_response`
+
+```moonbit
+pub fn step_response(
+  ss : StateSpace,
+  dt : Double,
+  n_steps : Int,
+  input_idx? : Int = 0,
+) -> (Array[Double], Array[Array[Double]]) raise @numeric.NumericError
+```
+
+初期状態 $x(0) = 0$ からチャネル `input_idx` へ単位ステップ入力を加えたときの時刻 $t_k = k \cdot \Delta t$（$k = 0, \dots, \text{n\_steps} - 1$）における厳密応答を `c2d_zoh` 経由で計算し、`(times, outputs)`（各 `outputs[k]` は長さ $p$）を返します。`n_steps < 1` や `dt <= 0` で `@numeric.InvalidInput`、`input_idx` 範囲外で `@numeric.BoundsError` を送出します。
+
+```moonbit
+let (ts, ys) = @control.step_response(ss, 0.05, 100)
+```
+
+---
+
+### 可制御性・可観測性・最適制御（LQR / DLQR / LQE）
+
+#### `controllability_matrix`
+
+```moonbit
+pub fn controllability_matrix(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Kalman 可制御性行列 $\mathcal{C} = [B, AB, A^2 B, \dots, A^{n-1} B] \in \mathbb{R}^{n \times (nm)}$ を構築します。形状不正では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let ctrb = @control.controllability_matrix(a, b)
+```
+
+#### `observability_matrix`
+
+```moonbit
+pub fn observability_matrix(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Kalman 可観測性行列 $\mathcal{O} = [C^T, (CA)^T, \dots, (CA^{n-1})^T]^T \in \mathbb{R}^{(np) \times n}$ を構築します。形状不正では `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let obsv = @control.observability_matrix(a, c)
+```
+
+#### `is_controllable`
+
+```moonbit
+pub fn is_controllable(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+) -> Bool raise @numeric.NumericError
+```
+
+可制御性行列の SVD 数値ランク `@linalg.rank(ctrb, rcond=tol) == a.rows()` により $(A, B)$ が可制御か判定します。
+
+```moonbit
+let ok = @control.is_controllable(a, b, tol=1.0e-10)
+```
+
+#### `is_observable`
+
+```moonbit
+pub fn is_observable(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+) -> Bool raise @numeric.NumericError
+```
+
+可観測性行列の SVD 数値ランク `@linalg.rank(obsv, rcond=tol) == a.rows()` により $(A, C)$ が可観測か判定します。
+
+```moonbit
+let ok = @control.is_observable(a, c, tol=1.0e-10)
+```
+
+#### `lqr`
+
+```moonbit
+pub fn lqr(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+連続時間系 $\dot{x} = Ax + Bu$ に対し評価関数 $\int_0^\infty (x^T Q x + u^T R u)\,dt$ を最小化する線形二次レギュレータ（LQR）を `@linalg.solve_care` で解き、最適状態フィードバックゲイン $K = R^{-1} B^T P$ と Riccati 解 $P$ の組 `(K, P)` を返します（$u = -Kx$ が $A - BK$ を安定化）。
+
+```moonbit
+let (k, p) = @control.lqr(a, b, q, r)
+```
+
+#### `dlqr`
+
+```moonbit
+pub fn dlqr(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+離散時間系 $x_{k+1} = Ax_k + Bu_k$ に対し評価関数 $\sum_{k=0}^\infty (x_k^T Q x_k + u_k^T R u_k)$ を最小化する離散 LQR（DLQR）を `@linalg.solve_dare` で解き、$K = (R + B^T P B)^{-1} B^T P A$ と Riccati 解 $P$ の組 `(K, P)` を返します。
+
+```moonbit
+let (kd, pd) = @control.dlqr(ad, bd, q, r)
+```
+
+#### `lqe`
+
+```moonbit
+pub fn lqe(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+  q_proc : @matrix.Matrix,
+  r_meas : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+連続時間系 $\dot{x} = Ax + w$（$\mathbb{E}[ww^T] = Q_{\text{proc}}$）、$y = Cx + v$（$\mathbb{E}[vv^T] = R_{\text{meas}}$）に対する線形二次推定器（定常 Kalman–Bucy フィルタ）を双対 CARE $A P + P A^T - P C^T R_{\text{meas}}^{-1} C P + Q_{\text{proc}} = 0$ から解き、$A - LC$ を安定化する最適オブザーバゲイン $L = P C^T R_{\text{meas}}^{-1}$ と誤差共分散 $P$ の組 `(L, P)` を返します。
+
+```moonbit
+let (l_gain, p_est) = @control.lqe(a, c, q_proc, r_meas)
+```

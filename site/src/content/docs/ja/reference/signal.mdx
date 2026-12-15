@@ -1,90 +1,958 @@
 ---
-title: signal — 平滑化・ベースライン・ピーク検出・フィルタ・ウェーブレット
-description: ks250206/moonScienceCore/signal の API リファレンス。scipy.signal と pybaselines を Pure MoonBit で統合。ピーク関数、Savitzky-Golay、7 種のベースライン補正、プロミネンス・FWHM ピーク検出、畳み込み、デコンボリューション、Butterworth IIR、Welch PSD、STFT、ウェーブレット。
+title: signal — 分光解析・フィルタ・ウェーブレット・2次元画像・リアルタイム DSP
+description: ks250206/moonScienceCore/signal パッケージの完全 API リファレンス。分光ピークプロファイル、Savitzky-Golay、7種のベースライン補正（ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly）、find_peaks、FFT 畳み込み・Wiener/Richardson-Lucy 逆畳み込み、Butterworth FIR/IIR・v0.3.0 SOS ストリーミングフィルタ、デジタルロックインアンプ、Hampel スパイク除去、2次元 Poisson 位相アンラップ、Welch/STFT/DWT/CWT、2次元顕微鏡フィルタ。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/signal`
 
-`signal` パッケージは Python の `scipy.signal` と `pybaselines` の実験分光向け主要機能を Pure MoonBit に統合したものです。XPS・XRD・Raman・XAFS・NMR で共通利用でき、実験解析コードの重複実装を大幅に削減します。
+`ks250206/moonScienceCore/signal` は、**科学信号処理・分光スペクトル解析・2 次元顕微鏡画像処理・リアルタイム実験計測 DSP** を統合した純粋 MoonBit パッケージです。
+- **分光プロファイル関数**: `gaussian`, `lorentzian`, 厳密 `voigt`, `pseudo_voigt`, 金属 XPS 非対称 `doniach_sunjic`。
+- **平滑化・ピーク検出**: Savitzky–Golay（`savgol_coeffs`, `savgol_filter`, 非等間隔対応 `savgol_filter_xy`）、1 次元ガウシアン／メディアンフィルタ、および $O(N)$ 単調スタックによる厳密プロミネンス・補間 FWHM 付き `find_peaks`。
+- **7 種のベースライン補正**: ゼロアロケーション五重対角 Whittaker `baseline_als` / `baseline_arpls` / `baseline_airpls`、XRD/EDS 用 `baseline_snip`、XPS 用 `baseline_shirley`（Smart Shirley 対応）および $O(N \log N)$ `baseline_tougaard`、MGS 直交基底 `baseline_modpoly`。
+- **畳み込み・逆畳み込み・古典フィルタ**: 自動 FFT 切替 `convolve`, `fft_convolve`, `correlate`, `autocorrelate`, `deconvolve_wiener`, `deconvolve_richardson_lucy`, `lfilter`, `filtfilt`, `butter_lowpass`/`highpass`/`bandpass`, `firwin_lowpass`。
+- **リアルタイム・実験計測 DSP（v0.3.0）**: 高次でも数値安定な縦続 2 次セクション（`SosSection`, `SosFilter`, `butterworth_sos`, `sosfilt`, `sosfiltfilt`）、直交 I/Q **デジタルロックインアンプ**（`LockInAmplifier`, `lock_in_demodulate`）、バッチ＆ストリーミング **Hampel** 外れ値・スパイク除去（`hampel_filter`, `HampelFilter`）、および 2 次元 DCT-II Poisson 厳密 **位相アンラッピング**（`unwrap_phase_2d`）。
+- **スペクトル推定・ウェーブレット・2 次元顕微鏡フィルタ**: `welch`, `periodogram`, `stft`, Haar / Daubechies-4 DWT・IDWT（`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`）、FFT 高速化 CWT（`cwt_morlet`, `cwt_ricker`）、および 2 次元フィルタ（`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`）。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部依存なし） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数学モデル・アルゴリズム概要
+
+- **縦続 2 次セクション（SOS）**: 直接多項式形式 $(b, a)$ は 6–8 次以上で数値的に悪条件化します。`butterworth_sos` はアナログ原型極をセクションごとに双一次変換して極半径昇順に整列するため、`order >= 12` の高次フィルタでも安定動作します。
+  $$
+  H(z) = \prod_{s=0}^{S-1} \frac{b_{0,s} + b_{1,s} z^{-1} + b_{2,s} z^{-2}}{1 + a_{1,s} z^{-1} + a_{2,s} z^{-2}}
+  $$
+- **直交ロックイン復調**: 入力 $x[n]$ に $2\cos(2\pi f_{\text{ref}} n / f_s)$ と $-2\sin(2\pi f_{\text{ref}} n / f_s)$ を乗算し、同一特性の Butterworth SOS ローパスフィルタを通します。$x[n] = A\cos(2\pi f_{\text{ref}} n / f_s + \phi)$ の定常出力は $I = A\cos\phi$, $Q = A\sin\phi$, $\text{amplitude} = A$, $\text{phase} = \phi$ となります。
+- **厳密 2 次元位相アンラッピング（`unwrap_phase_2d`）**: 離散ノイマン境界 Poisson 方程式 $\Delta_{\text{2D}} \phi = \nabla \cdot \operatorname{wrap}(\nabla \psi)$（Ghiglia & Romero, 1994）を正規直交 2 次元 DCT-II 固有値 $\lambda_{p,q} = -4\bigl(\sin^2(\pi p / 2M) + \sin^2(\pi q / 2N)\bigr)$ を用いて $O(MN \log(MN))$ で厳密求解します。
 
 ## クイックスタート
 
 ```moonbit
 fn signal_example() -> Unit raise @numeric.NumericError {
-  let x = @numeric.linspace(0.0, 100.0, 201)
-  let y = x.map(fn(t) {
-    10.0 + 0.1 * t + @signal.gaussian(t, 80.0, 35.0, 3.0) + @signal.lorentzian(t, 50.0, 70.0, 2.5)
+  // 1. 合成スペクトルのベースライン除去とピーク検出
+  let y = Array::makei(200, fn(i) {
+    let x = i.to_double()
+    10.0 + 0.05 * x + @signal.voigt(x, 120.0, 80.0, 3.0, 2.0) + @signal.gaussian(x, 80.0, 140.0, 4.0)
   })
-  let bl = @signal.baseline_als(y, lam=1.0e5, p=0.005)
-  let smooth = @signal.savgol_filter(bl.corrected, 9, 2)
-  let peaks = @signal.find_peaks(smooth, prominence=1.0, distance=15)
-  println("found \{peaks.length()} peaks; first width = \{peaks[0].width} samples")
+  let bl = @signal.baseline_arpls(y, lam=1.0e5)
+  let peaks = @signal.find_peaks(bl.corrected, prominence=2.0)
+
+  // 2. 高次ゼロ位相 SOS Butterworth バンドパスフィルタ（v0.3.0）
+  let sos = @signal.butterworth_sos(8, 10.0, 1000.0, kind=@signal.FilterKind::BandPass, high_cutoff=80.0)
+  let filtered = @signal.sosfiltfilt(sos, bl.corrected)
+
+  // 3. Hampel スパイク外れ値除去
+  let (cleaned, spikes) = @signal.hampel_filter(filtered, half_window=3, n_sigma=3.0)
+  println("検出ピーク数: \{peaks.length()}, 除去スパイク数: \{spikes.length()}, 長さ=\{cleaned.length()}")
 }
 ```
 
 ---
 
-## ピーク・線型関数
+## 定数・エラー型
 
-| 関数 | シグネチャ | 説明 |
-| --- | --- | --- |
-| `gaussian` | `(x, amplitude, center, sigma) -> Double` | 単位面積正規化ガウス関数 × `amplitude` |
-| `lorentzian` | `(x, amplitude, center, gamma) -> Double` | 単位面積正規化ローレンツ関数（HWHM $\gamma$） |
-| `voigt` | `(x, amplitude, center, sigma, gamma) -> Double raise NumericError` | Faddeeva 関数 `@special.voigt_profile` による厳密フォークト関数 |
-| `pseudo_voigt` | `(x, amplitude, center, sigma, fraction) -> Double` | 共通 HWHM `sigma` による $(1-\eta)G + \eta L$ 擬似フォークト |
-| `doniach_sunjic` | `(x, amplitude, center, gamma, alpha) -> Double` | 金属 XPS 内殻スペクトル向けの非対称 Doniach–Šunjić 関数（$\alpha \in [0, 1)$） |
+`signal` パッケージ固有の定数・エラー型はなく、失敗し得るすべての関数は `@numeric.NumericError` を送出します。
 
----
-
-## 平滑化・数値微分
-
-| 関数 | 説明 |
-| --- | --- |
-| `savgol_coeffs(window_length, polyorder, deriv?, delta?)` | Vandermonde 擬似逆行列による Savitzky–Golay FIR カーネル。 |
-| `savgol_filter(y, window_length, polyorder, deriv?, delta?)` | SciPy `mode='interp'` 多項式端点による多項式平滑化および $d$ 階微分。 |
-| `savgol_filter_xy(x, y, window_length, polyorder, deriv?)` | 不等間隔・降順の物理座標 $x$ に対応した局所多項式 Savitzky–Golay 平滑化および $d$ 階微分。 |
-| `gaussian_filter1d(y, sigma, truncate?)` | 1D ガウシアンカーネル平滑化。 |
-| `median_filter1d(y, kernel_size)` | スパイク・宇宙線ノイズ除去向けメディアンフィルタ。 |
+| バリアント | `signal` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | 偶数または `< 1` の窓長、`polyorder >= window_length`、不正な `deriv`、非正の `sigma`/`fs`/ウェーブレット幅、空入力、`a[0] == 0`、非有限 SOS 係数、ベースライン点数不足（`< 3`）。 |
+| `@numeric.InvalidDimension(String)` | `savgol_filter_xy` の `x`/`y` 長さ不一致、DWT の奇数または不足長、IDWT の `approx`/`detail` 長さ不一致。 |
+| `@numeric.OutOfRange(String)` | 正規化カットオフが `(0, 1)` 外、`lowcut >= highcut`、物理カットオフや `ref_freq` が `(0, fs/2)` 外。 |
+| `@numeric.NotPositiveDefinite(String)` | Whittaker 五重対角 $LDL^T$ ソルバで非正ピボットが発生した場合。 |
 
 ---
 
-## ベースライン補正（`BaselineResult`）
+## 型リファレンス
 
-7 種類すべての推定器が `BaselineResult { baseline, corrected, n_iter, converged }` を返します。
+### `ConvolveMode`
 
-| 関数 | 手法・適用分野 |
-| --- | --- |
-| `baseline_als(y, lam?, p?, max_iter?, tol?)` | Eilers–Boelens 非対称最小二乗（ALS）。五重対角 Whittaker $LDL^T$ により 1 反復 $O(N)$。 |
-| `baseline_arpls(y, lam?, max_iter?, tol?)` | Baek らによる非対称再重み付け罰則付き最小二乗（arPLS、$O(N)$）。 |
-| `baseline_airpls(y, lam?, max_iter?, tol?)` | Zhang らによる適応反復再重み付け PLS（airPLS、$O(N)$）。 |
-| `baseline_snip(y, max_half_window?, lls?, decreasing?)` | Ryan らによる SNIP ピーククリッピング（LLS 変換オプション付き、XRD / EDS / $\gamma$ 線）。 |
-| `baseline_shirley(x, y, max_iter?, tol?, endpoint_avg?, smart?)` | XPS 向け反復 Proctor–Sherwood Shirley バックグラウンド（昇順・降順の結合エネルギー軸、端点平均化 `endpoint_avg`・Smart Shirley 制限 `smart` に対応）。 |
-| `baseline_tougaard(x, y, b?, c?, d?, endpoint_avg?)` | XPS 向けユニバーサル Tougaard 非弾性散乱バックグラウンド（$D=0$ は $B T / (C + T^2)^2$、3 パラメータ $D>0$ は $B T / [(C - T^2)^2 + D T^2]$、端点平均化対応）。 |
-| `baseline_modpoly(x, y, poly_order?, max_iter?, tol?)` | Lieber–Mahadevan-Jansen 修正多項式ベースライン（Raman / 蛍光バックグラウンド）。 |
+1 次元・2 次元の畳み込みおよび相関の出力サイズ指定です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum ConvolveMode {
+  Full
+  Same
+  Valid
+}
+```
+
+| バリアント | 出力サイズ（1 次元長 $N_a, N_b$） | 説明 |
+| :--- | :--- | :--- |
+| `Full` | $N_a + N_b - 1$ | すべての境界重なりを含む完全離散畳み込み・相関。 |
+| `Same` | $N_a$ | 第 1 引数（`a` または `image`）と同一形状の中心切り出し。 |
+| `Valid` | $\max(N_a, N_b) - \min(N_a, N_b) + 1$ | ゼロパディングなしで重なる有効領域のみ（2 次元では `image >= kernel` が必要）。 |
+
+### `FilterKind`
+
+`butterworth_sos` の周波数選択特性を指定します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum FilterKind {
+  LowPass
+  HighPass
+  BandPass
+  BandStop
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `LowPass` | `cutoff`（Hz）以下を通過する低域通過フィルタ。 |
+| `HighPass` | `cutoff`（Hz）以上を通過する高域通過フィルタ。 |
+| `BandPass` | `(cutoff, high_cutoff)`（Hz）を通過する帯域通過フィルタ（極数 $2 \times \text{order}$）。 |
+| `BandStop` | `(cutoff, high_cutoff)`（Hz）を減衰させる帯域阻止（ノッチ）フィルタ。 |
+
+### `BaselineResult`
+
+全 7 種の `baseline_*` 関数が返す診断結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BaselineResult {
+  baseline : Array[Double]
+  corrected : Array[Double]
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `baseline` | `Array[Double]` | 推定されたバックグラウンド曲線 $b[i]$。 |
+| `corrected` | `Array[Double]` | ベースライン差し引き済み信号 $y[i] - b[i]$。 |
+| `n_iter` | `Int` | 反復回数（非反復の Tougaard では `1`）。 |
+| `converged` | `Bool` | 収束判定を満たした場合 `true`（SNIP・Tougaard では常に `true`）。 |
+
+### `PeakInfo`
+
+`find_peaks` が検出した各ピークのメタデータです。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PeakInfo {
+  index : Int
+  height : Double
+  prominence : Double
+  left_base : Int
+  right_base : Int
+  width : Double
+  width_height : Double
+  left_ip : Double
+  right_ip : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `index` | `Int` | ピーク極大のサンプル添字（平坦プラトーは中点）。 |
+| `height` | `Double` | ピーク高さ `y[index]`。 |
+| `prominence` | `Double` | 左右基底鞍点のうち高い側からの突出度。 |
+| `left_base`, `right_base` | `Int` | 左右のプロミネンス基底最小値の添字。 |
+| `width` | `Double` | `rel_height` におけるサブサンプル補間幅 `right_ip - left_ip`（`rel_height=0.5` で FWHM）。 |
+| `width_height` | `Double` | 幅評価高さ `height - prominence * rel_height`。 |
+| `left_ip`, `right_ip` | `Double` | 線形補間された左右交差座標。 |
+
+### `SosSection`
+
+$a_0 = 1$ 正規化済み 2 次セクション（バイクワッド）$H(z) = (b_0 + b_1 z^{-1} + b_2 z^{-2}) / (1 + a_1 z^{-1} + a_2 z^{-2})$ です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct SosSection {
+  b0 : Double
+  b1 : Double
+  b2 : Double
+  a1 : Double
+  a2 : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `b0`, `b1`, `b2` | `Double` | 分子（フィードフォワード）係数。 |
+| `a1`, `a2` | `Double` | 分母（フィードバック）係数（$a_0 = 1$ 正規化済み）。 |
+
+### `SosFilter`
+
+直接型 II 転置構造のストリーミング縦続 SOS フィルタです（`step` は $O(S)$・ゼロアロケーション）。
+
+```moonbit
+pub struct SosFilter {
+  sections : Array[SosSection]
+  b0 : FixedArray[Double]
+  b1 : FixedArray[Double]
+  b2 : FixedArray[Double]
+  a1 : FixedArray[Double]
+  a2 : FixedArray[Double]
+  z1 : FixedArray[Double]
+  z2 : FixedArray[Double]
+  n_sections : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `sections` | `Array[SosSection]` | 縦続セクション配列のコピー。 |
+| `b0`, `b1`, `b2`, `a1`, `a2` | `FixedArray[Double]` | 高速ストリーミング処理用の非ボックス化 SoA 係数配列。 |
+| `z1`, `z2` | `FixedArray[Double]` | 各セクションの遅延状態レジスタ。 |
+| `n_sections` | `Int` | セクション数 $S$。 |
+
+### `LockInSample` & `LockInResult`
+
+単一サンプルおよびバッチ直交ロックイン復調の出力構造体です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct LockInSample {
+  i_ch : Double
+  q_ch : Double
+  amplitude : Double
+  phase : Double
+}
+
+#derive(@debug.Debug)
+pub(all) struct LockInResult {
+  i_ch : Array[Double]
+  q_ch : Array[Double]
+  amplitude : Array[Double]
+  phase : Array[Double]
+}
+```
+
+| フィールド | 説明 |
+| :--- | :--- |
+| `i_ch` | 同相成分 $X = A \cos\phi$。 |
+| `q_ch` | 直交成分 $Y = A \sin\phi$。 |
+| `amplitude` | 復調振幅 $R = \sqrt{I^2 + Q^2}$。 |
+| `phase` | 復調位相 $\phi = \operatorname{atan2}(Q, I) \in [-\pi, \pi]$（ラジアン）。 |
+
+### `LockInAmplifier`
+
+ストリーミング対応デジタル 2 相直交ロックインアンプです。
+
+```moonbit
+pub struct LockInAmplifier {
+  cycles_per_sample : Double
+  lpf_i : SosFilter
+  lpf_q : SosFilter
+  mut sample_idx : Int64
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `cycles_per_sample` | `Double` | 正規化参照周波数 $f_{\text{ref}} / f_s$。 |
+| `lpf_i`, `lpf_q` | `SosFilter` | I/Q 両チャネル用の同一 Butterworth SOS ローパスフィルタ。 |
+| `sample_idx` | `Int64` | 64 ビットサンプルカウンタ（小数部折り返しにより長時間計測でも位相精度を維持）。 |
+
+### `HampelFilter`
+
+固定長リングバッファを備えた因果ストリーミング Hampel メディアン/MAD スパイク除去フィルタです。
+
+```moonbit
+pub struct HampelFilter {
+  window_size : Int
+  n_sigma : Double
+  ring : FixedArray[Double]
+  work : FixedArray[Double]
+  mut head : Int
+  mut count : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `window_size` | `Int` | リングバッファ長（$\ge 1$）。 |
+| `n_sigma` | `Double` | $1.4826 \times \mathrm{MAD}$ に対する外れ値判定倍率。 |
+| `ring`, `work` | `FixedArray[Double]` | 事前確保された循環バッファおよびソート作業バッファ（サンプル毎アロケーションなし）。 |
+| `head`, `count` | `Int` | 書き込み位置および有効サンプル数（`0 .. window_size`）。 |
 
 ---
 
-## ピーク検出
+## 関数・メソッド完全リファレンス
 
-`find_peaks(y, height?, threshold?, distance?, prominence?, rel_height?) -> Array[PeakInfo]`
+### 分光プロファイル関数
 
-高さ降順の距離フィルタと線形補間ピーク幅（既定 `rel_height = 0.5` で FWHM）を計算し、`PeakInfo { index, height, prominence, left_base, right_base, width, width_height, left_ip, right_ip }` を返します。
+#### `gaussian`
+
+```moonbit
+pub fn gaussian(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+) -> Double
+```
+
+積分面積 `amplitude`・中心 `center`・標準偏差 `sigma` の正規化ガウス関数 $\frac{A}{\sigma \sqrt{2\pi}} \exp\bigl(-\frac{(x - x_0)^2}{2\sigma^2}\bigr)$。
+
+#### `lorentzian`
+
+```moonbit
+pub fn lorentzian(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  gamma : Double,
+) -> Double
+```
+
+積分面積 `amplitude`・中心 `center`・半値半幅（HWHM）`gamma` の正規化ローレンツ関数 $\frac{A \gamma}{\pi ((x - x_0)^2 + \gamma^2)}$。
+
+#### `voigt`
+
+```moonbit
+pub fn voigt(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+  gamma : Double,
+) -> Double raise @numeric.NumericError
+```
+
+`@special.voigt_profile(x - center, sigma, gamma)` に基づく厳密正規化フォークト関数。
+
+#### `pseudo_voigt`
+
+```moonbit
+pub fn pseudo_voigt(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+  fraction : Double,
+) -> Double
+```
+
+共通 HWHM `sigma`（$\text{FWHM} = 2\sigma$）とローレンツ混合比 `fraction`（$\eta \in [0, 1]$）による擬フォークト関数 $(1 - \eta) G + \eta L$。
+
+#### `doniach_sunjic`
+
+```moonbit
+pub fn doniach_sunjic(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  gamma : Double,
+  alpha : Double,
+) -> Double
+```
+
+金属 XPS 内殻スペクトル用の Doniach–Šunjić 非対称ピーク関数（非対称指数 $\alpha \in [0, 1)$、$\alpha = 0$ でローレンツ関数に一致）。
+
+```moonbit
+let v = @signal.voigt(10.0, 100.0, 10.0, 0.5, 0.3)
+let pv = @signal.pseudo_voigt(10.0, 100.0, 10.0, 0.8, 0.4)
+let ds = @signal.doniach_sunjic(284.5, 50.0, 284.2, 0.35, 0.12)
+```
 
 ---
 
-## 畳み込み・デコンボリューション・フィルタ・PSD・ウェーブレット
+### 平滑化・ピーク検出
 
-| カテゴリ | 関数 |
-| --- | --- |
-| **畳み込み・相関** | `convolve`, `fft_convolve`（$O(N\log N)$）, `correlate`, `autocorrelate`, `convolve2d`, `fft_convolve2d`（`ConvolveMode::Full \| Same \| Valid`） |
-| **2D 顕微画像フィルタ（AFM/SEM）** | `gaussian_filter2d(image, sigma_y, sigma_x?, truncate?)`, `median_filter2d(image, kernel_h, kernel_w?)`（鏡像反射境界） |
-| **デコンボリューション** | `deconvolve_wiener(observed, psf, noise_to_signal)`, `deconvolve_richardson_lucy(observed, psf, iterations?)` |
-| **デジタルフィルタ** | `lfilter(b, a, x)`, `filtfilt(b, a, x)`（ゼロ位相・奇対称パディング）, `butter_lowpass`, `butter_highpass`, `butter_bandpass`, `firwin_lowpass` |
-| **周波数・時間周波数解析** | `periodogram`, `welch(x, fs?, nperseg?, noverlap?)`, `stft(x, nperseg?, noverlap?)` |
-| **ウェーブレット** | `dwt_haar` / `idwt_haar`, `wavedec_haar`（多レベル分解）, `dwt_db4` / `idwt_db4`（Daubechies-4）, `cwt_ricker`, `cwt_morlet`（複素 Morlet CWT） |
+#### `savgol_coeffs`
+
+```moonbit
+pub fn savgol_coeffs(
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+  delta? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+奇数窓長 `window_length`・多項式次数 `polyorder`・微分階数 `deriv`・等間隔刻み `delta` に対する Savitzky–Golay FIR 係数を非ボックス化 Householder QR で計算します。
+
+#### `savgol_filter`
+
+```moonbit
+pub fn savgol_filter(
+  y : Array[Double],
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+  delta? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+等間隔信号 `y` に対する Savitzky–Golay 平滑化・微分フィルタ。SciPy 標準の `mode='interp'` 境界多項式評価により両端まで `polyorder` 次多項式を厳密再現します。
+
+#### `savgol_filter_xy`
+
+```moonbit
+pub fn savgol_filter_xy(
+  x : Array[Double],
+  y : Array[Double],
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+任意の物理座標 `(x, y)` に対する局所多項式 Savitzky–Golay 平滑化・微分フィルタ。等間隔 `x` を自動検出して $O(NW)$ 高速パスへ切り替え、非等間隔では窓ごとの Householder QR（ランク落ち時は SVD）で評価します。
+
+#### `gaussian_filter1d`
+
+```moonbit
+pub fn gaussian_filter1d(
+  y : Array[Double],
+  sigma : Double,
+  truncate? : Double = 4.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+ミラー境界処理付きの 1 次元ガウシアン平滑化フィルタ（カーネル半径 `max(1, round(truncate * sigma))`）。
+
+#### `median_filter1d`
+
+```moonbit
+pub fn median_filter1d(
+  y : Array[Double],
+  kernel_size : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+奇数 `kernel_size`・最近傍端パディングの 1 次元メディアンフィルタ。`K = 3, 5` ではレジスタソートネットワーク、それ以上はスライディング整列窓を使用します。
+
+#### `find_peaks`
+
+```moonbit
+pub fn find_peaks(
+  y : Array[Double],
+  height? : Double,
+  threshold? : Double,
+  distance? : Int,
+  prominence? : Double,
+  rel_height? : Double = 0.5,
+) -> Array[PeakInfo] raise @numeric.NumericError
+```
+
+1 次元信号 `y` の局所極大（平坦プラトーは中点）を検出し、最小 `height`・隣接段差 `threshold`・最小ピーク間隔 `distance`（高いピーク優先）・最小 `prominence` でフィルタリングして、`rel_height`（`0.5` = FWHM）での補間幅を含む `Array[PeakInfo]` を返します。
+
+```moonbit
+let sm = @signal.savgol_filter(raw, 11, 3)
+let dy = @signal.savgol_filter_xy(xs, raw, 11, 3, deriv=1)
+let peaks = @signal.find_peaks(sm, height=1.0, distance=10, prominence=0.5)
+```
+
+---
+
+### ベースライン補正（7 手法）
+
+#### `baseline_als`
+
+```moonbit
+pub fn baseline_als(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  p? : Double = 0.01,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-5,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+非対称最小二乗法（Eilers & Boelens, 2005）。融合五重対角 Whittaker $LDL^T$ ソルバにより反復毎ゼロアロケーション・$O(N)$ で求解します。
+
+#### `baseline_arpls`
+
+```moonbit
+pub fn baseline_arpls(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-4,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+負残差のノイズ統計からロジスティック重みを自動推定する arPLS（Baek et al., 2015）。パラメータ `p` の調整不要でラマン・IR スペクトルに好適です。
+
+#### `baseline_airpls`
+
+```moonbit
+pub fn baseline_airpls(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-3,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+指数型負残差重みを用いる適応的反復再重み付け罰則最小二乗法 airPLS（Zhang et al., 2010）。
+
+#### `baseline_snip`
+
+```moonbit
+pub fn baseline_snip(
+  y : Array[Double],
+  max_half_window? : Int = 40,
+  lls? : Bool = false,
+  decreasing? : Bool = true,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+XRD・EDS・γ線スペクトル向けの SNIP ピーククリッピング（Ryan et al., 1988）。`lls=true` で対数-対数-平方根（LLS）圧縮を有効化します。
+
+#### `baseline_shirley`
+
+```moonbit
+pub fn baseline_shirley(
+  x : Array[Double],
+  y : Array[Double],
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-6,
+  endpoint_avg? : Int = 1,
+  smart? : Bool = false,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+XPS スペクトル用の反復 Shirley 非弾性散乱バックグラウンド（Proctor & Sherwood, 1982）。昇順・降順エネルギー軸の両方に自動対応し、端点平均化 `endpoint_avg` および Smart Shirley クランプ（`smart=true`）を備えます。
+
+#### `baseline_tougaard`
+
+```moonbit
+pub fn baseline_tougaard(
+  x : Array[Double],
+  y : Array[Double],
+  b? : Double,
+  c? : Double = 1643.0,
+  d? : Double = 0.0,
+  endpoint_avg? : Int = 1,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+XPS 汎用 Tougaard バックグラウンド（`d == 0.0` で 2 パラメータ金属・酸化物向け、`d > 0.0` で 3 パラメータ高分子・半導体向け）。`b` 省略時は端点段差に自動スケールし、等間隔格子では $O(N \log N)$ FFT 因果畳み込みを実行します。
+
+#### `baseline_modpoly`
+
+```moonbit
+pub fn baseline_modpoly(
+  x : Array[Double],
+  y : Array[Double],
+  poly_order? : Int = 3,
+  max_iter? : Int = 100,
+  tol? : Double = 1.0e-4,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+事前構築した正規直交多項式基底（2 パス MGS QR）により $O(N p)$ ゼロアロケーション反復を行う修正多項式ベースライン（Lieber & Mahadevan-Jansen, 2003）。
+
+```moonbit
+let bl_xrd = @signal.baseline_snip(intensity, max_half_window=30, lls=true)
+let bl_xps = @signal.baseline_shirley(be_ev, counts, endpoint_avg=5, smart=true)
+let bl_tou = @signal.baseline_tougaard(be_ev, counts, c=1643.0)
+```
+
+---
+
+### 1次元畳み込み・相関・逆畳み込み
+
+#### `convolve`
+
+```moonbit
+pub fn convolve(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double]
+```
+
+1 次元線形畳み込み `a * b`。`min(a.length(), b.length()) >= 64` で自動的に分割バッファ $O(N \log N)$ FFT 畳み込みへ切り替わります。
+
+#### `fft_convolve`
+
+```moonbit
+pub fn fft_convolve(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+明示的な $O(N \log N)$ 実数 FFT 1 次元線形畳み込み。
+
+#### `correlate`
+
+```moonbit
+pub fn correlate(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double]
+```
+
+1 次元離散相互相関（長さ $\ge 64$ で自動 FFT 実行）。
+
+#### `autocorrelate`
+
+```moonbit
+pub fn autocorrelate(
+  x : Array[Double],
+  normalize? : Bool = true,
+) -> Array[Double]
+```
+
+非負ラグ $0 \dots N-1$ の自己相関関数（$N \ge 64$ で $O(N \log N)$ FFT 実行）。`normalize=true`（既定）でラグ 0 の値で正規化します。
+
+#### `deconvolve_wiener`
+
+```moonbit
+pub fn deconvolve_wiener(
+  observed : Array[Double],
+  psf : Array[Double],
+  noise_to_signal : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+周波数領域 Wiener 逆畳み込み $\hat{X} = \frac{H^*}{\lvert H \rvert^2 + \text{NSR}} Y$。
+
+#### `deconvolve_richardson_lucy`
+
+```moonbit
+pub fn deconvolve_richardson_lucy(
+  observed : Array[Double],
+  psf : Array[Double],
+  iterations? : Int = 30,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+非負性・総積分値を保存する反復 Richardson–Lucy 逆畳み込み（PSF 長 $\ge 16$ で事前計算 `FftPlan` を再利用）。
+
+```moonbit
+let conv = @signal.convolve(sig, psf, mode=@signal.ConvolveMode::Same)
+let rec_w = @signal.deconvolve_wiener(conv, psf, 1.0e-3)
+let rec_rl = @signal.deconvolve_richardson_lucy(conv, psf, iterations=25)
+```
+
+---
+
+### 古典デジタルフィルタ（FIR / 直接型 IIR）
+
+#### `lfilter`
+
+```moonbit
+pub fn lfilter(
+  b : Array[Double],
+  a : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+直接型 II 転置の因果 FIR/IIR フィルタ（$a_0 y[n] = \sum_k b_k x[n-k] - \sum_{j \ge 1} a_j y[n-j]$）。
+
+#### `filtfilt`
+
+```moonbit
+pub fn filtfilt(
+  b : Array[Double],
+  a : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+奇対称反射パディング付きゼロ位相前後進デジタルフィルタ。
+
+#### `butter_lowpass`, `butter_highpass`, `butter_bandpass`
+
+```moonbit
+pub fn butter_lowpass(
+  order : Int,
+  cutoff : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_highpass(
+  order : Int,
+  cutoff : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_bandpass(
+  order : Int,
+  lowcut : Double,
+  highcut : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+ナイキスト正規化カットオフ `(0, 1)`（`1.0` = ナイキスト）を用いる双一次変換 Butterworth IIR 設計。高次（`order >= 6`）には数値安定な `butterworth_sos` を推奨します。
+
+#### `firwin_lowpass`
+
+```moonbit
+pub fn firwin_lowpass(
+  numtaps : Int,
+  cutoff : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+ハミング窓付き sinc FIR ローパスフィルタ設計（DC ゲイン 1.0 に正規化）。
+
+```moonbit
+let (b, a) = @signal.butter_lowpass(4, 0.2)
+let y_zero_phase = @signal.filtfilt(b, a, x)
+let h_fir = @signal.firwin_lowpass(31, 0.25)
+```
+
+---
+
+### リアルタイム SOS IIR・ロックイン復調・Hampel・2次元位相アンラップ（v0.3.0）
+
+#### `SosSection::new`
+
+```moonbit
+pub fn SosSection::new(
+  b0 : Double,
+  b1 : Double,
+  b2 : Double,
+  a1 : Double,
+  a2 : Double,
+) -> SosSection
+```
+
+$a_0 = 1$ 正規化済みバイクワッドセクションを生成します。
+
+#### `SosFilter::new`, `step`, `reset`, `filter_array`
+
+```moonbit
+pub fn SosFilter::new(sections : Array[SosSection]) -> SosFilter
+pub fn SosFilter::step(self : SosFilter, x : Double) -> Double
+pub fn SosFilter::reset(self : SosFilter) -> Unit
+pub fn SosFilter::filter_array(self : SosFilter, xs : Array[Double]) -> Array[Double]
+```
+
+ストリーミング直接型 II 転置 SOS フィルタ。`step` は $O(S)$・ゼロアロケーションで 1 サンプルを処理し、`filter_array` は内部遅延状態を保持したままチャンク処理します。`reset` で状態をゼロ初期化します。
+
+#### `butterworth_sos`
+
+```moonbit
+pub fn butterworth_sos(
+  order : Int,
+  cutoff : Double,
+  fs : Double,
+  kind? : FilterKind = LowPass,
+  high_cutoff? : Double = 0.0,
+) -> Array[SosSection] raise @numeric.NumericError
+```
+
+**物理周波数（Hz）指定**で縦続 SOS 形式の Butterworth フィルタを直接設計します（`0 < cutoff < fs / 2`、`BandPass`/`BandStop` では `0 < cutoff < high_cutoff < fs / 2`）。極半径昇順ソートにより `order >= 12` の高次フィルタでも安定です。
+
+#### `sosfilt` & `sosfiltfilt`
+
+```moonbit
+pub fn sosfilt(sections : Array[SosSection], xs : Array[Double]) -> Array[Double]
+
+pub fn sosfiltfilt(
+  sections : Array[SosSection],
+  xs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`sosfilt` は因果一括 SOS フィルタリング、`sosfiltfilt` は奇対称反射パディング＋定常状態初期条件（`scipy.signal.sosfilt_zi` 相当）によるゼロ位相前後進 SOS フィルタリングを実行します。
+
+#### `LockInAmplifier::new`, `step`, `reset` & `lock_in_demodulate`
+
+```moonbit
+pub fn LockInAmplifier::new(
+  ref_freq : Double,
+  fs : Double,
+  lpf_cutoff : Double,
+  lpf_order? : Int = 4,
+) -> LockInAmplifier raise @numeric.NumericError
+
+pub fn LockInAmplifier::step(self : LockInAmplifier, x : Double) -> LockInSample
+pub fn LockInAmplifier::reset(self : LockInAmplifier) -> Unit
+
+pub fn lock_in_demodulate(
+  signal : Array[Double],
+  ref_freq : Double,
+  fs : Double,
+  lpf_cutoff : Double,
+  lpf_order? : Int = 4,
+) -> LockInResult raise @numeric.NumericError
+```
+
+参照周波数 `ref_freq`（Hz）・サンプリング周波数 `fs`（Hz）・ローパスカットオフ `lpf_cutoff`（Hz）でのストリーミング（`LockInAmplifier`）およびゼロ位相バッチ（`lock_in_demodulate`、`sosfiltfilt` 使用）直交 I/Q ロックイン復調。
+
+```moonbit
+let lia = @signal.LockInAmplifier::new(100.0, 4000.0, 10.0, lpf_order=4)
+let s0 = lia.step(1.0)
+let batch = @signal.lock_in_demodulate(samples, 100.0, 4000.0, 10.0)
+```
+
+#### `hampel_filter` & `HampelFilter`（`new`, `step`, `reset`）
+
+```moonbit
+pub fn hampel_filter(
+  xs : Array[Double],
+  half_window? : Int = 3,
+  n_sigma? : Double = 3.0,
+) -> (Array[Double], Array[Int]) raise @numeric.NumericError
+
+pub fn HampelFilter::new(
+  window_size : Int,
+  n_sigma? : Double = 3.0,
+) -> HampelFilter raise @numeric.NumericError
+
+pub fn HampelFilter::step(self : HampelFilter, x : Double) -> (Double, Bool)
+pub fn HampelFilter::reset(self : HampelFilter) -> Unit
+```
+
+中央値および $1.4826 \times \mathrm{MAD}$ による外れ値・スパイク除去フィルタ。バッチ版 `hampel_filter` は `(cleaned_signal, spike_indices)` を返し、ストリーミング版 `HampelFilter::step` はゼロアロケーションで `(filtered_value, is_spike)` を返します。
+
+#### `unwrap_phase_2d`
+
+```moonbit
+pub fn unwrap_phase_2d(
+  wrapped : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+2 次元 DCT-II ノイマン Poisson ソルバ（Ghiglia & Romero, 1994）による $O(MN \log(MN))$ 厳密最小二乗 2 次元位相アンラッピング。干渉計・ホログラフィ・AFM/SPM 位相像を機械精度で復元し、`unwrapped[0, 0] == wrapped[0, 0]` に基準化します。
+
+```moonbit
+let unwrapped = @signal.unwrap_phase_2d(wrapped_phase_matrix)
+```
+
+---
+
+### スペクトル推定・STFT・ウェーブレット変換
+
+#### `welch`
+
+```moonbit
+pub fn welch(
+  x : Array[Double],
+  fs? : Double = 1.0,
+  nperseg? : Int = 256,
+  noverlap? : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+ハニング窓＋セグメント平均除去を用いる Welch 法の片側パワースペクトル密度（PSD）推定 `(frequencies, psd)`。`noverlap` 省略時は 50% 重複（`nperseg / 2`）。
+
+#### `periodogram`
+
+```moonbit
+pub fn periodogram(
+  x : Array[Double],
+  fs? : Double = 1.0,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+矩形窓による片側ピリオドグラム PSD 推定 `(frequencies, psd)`。
+
+#### `stft`
+
+```moonbit
+pub fn stft(
+  x : Array[Double],
+  nperseg? : Int = 256,
+  noverlap? : Int,
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+ハニング窓を用いた短時間フーリエ変換（STFT）。各フレームは長さ `nperseg / 2 + 1` の複素 `rfft` スペクトルです。
+
+#### `dwt_haar`, `idwt_haar`, `wavedec_haar`, `waverec_haar`
+
+```moonbit
+pub fn dwt_haar(x : Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+pub fn idwt_haar(approx : Array[Double], detail : Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn wavedec_haar(x : Array[Double], level : Int) -> Array[Array[Double]] raise @numeric.NumericError
+pub fn waverec_haar(coeffs : Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+```
+
+1 段および多段直交 Haar 離散ウェーブレット変換・逆変換（`wavedec_haar` は `[cA_L, cD_L, ..., cD_1]` を返却）。
+
+#### `dwt_db4`, `idwt_db4`
+
+```moonbit
+pub fn dwt_db4(x : Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+pub fn idwt_db4(approx : Array[Double], detail : Array[Double]) -> Array[Double] raise @numeric.NumericError
+```
+
+周期境界の 1 段 Daubechies-4（D4 / db2）直交 DWT および厳密 IDWT（偶数長 $\ge 4$）。
+
+#### `cwt_morlet` & `cwt_ricker`
+
+```moonbit
+pub fn cwt_morlet(
+  x : Array[Double],
+  widths : Array[Double],
+  w0? : Double = 5.0,
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+
+pub fn cwt_ricker(
+  x : Array[Double],
+  widths : Array[Double],
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+正スケール配列 `widths` にわたる複素 Morlet（中心角周波数 `w0=5.0`）および実 Ricker（メキシカンハット）連続ウェーブレット変換。大スケール時は $O(S N \log N)$ 分割バッファ FFT で高速化されます。
+
+```moonbit
+let (freqs, psd) = @signal.welch(x, fs=1000.0, nperseg=256)
+let (cA, cD) = @signal.dwt_db4(x)
+let scalogram = @signal.cwt_ricker(x, [1.0, 2.0, 4.0, 8.0])
+```
+
+---
+
+### 2次元画像・顕微鏡フィルタ
+
+#### `convolve2d` & `fft_convolve2d`
+
+```moonbit
+pub fn convolve2d(
+  image : @matrix.Matrix,
+  kernel : @matrix.Matrix,
+  mode? : ConvolveMode = Full,
+) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn fft_convolve2d(
+  image : @matrix.Matrix,
+  kernel : @matrix.Matrix,
+  mode? : ConvolveMode = Full,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+`scipy.signal.convolve2d` / `fftconvolve` 互換の 2 次元線形畳み込み（`Full`, `Same`, `Valid`）。`convolve2d` はカーネル要素数 `>= 49` で自動的に $O(HW \log(HW))$ の `fft_convolve2d` へディスパッチします。
+
+#### `gaussian_filter2d`
+
+```moonbit
+pub fn gaussian_filter2d(
+  image : @matrix.Matrix,
+  sigma_y : Double,
+  sigma_x? : Double,
+  truncate? : Double = 4.0,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+反射境界（`mode='reflect'`）付き分離型 2 次元ガウシアン平滑化フィルタ（`sigma_x` 省略時は等方 `sigma_y`）。
+
+#### `median_filter2d`
+
+```moonbit
+pub fn median_filter2d(
+  image : @matrix.Matrix,
+  kernel_h : Int,
+  kernel_w? : Int,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+AFM/SEM のスパイク・塩胡椒ノイズ除去向け反射境界 2 次元メディアンフィルタ（`kernel_w` 省略時は `kernel_h`、いずれも正奇数）。$3 \times 3$・$5 \times 5$ は最適ソートネットワーク、それ以上は非ボックス化 Quickselect を使用します。
+
+```moonbit
+let smooth_img = @signal.gaussian_filter2d(afm_map, 1.5)
+let despiked = @signal.median_filter2d(afm_map, 3)
+let conv_img = @signal.convolve2d(afm_map, kernel, mode=@signal.ConvolveMode::Same)
+```

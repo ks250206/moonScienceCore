@@ -1,51 +1,541 @@
 ---
-title: bayes — ガウス過程・ベイズ最適化・TPE・MCMC
-description: ks250206/moonScienceCore/bayes の API リファレンス。ガウス過程回帰（RBF/Matern + 自動ハイパーパラメータ最適化）、ベイズ最適化（EI/LCB）、Optuna 方式 TPE、Metropolis-Hastings MCMC。
+title: bayes — ガウス過程・ベイズ最適化・多目的 BO（EHVI/ParEGO）・TPE
+description: ks250206/moonScienceCore/bayes パッケージの完全 API リファレンス。厳密ガウス過程回帰と解析勾配 LML 自動調整（fit_auto）、インクリメンタル Cholesky ベイズ最適化（EI/LCB）、多目的 BO（厳密 2D EHVI・ParEGO・パレート前線・2D 超体積）、Optuna 方式単変量・多変量・混合空間 TPE（MedianPruner・SuccessiveHalvingPruner）、および Metropolis-Hastings MCMC。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/bayes`
 
-`bayes` パッケージは確率的サロゲートモデリングおよびブラックボックス最適化を提供します。Cholesky 厳密解法による **ガウス過程回帰**（`Rbf`, `Matern32`, `Matern52` + 周辺対数尤度最大化による自動チューニング）、獲得関数（`ExpectedImprovement`, `LowerConfidenceBound`）付き **ベイズ最適化**、Optuna 方式 **Tree-structured Parzen Estimator（TPE）**、および汎用 **Metropolis–Hastings MCMC** を実装しています。
+`ks250206/moonScienceCore/bayes` は、純粋 MoonBit で実装された **ベイズ代理モデリング・ブラックボックス最適化・多目的最適化・MCMC 推論** パッケージです。RBF / Matérn-3/2 / Matérn-5/2 カーネルと **マルチスタート解析勾配対数周辺尤度（LML）自動チューニング（`fit_auto`）** を備えた厳密 **ガウス過程回帰（`GaussianProcess`）**、$O(n^2)$ インクリメンタル Cholesky 更新による **ベイズ最適化（`bayesian_optimize`）**、厳密解析 2D **期待超体積改善量（EHVI）** および $M \ge 2$ 目的対応 ParEGO スカラ化を備えた **多目的ベイズ最適化（`multi_objective_bo`）**、線形／対数実数・整数・カテゴリ変数と完全共分散多変量 KDE・早期打ち切りプルーナ（`MedianPruner`, `SuccessiveHalvingPruner`）に対応する Optuna 方式 **TPE（`tpe_optimize`, `tpe_optimize_multivariate`, `tpe_optimize_mixed`, `tpe_optimize_pruned`）**、および汎用 **Metropolis–Hastings MCMC** を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit・シード指定で再現可能） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム仕様
+
+- **ガウス過程回帰**: 共分散行列 $K_{ij} = k(\mathbf{x}_i, \mathbf{x}_j) + \sigma_n^2 \delta_{ij}$ の Cholesky 分解 $K = L L^\top$ により、クエリ点 $\mathbf{x}_*$ の予測平均と分散は次式で求められます。
+  $$\mu_* = \mathbf{k}_*^\top \boldsymbol{\alpha}, \qquad \sigma_*^2 = k(\mathbf{x}_*, \mathbf{x}_*) - \|\mathbf{v}\|_2^2, \qquad L\mathbf{v} = \mathbf{k}_*, \quad \boldsymbol{\alpha} = K^{-1}\mathbf{y}$$
+  厳密対数周辺尤度は $\ln p(\mathbf{y} \mid X) = -\frac{1}{2}\mathbf{y}^\top\boldsymbol{\alpha} - \sum_i \ln L_{ii} - \frac{n}{2}\ln(2\pi)$ であり、`GaussianProcess::fit_auto` は対数ハイパーパラメータ空間で解析勾配 $\frac{\partial \ln p}{\partial \theta} = \frac{1}{2}\operatorname{tr}\!\bigl((\boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1})\frac{\partial K}{\partial \theta}\bigr)$ を用いてマルチスタート `@optimize.l_bfgs_b` で最大化します。
+- **インクリメンタル Cholesky BO**: `bayesian_optimize` と `multi_objective_bo` は新規観測点を $O(n^3)$ 再分解ではなく $O(n^2)$ 行追加でストライド Cholesky 因子 $L$ へ追加し、候補評価時のヒープ確保を排除しています。
+- **厳密解析 2D EHVI**: 2 目的かつ `use_ehvi=true` では、参照点 $(r_0, r_1)$ に対する非劣領域を $P + 1$ 個の互いに素な短冊へ分割し、閉形式の切断正規期待値 $\Psi(u, \mu, \sigma) = \mathbb{E}[\max(0, u - Y)]$ を用いて厳密な 2D 期待超体積改善量を計算します。
+- **多変量・混合空間 TPE**: 試行履歴を上位 $\gamma$ の良試行 $l(\mathbf{x})$ と残り $g(\mathbf{x})$ に分割し、密度比 $l(\mathbf{x}) / g(\mathbf{x})$ を最大化します。多変量 TPE は数値次元を事前白色化済み完全共分散 Cholesky ガウス混合 KDE（Scott 則バンド幅＋次元別下限）で結合モデル化し、カテゴリ次元は Dirichlet 平滑化（$\alpha = 1$）確率表でモデル化します。
 
 ## クイックスタート
 
 ```moonbit
-fn bayes_example() -> Unit raise @numeric.NumericError {
-  let obj = fn(p : Array[Double]) {
-    (p[0] - 0.7) * (p[0] - 0.7) + (p[1] + 0.3) * (p[1] + 0.3)
-  }
-  // ガウス過程ベイズ最適化（Expected Improvement）
-  let bo = @bayes.bayesian_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_init=8, n_iter=20)
-  // Optuna 方式 TPE 最適化
-  let tpe = @bayes.tpe_optimize(obj, [-2.0, -2.0], [2.0, 2.0], n_trials=80)
-  println("BO best = \{bo.best_y}, TPE best = \{tpe.best_y}")
+fn bayes_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. 解析勾配 LML 自動調整付きガウス過程回帰
+  let x_tr = [[0.0], [1.0], [2.0], [3.0], [4.0]]
+  let y_tr = [0.0, 0.8415, 0.9093, 0.1411, -0.7568]
+  let gp = @bayes.GaussianProcess::fit_auto(x_tr, y_tr, family=@bayes.Matern52Family)
+  let (mu, sd) = gp.predict_one([1.5])
+
+  // 2. 単目的 GP ベイズ最適化
+  let bo = @bayes.bayesian_optimize(
+    fn(x) { (x[0] - 1.5) * (x[0] - 1.5) + (x[1] + 0.5) * (x[1] + 0.5) },
+    [-3.0, -3.0],
+    [3.0, 3.0],
+    n_init=6,
+    n_iter=15,
+  )
+
+  // 3. 厳密 2D EHVI による多目的ベイズ最適化
+  let mobo = @bayes.multi_objective_bo(
+    fn(x) { [x[0] * x[0], (x[0] - 2.0) * (x[0] - 2.0)] },
+    [-1.0],
+    [3.0],
+    2,
+    n_init=6,
+    n_iter=12,
+  )
+
+  // 4. 混合空間多変量 TPE（対数実数 + 整数 + カテゴリ）
+  let space = [
+    @bayes.SearchDim::Float(1.0e-4, 1.0, true), // 対数スケール学習率
+    @bayes.SearchDim::Int(1, 5),                // 層数
+    @bayes.SearchDim::Categorical(3),           // 活性化関数選択
+  ]
+  let tpe = @bayes.tpe_optimize_mixed(
+    space,
+    fn(p) {
+      let lr = p[0].as_float()
+      let n = p[1].as_int()
+      let act = p[2].as_cat()
+      (@math.ln(lr) + 4.0) * (@math.ln(lr) + 4.0) +
+        (n - 3).to_double() * (n - 3).to_double() +
+        (if act == 1 { 0.0 } else { 0.5 })
+    },
+    n_trials=30,
+  )
+
+  println(
+    "GP(1.5)=\{mu} +/- \{sd}, BO best=\{bo.best_y}, MOBO HV=\{mobo.hypervolume}, TPE best=\{tpe.best_y}",
+  )
 }
 ```
 
-## リファレンス
+---
 
-| シンボル | 説明 |
-| --- | --- |
-| `GaussianProcess::fit(x_train, y_train, kernel?, noise_var?)` | 厳密 Cholesky ガウス過程回帰（`Rbf`, `Matern32`, `Matern52`）。`predict_one`, `predict`, `log_marginal_likelihood` を提供。 |
-| `GaussianProcess::fit_auto(x_train, y_train, family?, optimize_noise?)` | 多初期点 Nelder–Mead による周辺対数尤度最大化で `length_scale`・`signal_var`・`noise_var` を自動調整。 |
-| `bayesian_optimize(f, lower, upper, n_init?, n_iter?, kernel?, acquisition?, seed?)` | `ExpectedImprovement` / `LowerConfidenceBound` 獲得関数による GP ベイズ最適化。 |
-| `tpe_optimize(f, lower, upper, n_trials?, n_startup?, gamma?, seed?)` | 一様事前分布混合と Silverman 帯域幅を用いた Bergstra / Optuna 方式 TPE（密度比 $l(x)/g(x)$ 最大化）。 |
-| `tpe_optimize_multivariate` | パラメータ相関を捉える全共分散 Cholesky 多変量ガウス混合 KDE による多変量 TPE。 |
-| `tpe_optimize_mixed` / `tpe_optimize_pruned` | 連続（線形/対数 `Float`）・離散整数（`Int`）・カテゴリ（`Categorical`）混合空間（`SearchDim`）の多変量 TPE および早期打ち切り Pruning（`MedianPruner` / `SuccessiveHalvingPruner`）。 |
-| `metropolis_hastings(log_prob, x0, step_sizes, n_steps?, burn_in?, seed?)` | `McmcChain { samples, means, stds, acceptance_rate }` を返す汎用 MCMC サンプラ。 |
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を持たず、失敗し得る関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `bayes` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 空の学習データや `x_train` / `y_train` 長さ不一致（`GaussianProcess::fit`, `fit_auto`）、空または長さ不一致の `lower`/`upper`（`bayesian_optimize`, `tpe_optimize`, `tpe_optimize_multivariate`, `multi_objective_bo`）、または `hypervolume_2d` での `ref_point.length() != 2`。 |
+| `@numeric.InvalidInput(String)` | `multi_objective_bo` の `n_objectives < 2`、`tpe_optimize_multivariate` の `upper[j] <= lower[j]`、不正な `SearchDim` 定義（`Float` の `high <= low`、対数スケールで `low <= 0`、`Int` の `high < low`、`Categorical` の `n_choices <= 0`、空 `space`）、`tpe_optimize_pruned` の `max_steps < 1`、`metropolis_hastings` の空 `x0`・長さ不一致・`n_steps <= burn_in`。 |
+| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | 共分散行列の Cholesky 分解またはインクリメンタル Cholesky 行追加で正定値性が失われた場合。 |
 
 ---
 
-## 多目的ベイズ最適化（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | 概要 |
-| --- | --- |
-| `pareto_front(xs, ys)` | 任意 $M \ge 2$ 目的の非劣パレートフロント抽出 |
-| `hypervolume_2d(points, ref_point)` | 厳密 $O(N \log N)$ 2 次元超体積（Hypervolume）指標 |
-| `multi_objective_bo(f, lower, upper, n_objectives, n_init?, n_iter?, ref_point?, use_ehvi?, n_candidates?, seed?)` | ガウス過程代理モデルによる多目的ベイズ最適化（2 目的 EHVI / $M$ 目的 ParEGO）→ `MultiObjectiveResult` |
+### `Kernel`
+
+`GaussianProcess` 用の定常等方共分散カーネルです。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Kernel {
+  Rbf(Double, Double)
+  Matern32(Double, Double)
+  Matern52(Double, Double)
+}
+```
+
+| バリアント | パラメータ | 数式（$r = \|\mathbf{x} - \mathbf{x}'\|_2 / \ell$） |
+| :--- | :--- | :--- |
+| `Rbf(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 \exp(-r^2 / 2)$（無限回微分可能 $C^\infty$） |
+| `Matern32(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 (1 + \sqrt{3} r) \exp(-\sqrt{3} r)$（$C^1$ 滑らか） |
+| `Matern52(length_scale, signal_var)` | $\ell, \sigma_f^2$ | $\sigma_f^2 \bigl(1 + \sqrt{5} r + \frac{5}{3} r^2\bigr) \exp(-\sqrt{5} r)$（$C^2$ 滑らか、推奨既定） |
+
+### `KernelFamily`
+
+`GaussianProcess::fit_auto` で最適化するカーネル族を指定します。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum KernelFamily {
+  RbfFamily
+  Matern32Family
+  Matern52Family
+}
+```
+
+### `GaussianProcess`
+
+ゼロアロケーション予測用ワークスペースを内蔵した厳密 Cholesky ガウス過程回帰モデルです。
+
+```moonbit
+#derive(Debug)
+pub struct GaussianProcess {
+  kernel : Kernel
+  noise_var : Double
+  x_train : Array[Array[Double]]
+  alpha : Array[Double]
+  chol : @linalg.CholeskyResult
+  log_marginal_likelihood : Double
+  // private fields
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `kernel` | `Kernel` | グラム行列構築に使用された共分散カーネル。 |
+| `noise_var` | `Double` | 観測ノイズ分散 $\sigma_n^2$（最小ジッタ `1.0e-10` で保護）。 |
+| `x_train` | `Array[Array[Double]]` | 学習入力点配列のコピー。 |
+| `alpha` | `Array[Double]` | 事前計算済み双対重み $(K + \sigma_n^2 I)^{-1}\mathbf{y}$。 |
+| `chol` | `@linalg.CholeskyResult` | Cholesky 分解結果 $L L^\top = K + \sigma_n^2 I$。 |
+| `log_marginal_likelihood` | `Double` | 厳密対数周辺尤度 $\ln p(\mathbf{y} \mid X)$。 |
+
+### `Acquisition`
+
+単目的 GP ベイズ最小化用の獲得関数です。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Acquisition {
+  ExpectedImprovement(Double)
+  LowerConfidenceBound(Double)
+}
+```
+
+| バリアント | パラメータ | 動作 |
+| :--- | :--- | :--- |
+| `ExpectedImprovement(xi)` | 探索ジッタ $\xi \ge 0$ | 標準化出力空間で期待改善量 $\mathbb{E}[\max(0, y_{\text{best}} - \xi - f(\mathbf{x}))]$ を最大化。 |
+| `LowerConfidenceBound(kappa)` | 探索係数 $\kappa > 0$ | 下側信頼限界 $\mu(\mathbf{x}) - \kappa\sigma(\mathbf{x})$ を最小化（$-(\mu - \kappa\sigma)$ を最大化）。 |
+
+### `BayesOptResult`
+
+`bayesian_optimize`, `tpe_optimize`, `tpe_optimize_multivariate` の返り値です。
+
+```moonbit
+#derive(Debug)
+pub struct BayesOptResult {
+  best_x : Array[Double]
+  best_y : Double
+  x_history : Array[Array[Double]]
+  y_history : Array[Double]
+}
+```
+
+### `MultiObjectiveResult`
+
+`multi_objective_bo` の返り値です。
+
+```moonbit
+#derive(Debug)
+pub struct MultiObjectiveResult {
+  pareto_x : Array[Array[Double]]
+  pareto_y : Array[Array[Double]]
+  x_history : Array[Array[Double]]
+  y_history : Array[Array[Double]]
+  hypervolume : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `pareto_x` / `pareto_y` | `Array[Array[Double]]` | パレート最適前線上の非劣入力ベクトルと目的値ベクトル。 |
+| `x_history` / `y_history` | `Array[Array[Double]]` | 初期 LHS および BO 反復の全評価履歴。 |
+| `hypervolume` | `Double` | `n_objectives == 2` のとき `ref_point`（または自動参照点）に対する厳密 2D 支配超体積（3 目的以上では `0.0`）。 |
+
+### `SearchDim`
+
+混合空間最適化（`tpe_optimize_mixed`, `tpe_optimize_pruned`）における各次元の探索空間定義です。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum SearchDim {
+  Float(Double, Double, Bool)
+  Int(Int, Int)
+  Categorical(Int)
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `Float(low, high, log_scale)` | 連続実数 `[low, high]`。`log_scale == true` で対数一様スケール（`low > 0` 必須）。 |
+| `Int(low, high)` | 閉区間 `[low, high]` 上の離散整数。 |
+| `Categorical(n_choices)` | `0 .. n_choices - 1` の順序なしカテゴリ変数。 |
+
+### `ParamValue`
+
+`SearchDim` に対応する型付きサンプリング値です。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum ParamValue {
+  FloatVal(Double)
+  IntVal(Int)
+  CatVal(Int)
+}
+```
+
+### `Pruner`
+
+`tpe_optimize_pruned` で用いる早期打ち切りプルーナです。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum Pruner {
+  NoPruner
+  MedianPruner(Int, Int)
+  SuccessiveHalvingPruner(Int, Int)
+}
+```
+
+| バリアント | パラメータ | 打ち切り規則 |
+| :--- | :--- | :--- |
+| `NoPruner` | — | 打ち切りなし（全試行を `max_steps` まで実行）。 |
+| `MedianPruner(n_startup_trials, n_warmup_steps)` | 開始試行数、ウォームアップステップ数 | `step >= n_warmup_steps` かつ過去値が `n_startup_trials` 個以上蓄積されているとき、`val > median(step_history[step])` で打ち切り。 |
+| `SuccessiveHalvingPruner(min_resource, reduction_factor)` | 最小リソース $r_{\min}$、削減率 $\eta \ge 2$ | `step + 1 == min_r * eta^k` のラング到達時、上位 $1/\eta$ より悪い試行を打ち切り。 |
+
+### `MixedTpeResult`
+
+`tpe_optimize_mixed` および `tpe_optimize_pruned` の返り値です。
+
+```moonbit
+#derive(Debug)
+pub struct MixedTpeResult {
+  best_params : Array[ParamValue]
+  best_y : Double
+  n_completed : Int
+  n_pruned : Int
+  total_step_evals : Int
+  history_params : Array[Array[ParamValue]]
+  history_y : Array[Double]
+  history_pruned : Array[Bool]
+}
+```
+
+### `McmcChain`
+
+`metropolis_hastings` の返り値です。
+
+```moonbit
+#derive(Debug)
+pub struct McmcChain {
+  samples : Array[Array[Double]]
+  means : Array[Double]
+  stds : Array[Double]
+  acceptance_rate : Double
+}
+```
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### ガウス過程回帰
+
+#### `GaussianProcess::fit`
+
+```moonbit
+pub fn GaussianProcess::fit(
+  x_train : Array[Array[Double]],
+  y_train : Array[Double],
+  kernel? : Kernel = Kernel::Matern52(1.0, 1.0),
+  noise_var? : Double = 1.0e-6,
+) -> GaussianProcess raise @numeric.NumericError
+```
+
+固定の `kernel` と `noise_var` に対して Cholesky 分解で厳密ガウス過程を適合し、`alpha` と `log_marginal_likelihood` を計算します。
+
+- **送出エラー:** 空配列・長さ不一致で `@numeric.InvalidDimension`、正定値性違反で `@numeric.NotPositiveDefinite`。
+
+#### `GaussianProcess::fit_auto`
+
+```moonbit
+pub fn GaussianProcess::fit_auto(
+  x_train : Array[Array[Double]],
+  y_train : Array[Double],
+  family? : KernelFamily = KernelFamily::Matern52Family,
+  optimize_noise? : Bool = true,
+  fixed_noise_var? : Double = 1.0e-5,
+) -> GaussianProcess raise @numeric.NumericError
+```
+
+対数ハイパーパラメータ空間における厳密解析 LML 勾配を用いた 3 初期点マルチスタート `@optimize.l_bfgs_b` により、`(length_scale, signal_variance)`（および `optimize_noise=true` で `noise_var`）を自動最適化して `GaussianProcess` を返します。
+
+```moonbit
+let gp = @bayes.GaussianProcess::fit_auto(
+  x_train,
+  y_train,
+  family=@bayes.RbfFamily,
+  optimize_noise=true,
+)
+```
+
+#### `GaussianProcess::predict_one` / `GaussianProcess::predict`
+
+```moonbit
+pub fn GaussianProcess::predict_one(self : GaussianProcess, x : Array[Double]) -> (Double, Double)
+pub fn GaussianProcess::predict(self : GaussianProcess, xs : Array[Array[Double]]) -> (Array[Double], Array[Double])
+```
+
+単一点 `x`（ゼロヒープアロケーション）または複数クエリ点 `xs` における予測事後分布の `(mean, std)` を返します。
+
+---
+
+### 単目的・多目的ベイズ最適化
+
+#### `bayesian_optimize`
+
+```moonbit
+pub fn bayesian_optimize(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_init? : Int = 8,
+  n_iter? : Int = 20,
+  kernel? : Kernel = Kernel::Matern52(0.5, 1.0),
+  acquisition? : Acquisition = Acquisition::ExpectedImprovement(0.01),
+  n_candidates? : Int = 256,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+評価コストの高いブラックボックス関数 `f` を区間 `[lower, upper]` 上で最小化します。`n_init` 点のラテン超方格初期設計から開始し、正規化空間 $[0, 1]^d$ 上で $O(n^2)$ インクリメンタル Cholesky GP を更新しつつ、`n_candidates` 候補（1/3 は現在最良点近傍の局所摂動、2/3 は大域一様サンプル）上で獲得関数 `acquisition` を最大化します。
+
+#### `pareto_front`
+
+```moonbit
+pub fn pareto_front(
+  xs : Array[Array[Double]],
+  ys : Array[Array[Double]],
+) -> (Array[Array[Double]], Array[Array[Double]])
+```
+
+最小化問題の非劣パレート集合 `(pareto_x, pareto_y)` を抽出します。2 目的では $O(N \log N)$ スイープ、3 目的以上ではペア支配判定を使用します。
+
+#### `hypervolume_2d`
+
+```moonbit
+pub fn hypervolume_2d(
+  points : Array[Array[Double]],
+  ref_point : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+最小化参照点 `ref_point = [r0, r1]` に対する 2 次元支配超体積（面積）を $O(N \log N)$ で厳密計算します。両座標で `ref_point` を厳密に下回らない点は無視されます。
+
+- **送出エラー:** `ref_point.length() != 2` で `@numeric.InvalidDimension`。
+
+#### `multi_objective_bo`
+
+```moonbit
+pub fn multi_objective_bo(
+  f : (Array[Double]) -> Array[Double],
+  lower : Array[Double],
+  upper : Array[Double],
+  n_objectives : Int,
+  n_init? : Int = 8,
+  n_iter? : Int = 24,
+  ref_point? : Array[Double],
+  use_ehvi? : Bool = true,
+  n_candidates? : Int = 192,
+  seed? : UInt64 = 42UL,
+) -> MultiObjectiveResult raise @numeric.NumericError
+```
+
+目的間で単一のインクリメンタル Cholesky 因子を共有する多目的 GP ベイズ最小化です（`n_objectives >= 2`）。
+- `n_objectives == 2 && use_ehvi`: 独立標準化 GP 代理モデル上で厳密解析 2D **EHVI** を最大化します。
+- `n_objectives >= 3 || !use_ehvi`: **ParEGO** ランダム単体拡張 Chebyshev スカラ化（$\max_m w_m \tilde{y}_m + 0.05 \sum_m w_m \tilde{y}_m$）＋期待改善量を使用します。
+
+---
+
+### Tree-Structured Parzen Estimators（TPE）・プルーニング
+
+#### `tpe_optimize`
+
+```moonbit
+pub fn tpe_optimize(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_trials? : Int = 60,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 24,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+連続空間 `[lower, upper]` に対する次元独立 Optuna 方式 TPE 最小化器です（Silverman バンド幅のガウス KDE＋一様事前分布混合）。
+
+#### `tpe_optimize_multivariate`
+
+```moonbit
+pub fn tpe_optimize_multivariate(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_trials? : Int = 80,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 32,
+  seed? : UInt64 = 42UL,
+) -> BayesOptResult raise @numeric.NumericError
+```
+
+ラテン超方格初期点と事前白色化済み完全共分散 Cholesky ガウス混合 KDE により、パラメータ間の強い相関を捉える多変量 TPE 最小化器です。
+
+#### `ParamValue::as_float` / `ParamValue::as_int` / `ParamValue::as_cat`
+
+```moonbit
+pub fn ParamValue::as_float(self : ParamValue) -> Double
+pub fn ParamValue::as_int(self : ParamValue) -> Int
+pub fn ParamValue::as_cat(self : ParamValue) -> Int
+```
+
+目的関数クロージャ内で任意の `ParamValue` から `Double` / `Int` を簡潔に取り出すアクセサです。
+
+#### `tpe_optimize_mixed`
+
+```moonbit
+pub fn tpe_optimize_mixed(
+  space : Array[SearchDim],
+  objective : (Array[ParamValue]) -> Double,
+  n_trials? : Int = 60,
+  n_startup? : Int = 15,
+  gamma? : Double = 0.25,
+  n_candidates? : Int = 24,
+  multivariate? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> MixedTpeResult raise @numeric.NumericError
+```
+
+線形／対数実数・整数・カテゴリ変数が混在する `SearchDim` 空間上で `objective` を最小化します。`multivariate=true` で数値次元に完全共分散 KDE、`false` で対角独立 KDE を使用し、カテゴリ次元は Dirichlet 平滑化確率表でモデル化します。
+
+#### `tpe_optimize_pruned`
+
+```moonbit
+pub fn tpe_optimize_pruned(
+  space : Array[SearchDim],
+  step_objective : (Array[ParamValue], Int) -> Double,
+  max_steps : Int,
+  pruner? : Pruner = MedianPruner(5, 2),
+  n_trials? : Int = 60,
+  n_startup? : Int = 10,
+  gamma? : Double = 0.15,
+  n_candidates? : Int = 24,
+  multivariate? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> MixedTpeResult raise @numeric.NumericError
+```
+
+中間ステップでの早期打ち切り（`MedianPruner` または `SuccessiveHalvingPruner`）を備えた混合空間多変量 TPE です。`step = 0 .. max_steps - 1` について `step_objective(params, step)`（小さいほど良い損失）を評価し、見込みのない試行を途中で打ち切ることで `total_step_evals` を大幅に削減します。完了試行のみが TPE 代理モデルと `best_params` に反映されます。
+
+```moonbit
+let res = @bayes.tpe_optimize_pruned(
+  [@bayes.SearchDim::Float(0.0, 4.0, false), @bayes.SearchDim::Categorical(2)],
+  fn(p, step) {
+    let x = p[0].as_float()
+    let c = p[1].as_cat()
+    let base = (x - 2.0) * (x - 2.0) + (if c == 0 { 0.0 } else { 1.0 })
+    base + 1.0 / (step + 1).to_double()
+  },
+  10,
+  pruner=@bayes.Pruner::SuccessiveHalvingPruner(2, 2),
+  n_trials=40,
+)
+```
+
+---
+
+### 汎用 Metropolis–Hastings MCMC
+
+#### `metropolis_hastings`
+
+```moonbit
+pub fn metropolis_hastings(
+  log_prob : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  step_sizes : Array[Double],
+  n_steps? : Int = 2000,
+  burn_in? : Int = 400,
+  seed? : UInt64 = 42UL,
+) -> McmcChain raise @numeric.NumericError
+```
+
+任意の非正規化対数密度 `log_prob(x)` に対し、各次元の標準偏差 `step_sizes` の独立ガウス提案によるランダムウォーク Metropolis–Hastings MCMC を実行します。非有限の提案は自動的に棄却されます。
+
+- **送出エラー:** 空の `x0`、`x0.length() != step_sizes.length()`、または `n_steps <= burn_in` で `@numeric.InvalidInput`。
+
+```moonbit
+let chain = @bayes.metropolis_hastings(
+  fn(x) { -0.5 * (x[0] * x[0] + x[1] * x[1]) },
+  [0.0, 0.0],
+  [0.8, 0.8],
+  n_steps=2000,
+  burn_in=400,
+)
+```

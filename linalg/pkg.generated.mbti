@@ -40,6 +40,8 @@ pub fn inv(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn inv_complex(@matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
+pub fn logm(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
 pub fn lstsq(@matrix.Matrix, Array[Double], rcond? : Double) -> LstsqResult raise @numeric.NumericError
 
 pub fn lstsq_complex(@matrix.ComplexMatrix, Array[@complex.Complex], rcond? : Double) -> Array[@complex.Complex] raise @numeric.NumericError
@@ -54,6 +56,10 @@ pub fn pinv(@matrix.Matrix, rcond? : Double) -> @matrix.Matrix raise @numeric.Nu
 
 pub fn pinv_complex(@matrix.ComplexMatrix, rcond? : Double) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
+pub fn polar(@matrix.Matrix) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+
+pub fn polar_complex(@matrix.ComplexMatrix) -> (@matrix.ComplexMatrix, @matrix.ComplexMatrix) raise @numeric.NumericError
+
 pub fn qr(@matrix.Matrix) -> QrResult raise @numeric.NumericError
 
 pub fn qr_complex(@matrix.ComplexMatrix) -> ComplexQrResult raise @numeric.NumericError
@@ -66,11 +72,21 @@ pub fn schur(@matrix.Matrix, max_iter? : Int32) -> SchurResult raise @numeric.Nu
 
 pub fn solve(@matrix.Matrix, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
+pub fn solve_care(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
 pub fn solve_complex(@matrix.ComplexMatrix, Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError
 
 pub fn solve_complex_matrix(@matrix.ComplexMatrix, @matrix.ComplexMatrix) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
+pub fn solve_dare(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn solve_discrete_lyapunov(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn solve_lyapunov(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
 pub fn solve_matrix(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn solve_sylvester(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn solve_symmetric_pentadiagonal(Array[Double], Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
 

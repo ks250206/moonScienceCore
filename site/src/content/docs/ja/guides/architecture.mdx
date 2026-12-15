@@ -1,6 +1,6 @@
 ---
 title: 設計原則・アーキテクチャ
-description: moonScienceCore の 3 層＋Phase 6（全 26 パッケージ）非循環依存アーキテクチャ、設計原則、エラー規約。
+description: moonScienceCore の 3 層＋Phase 6（全 30 パッケージ・v0.3.0）非循環依存アーキテクチャ、設計原則、エラー規約。
 ---
 
 ## 設計原則
@@ -14,13 +14,11 @@ description: moonScienceCore の 3 層＋Phase 6（全 26 パッケージ）非�
 | **Numerical Diagnostics** | 収束状態・残差・条件数・共分散・AIC/BIC・プロファイル信頼区間・MCMC 統計を標準返却 |
 | **Cross-Platform** | `wasm-gc` / `wasm` / `js` / `native` 全 4 ターゲットで `--deny-warn` & テスト通過 |
 
-## 実装完了フェーズ（Phase 1〜6・全 26 パッケージ）
+## 実装完了フェーズ（全 30 パッケージ・v0.3.0）
 
-| Phase | 役割 | パッケージ | 状態 |
+| Phase / Layer | 役割 | パッケージ | 状態 |
 | --- | --- | --- | --- |
-| **Phase 1** | 数学的基盤 | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ 完了 |
-| **Phase 2** | 実験解析基盤 | `linalg`, `optimize`, `fft`, `signal`, `special`, `fit` | ✅ 完了 |
-| **Phase 3** | 材料設計基盤 | `interpolate`, `roots`, `integrate`, `spatial`, `random` | ✅ 完了 |
-| **Phase 4** | 統計・逆問題基盤 | `stats`, `autodiff`, `uncertainty`, `bayes` | ✅ 完了 |
-| **Phase 5** | 物理シミュレーション基盤 | `sparse`, `ode`, `mesh`, `pde` | ✅ 完了 |
-| **Phase 6** | 汎用テンソル計算 | `tensor`（NDArray・ブロードキャスト・`matmul`・`tensordot`・`einsum`） | ✅ 完了 |
+| **Layer 1** | 数学的基盤 | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ 完了 |
+| **Layer 2** | 数値アルゴリズム | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | ✅ 完了 |
+| **Layer 3** | モデリング・制御・物理シミュレーション | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | ✅ 完了 |
+| **Phase 6** | 汎用テンソル・NN 演算・科学技術 I/O | `tensor`, `io` | ✅ 完了 |

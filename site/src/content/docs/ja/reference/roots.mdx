@@ -1,53 +1,621 @@
 ---
-title: roots — 二分法・Brent・Newton・割線法・多変数求根（Broyden）
-description: ks250206/moonScienceCore/roots の API リファレンス。1 変数挟み込み法（bisect, brentq）、微分・割線法（newton, secant）、多変数非線形連立方程式（newton_system, broyden）。
+title: roots — 1変数・多変数求根・多項式・Chebyshev・SCF ミキシング
+description: ks250206/moonScienceCore/roots パッケージの完全 API リファレンス。二分法、Brent 法（brentq）、Newton-Raphson、割線法、減衰多変数 Newton、Good Broyden、多項式代数・最小二乗フィット・Aberth-Ehrlich 全複素根、O(N log N) Chebyshev 近似、Anderson/Pulay DIIS ミキシング、Johnson 修正 Broyden ミキシング、Kerker 前処理。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/roots`
 
-`roots` パッケージは 1 変数スカラー方程式 $f(x) = 0$ および $\mathbb{R}^n$ 上の多変数非線形連立方程式 $F(x) = 0$ を解き、構造化された収束診断（`RootResult`、`MultiRootResult`）を返します。
+`ks250206/moonScienceCore/roots` は、1 変数および多変数の非線形求根アルゴリズム、実係数多項式の代数演算・最小二乗近似・全複素根探索、Chebyshev スペクトル近似、ならびに自己無撞着場（SCF）計算や非線形 PDE で標準的に用いられる不動点ミキシング加速法を純粋 MoonBit で提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **1 変数求根:** `bisect` は符号反転区間 `[a, b]` で収束を保証し、`brentq` は逆二次補間・割線法・二分法を組み合わせて超線形収束を保証します。`newton` は解析導関数または `@numeric.central_diff` を用い、`secant` は導関数評価なしで収束させます。
+- **多変数連立非線形方程式 $F(x) = 0$:** `newton_system` は $J(x_k)\Delta x_k = -F(x_k)$（特異時は `@linalg.lstsq` にフォールバック）を Armijo バックトラッキング直線探索付きで解きます。`broyden` は $B_k^{-1} \approx J(x_k)^{-1}$ を Sherman–Morrison ランク 1 更新で直接維持します。
+- **多項式と Aberth–Ehrlich 全複素根:** 係数は昇べき配列 `[c0, c1, ..., cd]`（$p(x) = \sum_{k=0}^d c_k x^k$）で表します。`poly_roots` は $d \le 2$ を厳密公式、$d \ge 3$ を Bini (1996) の Newton 多角形上凸包半径で初期化し、$|z| > 1$ で $1/z$ 反転評価を用いる 3 次収束 Aberth–Ehrlich 法（未収束時は同伴行列の `@linalg.eig_values` へフォールバック）で全根を同時精密化します。
+- **Chebyshev 近似:** `chebyshev_fit` は第 1 種 Chebyshev 節点から $n \le 16$ で加法定理漸化式、$n > 16$ で `@fft.dct` による $O(N \log N)$ DCT-II を実行し、`chebyshev_eval` は Clenshaw 漸化式で評価します。
+- **SCF 不動点ミキシング（$x = g(x)$）:**
+  - `AndersonMixer` / `anderson_mixing`: 履歴深さ $m$ の Tikhonov 正則化正規方程式 $(\Delta R^T \Delta R + \text{reg}\cdot s I)\gamma = \Delta R^T r_k$ を解く Pulay DIIS / Anderson Type-II 加速。
+  - `BroydenMixer` / `broyden_mixing`: VASP や Quantum ESPRESSO で標準的な Johnson (1988) 修正 Broyden 第 2 法（計量重み $w_0$）。
+  - `kerker_precondition`: 金属系平面波 DFT の長波長電荷振動を抑える逆空間 Kerker 前処理
+    $$
+    \tilde{r}(\mathbf{G}) = \frac{\alpha |\mathbf{G}|^2}{|\mathbf{G}|^2 + q_0^2}\, r(\mathbf{G})
+    $$
+    （$|\mathbf{G}|^2 \le 0$ 成分は `0` に設定）。
 
 ## クイックスタート
 
 ```moonbit
-fn roots_example() -> Unit raise @numeric.NumericError {
-  let r = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
-  let sys = @roots.newton_system(
-    fn(v) { [v[0] * v[0] + v[1] * v[1] - 4.0, v[0] * v[1] - 1.0] },
-    [2.0, 0.5],
+fn roots_demo() -> Unit raise @numeric.NumericError {
+  // 1. Brent 法による 1 変数求根: cos(x) - x = 0
+  let r1 = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
+
+  // 2. 多変数非線形連立方程式: x^2 + y^2 - 1 = 0, x - y = 0
+  let r2 = @roots.newton_system(
+    fn(v) { [v[0] * v[0] + v[1] * v[1] - 1.0, v[0] - v[1]] },
+    [0.5, 0.8],
   )
-  println("Dottie root = \{r.root}, system residual = \{sys.residual_norm}")
+
+  // 3. p(x) = x^3 - 1 = [-1, 0, 0, 1] の全複素根
+  let z_roots = @roots.poly_roots([-1.0, 0.0, 0.0, 1.0])
+
+  // 4. Anderson / Pulay DIIS 不動点ミキシング: x = 0.5 * cos(x)
+  let mix = @roots.anderson_mixing(
+    fn(v) { [0.5 * @math.cos(v[0])] },
+    [0.0],
+    m=5,
+    beta=0.6,
+  )
+
+  println("brentq=\{r1.root}, sys=\{r2.x}, n_poly=\{z_roots.length()}, mix=\{mix.x[0]}")
 }
 ```
 
-## 関数リファレンス
+---
 
-| 関数 | アルゴリズム |
-| --- | --- |
-| `bisect(f, a, b, tol?, max_iter?)` | 区間 $[a, b]$ での確実な収束を保証する二分法。 |
-| `brentq(f, a, b, tol?, max_iter?)` | 逆 2 次補間・割線法・二分法のハイブリッドである Brent 法（1 変数求根の推奨デフォルト）。 |
-| `newton(f, x0, df?, tol?, max_iter?)` | 解析微分 `df`（省略時は数値微分）を用いる Newton–Raphson 法。 |
-| `secant(f, x0, x1, tol?, max_iter?)` | 微分不要の 1 変数割線法。 |
-| `newton_system(f, x0, jac?, tol?, max_iter?)` | Armijo メリット関数バックトラッキング付き多変数減衰 Newton 法。 |
-| `broyden(f, x0, tol?, max_iter?)` | Sherman–Morrison ランク 1 更新による Good Broyden 準ニュートン多変数求根。 |
+## 定数・エラー型
+
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
+
+| バリアント | `roots` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | `bisect` / `brentq` で端点同符号（`f(a) * f(b) > 0`）、`newton_system` / `broyden` で空初期値、`poly_deriv` で `order < 0`、`poly_div` で零多項式除算、`poly_fit` で `degree < 0`、`chebyshev_fit` / `chebyshev_eval` で `n <= 0` または `a >= b`。 |
+| `@numeric.InvalidDimension(String)` | `poly_fit` で `x`, `y` が空または長さ不一致、`newton_system` / `broyden` でヤコビアンや残差次元が不一致。 |
+| `@numeric.NonConvergence(String)` | `poly_roots` の同伴行列フォールバック `@linalg.eig_values` が収束しない。 |
 
 ---
 
-## 多項式演算・複素全根・Chebyshev 近似（`v0.2.0`）
+## 型リファレンス
 
-係数は昇べき `[c0, c1, ..., cd]`（$p(x) = \sum_{k=0}^d c_k x^k$）です。
+### `RootResult`
 
-| 関数 | 概要 |
-| --- | --- |
-| `poly_eval`, `poly_eval_complex` | Horner 法による実数・複素数評価 |
-| `poly_deriv(c, order?)`, `poly_integ(c, c0?)` | 多項式微分・不定積分 |
-| `poly_add`, `poly_mul`, `poly_div` | 加算・乗算・ユークリッド除算 `(quotient, remainder)` |
-| `poly_fit(x, y, degree)` | スケーリング済み Vandermonde 最小二乗フィッティング |
-| `poly_roots(coeffs)` | 同伴行列固有値＋Aberth–Ehrlich 3 次収束による全複素根求解 |
-| `chebyshev_fit(f, n, a?, b?)`, `chebyshev_eval(c, x, a?, b?)` | 区間 $[a, b]$ 上のチェビシェフ近似と Clenshaw 評価 |
+1 変数求根器（`bisect`, `brentq`, `newton`, `secant`）の戻り値です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RootResult {
+  root : Double
+  fval : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `root` | `Double` | 求められた根の近似値 $x^*$。 |
+| `fval` | `Double` | 残差値 $f(x^*)$。 |
+| `n_iter` | `Int` | 実行反復回数。 |
+| `converged` | `Bool` | 収束条件を満たした場合 `true`。 |
+
+### `MultiRootResult`
+
+多変数非線形ソルバ（`newton_system`, `broyden`）の戻り値です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MultiRootResult {
+  x : Array[Double]
+  fval : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 解ベクトル $x^* \in \mathbb{R}^n$。 |
+| `fval` | `Array[Double]` | 残差ベクトル $F(x^*)$。 |
+| `residual_norm` | `Double` | 残差のユークリッドノルム $\|F(x^*)\|_2$。 |
+| `n_iter` | `Int` | 実行反復回数。 |
+| `converged` | `Bool` | `residual_norm <= tol` を満たした場合 `true`。 |
+
+### `MixingResult`
+
+不動点ミキシングドライバ（`anderson_mixing`, `broyden_mixing`）の戻り値です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MixingResult {
+  x : Array[Double]
+  residual_norm : Double
+  iterations : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 最終反復解（収束時は `g(x)`）。 |
+| `residual_norm` | `Double` | 最終不動点残差ノルム $\|g(x) - x\|_2$。 |
+| `iterations` | `Int` | 不動点評価回数。 |
+| `converged` | `Bool` | `residual_norm <= tol` を満たした場合 `true`。 |
+
+### `AndersonMixer`
+
+カスタム SCF ループへ組み込める状態保持型 Anderson Type-II（Pulay DIIS）ミキサーです。
+
+```moonbit
+pub struct AndersonMixer {
+  m : Int
+  beta : Double
+  reg : Double
+  // プライベートフィールド: 入力・残差ローリング履歴
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `m` | `Int` | 最大履歴保持数（$\ge 0$、`0` で単純線形ミキシング）。 |
+| `beta` | `Double` | 線形ミキシング係数 $\beta$。 |
+| `reg` | `Double` | グラム行列 $\Delta R^T \Delta R$ への相対 Tikhonov 対角正則化係数（$\ge 0$）。 |
+
+### `BroydenMixer`
+
+カスタム SCF ループ向けの状態保持型 Johnson (1988) 修正 Broyden 第 2 法ミキサーです。
+
+```moonbit
+pub struct BroydenMixer {
+  beta : Double
+  w0 : Double
+  max_history : Int
+  // プライベートフィールド: 前回状態および正規化割線ベクトル履歴
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `beta` | `Double` | 線形ミキシング係数 $\beta$。 |
+| `w0` | `Double` | Johnson 計量正則化重み $w_0$（対角へ $w_0^2 I$ を加算）。 |
+| `max_history` | `Int` | 最大保持割線ペア数（$\ge 0$）。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 1 変数求根
+
+#### `bisect`
+
+```moonbit
+pub fn bisect(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 200,
+) -> RootResult raise @numeric.NumericError
+```
+
+$f(a_{\text{in}}) f(b_{\text{in}}) \le 0$ を満たす区間 `[a_in, b_in]` 上での二分法です。`|f(mid)| <= tol` または半区間幅 `0.5 * |b - a| <= tol` で収束します。端点同符号では `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let res = @roots.bisect(fn(x) { x * x - 2.0 }, 1.0, 2.0, tol=1.0e-12)
+```
+
+#### `brentq`
+
+```moonbit
+pub fn brentq(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 200,
+) -> RootResult raise @numeric.NumericError
+```
+
+逆二次補間・割線法・二分法を組み合わせた Brent 法です。符号反転区間 `[a_in, b_in]` を要求し、端点同符号で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let res = @roots.brentq(fn(x) { @math.exp(x) - 3.0 }, 0.0, 2.0)
+```
+
+#### `newton`
+
+```moonbit
+pub fn newton(
+  f : (Double) -> Double,
+  x0 : Double,
+  df? : (Double) -> Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 100,
+) -> RootResult
+```
+
+初期値 `x0` からの 1 変数 Newton–Raphson 法です。`df` 省略時は `@numeric.central_diff(f, x)` で数値微分します。$|f'(x)| \le 10^{-30}$ の場合は `converged = false` で終了します。
+
+```moonbit
+let res = @roots.newton(fn(x) { x * x - 2.0 }, 1.5, df=fn(x) { 2.0 * x })
+```
+
+#### `secant`
+
+```moonbit
+pub fn secant(
+  f : (Double) -> Double,
+  x0 : Double,
+  x1 : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 100,
+) -> RootResult
+```
+
+2 つの初期点 `x0`, `x1` から始める導関数不要の割線法です。$|f(b) - f(a)| \le 10^{-30}$ で `converged = false` を返します。
+
+```moonbit
+let res = @roots.secant(fn(x) { x * x * x - 2.0 }, 1.0, 1.5)
+```
+
+---
+
+### 多変数非線形連立方程式
+
+#### `newton_system`
+
+```moonbit
+pub fn newton_system(
+  f : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 100,
+) -> MultiRootResult raise @numeric.NumericError
+```
+
+$\mathbb{R}^n$ の連立非線形方程式 $F(x) = 0$ を Armijo バックトラッキング直線探索付き減衰 Newton 法で解きます。解析ヤコビアン `jac` 省略時は `@numeric.numerical_jacobian` を使用し、特異ヤコビアン時は `@linalg.lstsq` へフォールバックします。`x0` が空の場合 `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let res = @roots.newton_system(
+  fn(v) { [v[0] * v[0] + v[1] - 3.0, v[0] - v[1] * v[1] + 1.0] },
+  [1.0, 1.0],
+)
+```
+
+#### `broyden`
+
+```moonbit
+pub fn broyden(
+  f : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MultiRootResult raise @numeric.NumericError
+```
+
+逆ヤコビアン近似 $B_k^{-1}$ を Sherman–Morrison ランク 1 更新で維持する Good Broyden 準 Newton ソルバです。`x0` が空の場合 `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let res = @roots.broyden(
+  fn(v) { [v[0] + v[1] - 3.0, v[0] * v[1] - 2.0] },
+  [0.5, 2.5],
+)
+```
+
+---
+
+### 多項式代数・回帰・全複素根
+
+<Aside type="note">
+すべての多項式関数は**昇べき配列** `[c0, c1, ..., cd]`（$p(x) = c_0 + c_1 x + \dots + c_d x^d$）を採用しています。
+</Aside>
+
+#### `poly_eval`
+
+```moonbit
+pub fn poly_eval(coeffs : Array[Double], x : Double) -> Double
+```
+
+Horner 法で実引数 `x` における多項式値 $p(x)$ を評価します（空配列では `0.0`）。
+
+```moonbit
+let y = @roots.poly_eval([1.0, 2.0, 3.0], 2.0) // 17.0
+```
+
+#### `poly_eval_complex`
+
+```moonbit
+pub fn poly_eval_complex(
+  coeffs : Array[Double],
+  z : @complex.Complex,
+) -> @complex.Complex
+```
+
+実係数多項式 $p(z)$ を複素引数 `z` で Horner 評価します。
+
+```moonbit
+let val = @roots.poly_eval_complex([1.0, 0.0, 1.0], @complex.Complex::new(0.0, 1.0))
+```
+
+#### `poly_deriv`
+
+```moonbit
+pub fn poly_deriv(
+  coeffs : Array[Double],
+  order? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+多項式の `order` 階微分（既定 `1`）を返します。`order < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let dp = @roots.poly_deriv([5.0, 3.0, 2.0, 1.0], order=2) // [4.0, 6.0]
+```
+
+#### `poly_integ`
+
+```moonbit
+pub fn poly_integ(coeffs : Array[Double], c0? : Double = 0.0) -> Array[Double]
+```
+
+積分定数 `c0`（既定 `0.0`）を付けた不定積分 $\int p(x)\,dx$ を返します。
+
+```moonbit
+let ip = @roots.poly_integ([1.0, 2.0, 3.0], c0=5.0) // [5.0, 1.0, 1.0, 1.0]
+```
+
+#### `poly_add`
+
+```moonbit
+pub fn poly_add(p : Array[Double], q : Array[Double]) -> Array[Double]
+```
+
+多項式和 $p(x) + q(x)$ を返します。
+
+```moonbit
+let s = @roots.poly_add([1.0, 2.0], [3.0, 4.0, 5.0])
+```
+
+#### `poly_mul`
+
+```moonbit
+pub fn poly_mul(p : Array[Double], q : Array[Double]) -> Array[Double]
+```
+
+多項式積 $p(x) \cdot q(x)$ を返します。
+
+```moonbit
+let prod = @roots.poly_mul([-1.0, 1.0], [1.0, 1.0])
+```
+
+#### `poly_div`
+
+```moonbit
+pub fn poly_div(
+  p : Array[Double],
+  divisor : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+多項式のユークリッド除算を行い、$p = q \cdot \text{divisor} + r$ を満たす `(quotient, remainder)` を返します。零多項式除算では `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let (q, r) = @roots.poly_div([-1.0, 0.0, 1.0], [-1.0, 1.0])
+```
+
+#### `poly_fit`
+
+```moonbit
+pub fn poly_fit(
+  x : Array[Double],
+  y : Array[Double],
+  degree : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`x` を `[-1, 1]` に中心化・スケーリングした Vandermonde 行列で最小二乗解（`@linalg.lstsq`）を求め、元の $x$ の昇べき単項式係数 `[c0..cd]`（長さ `degree + 1`）へ戻します。空・長さ不一致で `@numeric.InvalidDimension`、`degree < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let coeffs = @roots.poly_fit([0.0, 1.0, 2.0, 3.0], [1.0, 3.0, 7.0, 13.0], 2)
+```
+
+#### `poly_roots`
+
+```moonbit
+pub fn poly_roots(
+  coeffs : Array[Double],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+実係数多項式 `coeffs` の全複素根を求めます。零根を分離した後、$d \le 2$ は厳密公式、$d \ge 3$ は Bini Newton 多角形初期化＋3 次収束 Aberth–Ehrlich 反復（$|z| > 1$ では $1/z$ 反転、未収束時は同伴行列の `@linalg.eig_values`）で高精度に求めます。微小虚部（$< 10^{-13} \max(1, |\operatorname{Re} z|)$）は `0.0` に丸めます。
+
+```moonbit
+let zs = @roots.poly_roots([2.0, -3.0, 1.0]) // [1 + 0i, 2 + 0i]
+```
+
+---
+
+### Chebyshev スペクトル近似
+
+#### `chebyshev_fit`
+
+```moonbit
+pub fn chebyshev_fit(
+  f : (Double) -> Double,
+  n : Int,
+  a? : Double = -1.0,
+  b? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+区間 `[a, b]`（既定 `[-1.0, 1.0]`）上の第 1 種 Chebyshev 節点で `f` を評価し、$n$ 項 Chebyshev 展開係数 $\sum_{k=0}^{n-1} c_k T_k(u)$ を求めます（$n > 16$ では `@fft.dct` により $O(N \log N)$）。`n <= 0` または `a >= b` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let c = @roots.chebyshev_fit(fn(x) { @math.exp(x) }, 20, a=0.0, b=2.0)
+```
+
+#### `chebyshev_eval`
+
+```moonbit
+pub fn chebyshev_eval(
+  coeffs : Array[Double],
+  x : Double,
+  a? : Double = -1.0,
+  b? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+区間 `[a, b]`（既定 `[-1.0, 1.0]`）上の Chebyshev 級数 `coeffs` を点 `x` で Clenshaw 漸化式により評価します。`a >= b` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let approx = @roots.chebyshev_eval(c, 1.25, a=0.0, b=2.0)
+```
+
+---
+
+### 不動点 SCF ミキシング・Kerker 前処理
+
+#### `AndersonMixer::new`
+
+```moonbit
+pub fn AndersonMixer::new(
+  m? : Int = 6,
+  beta? : Double = 0.5,
+  reg? : Double = 1.0e-12,
+) -> AndersonMixer raise @numeric.NumericError
+```
+
+履歴深さ `m`（既定 `6`、負値は `0` に丸め）、線形ミキシング係数 `beta`（既定 `0.5`）、相対 Tikhonov 正則化 `reg`（既定 `1.0e-12`、負値は `0.0` に丸め）で `AndersonMixer` を生成します。
+
+```moonbit
+let mixer = @roots.AndersonMixer::new(m=8, beta=0.4, reg=1.0e-10)
+```
+
+#### `AndersonMixer::reset`
+
+```moonbit
+pub fn AndersonMixer::reset(self : AndersonMixer) -> Unit
+```
+
+保持しているすべての入力・残差履歴を消去します。
+
+```moonbit
+mixer.reset()
+```
+
+#### `AndersonMixer::step`
+
+```moonbit
+pub fn AndersonMixer::step(
+  self : AndersonMixer,
+  x_in : Array[Double],
+  f_out : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+現在の試行ベクトル `x_in` と不動点出力 `f_out = g(x_in)` から Anderson / Pulay DIIS ステップを 1 回進め、加速された次反復ベクトルを返します（初回や特異グラム行列時は線形ミキシング $x_{\text{in}} + \beta (f_{\text{out}} - x_{\text{in}})$ へフォールバック）。
+
+```moonbit
+let x_next = mixer.step(x_curr, g(x_curr))
+```
+
+#### `anderson_mixing`
+
+```moonbit
+pub fn anderson_mixing(
+  g : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  m? : Int = 6,
+  beta? : Double = 0.5,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MixingResult raise @numeric.NumericError
+```
+
+`AndersonMixer(m~, beta~)` を用いて初期値 `x0` から $x = g(x)$ を解きます。
+
+```moonbit
+let res = @roots.anderson_mixing(g, x0, m=6, beta=0.5, tol=1.0e-10, max_iter=100)
+```
+
+#### `BroydenMixer::new`
+
+```moonbit
+pub fn BroydenMixer::new(
+  beta? : Double = 0.5,
+  w0? : Double = 0.01,
+  max_history? : Int = 8,
+) -> BroydenMixer raise @numeric.NumericError
+```
+
+線形重み `beta`（既定 `0.5`）、Johnson 計量重み `w0`（既定 `0.01`）、最大履歴数 `max_history`（既定 `8`）で `BroydenMixer` を生成します。
+
+```moonbit
+let bmix = @roots.BroydenMixer::new(beta=0.4, w0=0.01, max_history=10)
+```
+
+#### `BroydenMixer::reset`
+
+```moonbit
+pub fn BroydenMixer::reset(self : BroydenMixer) -> Unit
+```
+
+前回状態と全割線履歴を消去します。
+
+```moonbit
+bmix.reset()
+```
+
+#### `BroydenMixer::step`
+
+```moonbit
+pub fn BroydenMixer::step(
+  self : BroydenMixer,
+  x_in : Array[Double],
+  f_out : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`x_in` と `f_out = g(x_in)` から修正 Broyden ステップを 1 回進め、次の試行ベクトルを返します。
+
+```moonbit
+let x_next = bmix.step(x_curr, g(x_curr))
+```
+
+#### `broyden_mixing`
+
+```moonbit
+pub fn broyden_mixing(
+  g : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  beta? : Double = 0.5,
+  w0? : Double = 0.01,
+  max_history? : Int = 8,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MixingResult raise @numeric.NumericError
+```
+
+`BroydenMixer(beta~, w0~, max_history~)` を用いて初期値 `x0` から $x = g(x)$ を解きます。
+
+```moonbit
+let res = @roots.broyden_mixing(g, x0, beta=0.5, w0=0.01, max_history=8)
+```
+
+#### `kerker_precondition`
+
+```moonbit
+pub fn kerker_precondition(
+  residual_g : Array[@complex.Complex],
+  g2 : Array[Double],
+  q0? : Double = 1.5,
+  alpha? : Double = 0.8,
+) -> Array[@complex.Complex]
+```
+
+逆格子ベクトルノルム二乗配列 `g2`（$|\mathbf{G}|^2$）に基づき、フーリエ残差 `residual_g` に Kerker 係数 $\frac{\alpha |\mathbf{G}|^2}{|\mathbf{G}|^2 + q_0^2}$（既定 `q0 = 1.5`, `alpha = 0.8`）を乗じます。`g2[k] <= 0.0`（または `g2` 長超過）成分は `0 + 0i` に設定されます。
+
+```moonbit
+let pre = @roots.kerker_precondition(res_g, g_sq, q0=1.5, alpha=0.8)
+```

@@ -1,57 +1,580 @@
 ---
-title: ode — RK4, RK45 (+Events), DOP853 & Stiff BDF
-description: API reference for ks250206/moonScienceCore/ode covering fixed-step RK4, adaptive Dormand-Prince RK45 with cubic-Hermite event detection, high-order Bulirsch-Stoer DOP853, and implicit stiff BDF1/BDF2.
+title: ode — ODE, BVP & Index-1 DAE Solvers
+description: Complete language-reference API documentation for ks250206/moonScienceCore/ode covering RK4, adaptive Dormand-Prince RK45 with single and multi-event directional detection, Gragg-Bulirsch-Stoer DOP853, fixed-step BDF1/BDF2, variable-order adaptive BDF1-BDF5, 5th-order L-stable Radau IIA, 4th-order Lobatto IIIA BVP collocation, and variable-step index-1 DAE integration.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/ode`
 
-The `ode` package solves initial-value problems $\frac{dy}{dt} = f(t, y)$ across non-stiff, high-precision, and stiff regimes — including cubic-Hermite event zero-crossing detection.
+The `ode` package solves ordinary differential equation initial-value problems (IVPs) $\frac{dy}{dt} = f(t, y)$, two-point boundary-value problems (BVPs) $y'(x) = f(x, y)$ subject to $g(y(a), y(b)) = 0$, and implicit index-1 differential-algebraic equation (DAE) systems $F(t, y, y') = 0$. It spans fixed-step explicit integration (`rk4`), adaptive Dormand–Prince 5(4) with FSAL and cubic-Hermite zero-crossing event detection (`rk45`, `rk45_events`), high-precision adaptive Gragg–Bulirsch–Stoer extrapolation (`dop853`), implicit stiff solvers (`bdf`, variable-order `bdf_adaptive` up to order 5, and 3-stage 5th-order L-stable `radau` with Hairer–Wanner eigenvalue decoupling), 4th-order Lobatto IIIA collocation with adaptive mesh refinement (`solve_bvp`), and variable-step BDF1/BDF2 DAE integration (`solve_dae`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+### Mixed Error Norm & Step-Size Control
+
+All adaptive IVP and DAE integrators measure local error against a component-wise mixed tolerance scale:
+
+$$
+\text{sc}_i = \text{atol} + \text{rtol} \cdot \max\!\left(\lvert y_i \rvert, \lvert y_{\text{next}, i} \rvert\right), \qquad \lVert e \rVert_{\text{RMS}} = \sqrt{\frac{1}{n} \sum_{i=0}^{n-1} \left(\frac{e_i}{\text{sc}_i}\right)^2}
+$$
+
+A step is accepted when $\lVert e \rVert_{\text{RMS}} \le 1$.
+
+### Stiff Implicit Discretizations
+
+- **Variable-step BDF($k$) (`bdf_adaptive`, $1 \le k \le 5$):** Evaluates exact Lagrange differentiation weights over non-uniform step history $\{t_{n+1}, t_n, \dots, t_{n-k+1}\}$ to solve
+  $$
+  y_{n+1} - \sum_{j=0}^{k-1} c_j y_{n-j} - \frac{h}{\alpha_0} f(t_{n+1}, y_{n+1}) = 0
+  $$
+  via modified Newton iteration with forward-difference Jacobian $J \approx \frac{\partial f}{\partial y}$ and cached LU reuse across iterations and steps. Order changes ($k \pm 1$) are guided by Newton divided-difference local truncation error estimates.
+- **Radau IIA5 (`radau`):** 3-stage, 5th-order L-stable implicit Runge–Kutta method ($R(\infty) = 0$) using Hairer–Wanner eigenvalue decoupling $A^{-1} = T \Lambda T^{-1}$, reducing the $3n \times 3n$ Newton linear system to one real $n \times n$ LU factorization $(\frac{\gamma}{h} I - J)$ and one complex $n \times n$ LU factorization $(\frac{\alpha + i\beta}{h} I - J)$, with cubic collocation stage prediction and an L-stable embedded error estimator reusing the real LU factor.
+- **Lobatto IIIA Collocation (`solve_bvp`):** 4th-order Simpson–Hermite collocation with exact chain-rule block-bidiagonal sparse Jacobian assembly (`@sparse.sparse_lu`), frozen-LU simplified Newton with backtracking line search, and up to 4 adaptive midpoint mesh-refinement rounds driven by quarter-point cubic-Hermite residuals.
+- **Index-1 DAE (`solve_dae`):** Variable-step BDF1/BDF2 discretization of $F(t, y, y') = 0$ with $y'_{n+1} = \alpha y_{n+1} + \beta$, quadratic Hermite prediction, cached LU modified Newton on $\frac{\partial F}{\partial y} + \alpha \frac{\partial F}{\partial y'}$, and predictor–corrector divided-difference local error control.
 
 ## Quick Start
 
 ```moonbit
-fn ode_example() -> Unit raise @numeric.NumericError {
-  // Harmonic oscillator with terminal event when y[0] crosses zero (t = pi/2)
+fn ode_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. Harmonic oscillator with directional terminal event detection (y[0] crosses 0 falling)
   let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
-  let sol = @ode.rk45(
+  let ev = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true)
+  let (sol_ev, hits) = @ode.rk45_events(
     osc,
     [1.0, 0.0],
     0.0,
-    @numeric.PI,
+    10.0,
+    [ev],
     rtol=1.0e-9,
-    event=fn(_t, y) { y[0] },
-    terminal_event=true,
+    atol=1.0e-12,
   )
-  // Stiff ODE integrated stably with implicit BDF
+
+  // 2. Stiff Robertson-style relaxation integrated with 5th-order L-stable Radau IIA
   let stiff = fn(t : Double, y : Array[Double]) {
     [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
   }
-  let s_bdf = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.02)
-  println("event_t = \{sol.event_t}, stiff y(1) = \{s_bdf.y[s_bdf.y.length() - 1][0]}")
+  let sol_radau = @ode.radau(stiff, [1.0], 0.0, 1.0, rtol=1.0e-8, atol=1.0e-10)
+
+  // 3. Two-point BVP: y'' + y = 0, y(0) = 0, y(pi/2) = 1 => y(x) = sin(x)
+  let f_bvp = fn(_x : Double, y : Array[Double]) { [y[1], -y[0]] }
+  let bc = fn(ya : Array[Double], yb : Array[Double]) { [ya[0], yb[0] - 1.0] }
+  let x_mesh = @numeric.linspace(0.0, 0.5 * @numeric.PI, 11)
+  let y_init = x_mesh.map(fn(_) { [0.0, 1.0] })
+  let bvp = @ode.solve_bvp(f_bvp, bc, x_mesh, y_init, tol=1.0e-7)
+
+  println(
+    "hit t = \{hits[0].t}, radau y(1) = \{sol_radau.y[sol_radau.y.length() - 1][0]}, bvp ok = \{bvp.success}",
+  )
+  ignore(sol_ev)
 }
 ```
 
-## Solvers Reference
+---
 
-| Solver | Method & Best Use Case |
-| --- | --- |
-| `rk4(f, y0, t0, t1, dt)` | Classic 4th-order fixed-step Runge–Kutta. |
-| `rk45` / `rk45_events` | Adaptive Dormand–Prince 5(4) with FSAL, single or multi-event directional (`EventSpec`) cubic-Hermite zero-crossing detection. |
-| `dop853(f, y0, t0, t1, rtol?, atol?, max_steps?)` | High-order adaptive Gragg–Bulirsch–Stoer extrapolation up to order 12 for tight tolerances ($\sim 10^{-12}$). |
-| `bdf` / `bdf_adaptive` | Fixed-step BDF1/BDF2 and variable-step, **adaptive-order BDF1–BDF5** (`max_order? = 5`) with exact variable-step Lagrange weights, modified Newton Jacobian reuse, and divided-difference LTE/order control for stiff multi-scale systems. |
+## Constants & Errors
+
+This package defines no package-local constants or custom error types. All fallible solvers raise `@numeric.NumericError`.
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `ode` |
+| :--- | :--- |
+| `InvalidInput(String)` | Non-positive step size `dt <= 0.0`, invalid span `t1 < t0` (in `rk4`, `rk45`, `rk45_events`, `dop853`, `bdf`, `bdf_adaptive`), non-positive `rtol` or `atol`, `max_order` outside `1..=5`, or non-strictly-increasing `x_mesh` in `solve_bvp`. |
+| `InvalidDimension(String)` | Empty `y0` in `radau`, mismatched or empty `(y0, yp0)` in `solve_dae`, fewer than 2 mesh nodes, `y_init.length() != x_mesh.length()`, empty state vector, or `bc` residual length not matching state dimension in `solve_bvp`. |
+| `OutOfRange(String)` | Non-positive `rtol` or `atol` in `radau`. |
+| `SingularMatrix(String)` | Propagated from dense LU (`@linalg.lu` in `bdf`) or sparse LU (`@sparse.sparse_lu` in `solve_bvp`) if the Newton iteration Jacobian is singular. |
+
+<Aside type="note">
+When an adaptive solver hits `max_steps` or shrinks the step size below the minimum floor (`1.0e-15`), it returns the partial trajectory with `success: false` rather than raising an error. Always inspect `sol.success` for production integrations.
+</Aside>
 
 ---
 
-## Stiff Radau IIA, Two-Point BVP & Index-1 DAE Solvers (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Algorithm & Return Type |
-| --- | --- |
-| `radau(f, y0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | 3-stage 5th-order L-stable Radau IIA implicit Runge–Kutta with Hairer–Wanner embedded error control -> `OdeSolution` |
-| `solve_bvp(f, bc, x_mesh, y_init, tol?, max_nodes?, max_iter?)` | 4th-order Lobatto IIIA collocation with block-sparse `@sparse.sparse_lu_solve` Newton solver and adaptive mesh refinement -> `BvpSolution` |
-| `solve_dae(residual_fn, y0, yp0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | Variable-step implicit BDF1/BDF2 solver for index-1 DAEs $F(t, y, y') = 0$ -> `DaeSolution` |
+### `OdeSolution`
+
+Solution trajectory and diagnostics returned by `rk4`, `rk45`, `rk45_events`, `dop853`, `bdf`, `bdf_adaptive`, and `radau`.
+
+```moonbit
+#derive(Debug)
+pub struct OdeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  n_fev : Int
+  n_steps : Int
+  event_t : Double?
+  event_y : Array[Double]?
+  success : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `t` | `Array[Double]` | Monotone array of output times starting at `t0` and ending at `t1` (or at the terminal event time). |
+| `y` | `Array[Array[Double]]` | State vectors `y[k]` corresponding to each time `t[k]`. |
+| `n_fev` | `Int` | Total number of right-hand-side evaluations $f(t, y)$ (including finite-difference Jacobian columns in implicit solvers). |
+| `n_steps` | `Int` | Number of accepted integration steps. |
+| `event_t` | `Double?` | Refined crossing time of the first detected event in `rk45` or the terminal event in `rk45_events`; `None` if no such event occurred. |
+| `event_y` | `Array[Double]?` | Cubic-Hermite interpolated state vector at `event_t`; `None` if `event_t` is `None`. |
+| `success` | `Bool` | `true` if the solver reached `t1` within tolerance or stopped cleanly on a terminal event; `false` if `max_steps` was exhausted or step size underflowed. |
+
+### `EventSpec`
+
+Directional zero-crossing event specification passed to `rk45_events`.
+
+```moonbit
+pub struct EventSpec {
+  func : (Double, Array[Double]) -> Double
+  direction : Int
+  terminal : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `func` | `(Double, Array[Double]) -> Double` | Scalar event function $g(t, y)$ whose roots $g(t, y(t)) = 0$ are tracked online inside each accepted RK45 step. |
+| `direction` | `Int` | Crossing direction filter: `< 0` (e.g. `-1`) detects falling crossings ($g_0 > 0 \ge g_1$), `> 0` (e.g. `+1`) detects rising crossings ($g_0 < 0 \le g_1$), and `0` detects crossings in either direction. |
+| `terminal` | `Bool` | When `true`, integration halts immediately at the earliest terminal event within the step and appends `(event_t, event_y)` to `OdeSolution`. |
+
+### `EventHit`
+
+Single recorded zero-crossing returned in the event list of `rk45_events`.
+
+```moonbit
+#derive(Debug)
+pub struct EventHit {
+  event_index : Int
+  t : Double
+  y : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `event_index` | `Int` | 0-based index into the `events` array identifying which `EventSpec` triggered. |
+| `t` | `Double` | Bisection-refined event time (40 bisection iterations on the cubic-Hermite dense output). |
+| `y` | `Array[Double]` | Cubic-Hermite interpolated state vector at time `t`. |
+
+### `BvpSolution`
+
+Solution returned by the two-point boundary-value solver `solve_bvp`.
+
+```moonbit
+#derive(Debug)
+pub struct BvpSolution {
+  x : Array[Double]
+  y : Array[Array[Double]]
+  max_residual : Double
+  n_iter : Int
+  success : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Final (possibly adaptively refined) strictly increasing mesh nodes over $[x_0, x_{m-1}]$. |
+| `y` | `Array[Array[Double]]` | Solution state vectors `y[k]` at each node `x[k]`. |
+| `max_residual` | `Double` | Maximum scaled collocation residual across all intervals (evaluated at quarter points) and boundary conditions. |
+| `n_iter` | `Int` | Total number of damped Newton iterations across all mesh-refinement rounds. |
+| `success` | `Bool` | `true` iff `max_residual <= tol`. |
+
+### `DaeSolution`
+
+Solution trajectory returned by the implicit index-1 DAE solver `solve_dae`.
+
+```moonbit
+#derive(Debug)
+pub struct DaeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  yp : Array[Array[Double]]
+  n_steps : Int
+  success : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `t` | `Array[Double]` | Output times from `t0` to `t1` (supports both forward `t1 > t0` and backward `t1 < t0` integration). |
+| `y` | `Array[Array[Double]]` | State vectors $y(t_k)$ at each accepted step. |
+| `yp` | `Array[Array[Double]]` | Consistent time-derivative vectors $y'(t_k)$ at each accepted step. |
+| `n_steps` | `Int` | Total number of accepted BDF1/BDF2 steps. |
+| `success` | `Bool` | `true` iff the solver reached `t1` within tolerance. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Event Construction
+
+#### `EventSpec::new`
+
+```moonbit
+pub fn EventSpec::new(
+  func : (Double, Array[Double]) -> Double,
+  direction? : Int = 0,
+  terminal? : Bool = false,
+) -> EventSpec
+```
+
+Constructs an `EventSpec` for `rk45_events`.
+
+- **Parameters:**
+  - `func`: Event function $g(t, y)$ whose zero crossings are detected.
+  - `direction` *(default `0`)*: `0` for any crossing, `+1` (`> 0`) for rising ($g: - \to +$), `-1` (`< 0`) for falling ($g: + \to -$).
+  - `terminal` *(default `false`)*: If `true`, terminates integration at this event.
+- **Returns:** Configured `EventSpec`.
+
+```moonbit
+let apex = @ode.EventSpec::new(fn(_t, y) { y[1] }, direction=-1, terminal=false)
+let impact = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true)
+```
+
+---
+
+### Explicit Non-Stiff IVP Solvers
+
+#### `rk4`
+
+```moonbit
+pub fn rk4(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  dt : Double,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+Integrates $y' = f(t, y)$ on $[t_0, t_1]$ using the classic fixed-step 4th-order Runge–Kutta method (4 RHS evaluations per step). The final step is automatically clamped to `t1 - t` so the trajectory lands exactly at `t1`.
+
+- **Parameters:**
+  - `f`: Right-hand side $(t, y) \mapsto f(t, y)$.
+  - `y0`: Initial state vector at `t0`.
+  - `t0`, `t1`: Integration interval (`t1 >= t0`).
+  - `dt`: Fixed positive step size (`dt > 0.0`).
+- **Returns:** `OdeSolution` with `success: true`, `event_t: None`, `event_y: None`.
+- **Raises:** `@numeric.InvalidInput` if `dt <= 0.0` or `t1 < t0`.
+
+```moonbit
+let decay = fn(_t : Double, y : Array[Double]) { [-y[0]] }
+let sol = @ode.rk4(decay, [1.0], 0.0, 1.0, 0.01)
+```
+
+#### `rk45`
+
+```moonbit
+pub fn rk45(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-7,
+  atol? : Double = 1.0e-10,
+  max_steps? : Int = 10000,
+  event? : (Double, Array[Double]) -> Double,
+  terminal_event? : Bool = true,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+Adaptive Dormand–Prince 5(4) Runge–Kutta solver with First Same As Last (FSAL) reuse (6 RHS evaluations per accepted step) and optional single-event zero-crossing detection. When `event` is supplied and changes sign over an accepted step $[t, t+h]$, the crossing time is refined by 40 bisection iterations on the cubic-Hermite interpolant constructed from `(y, k1, y_next, k7)`.
+
+- **Parameters:**
+  - `f`, `y0`, `t0`, `t1`: ODE system, initial state, and forward interval (`t1 >= t0`).
+  - `rtol` *(default `1.0e-7`)*, `atol` *(default `1.0e-10`)*: Relative and absolute error tolerances (`> 0.0`).
+  - `max_steps` *(default `10000`)*: Maximum accepted steps before returning with `success: false`.
+  - `event` *(optional)*: Scalar event function $g(t, y)$. Only the first zero crossing is recorded into `event_t` / `event_y`.
+  - `terminal_event` *(default `true`)*: If `true`, halts integration at the detected event and appends `(event_t, event_y)` as the last trajectory point.
+- **Returns:** `OdeSolution`.
+- **Raises:** `@numeric.InvalidInput` if `t1 < t0`, `rtol <= 0.0`, or `atol <= 0.0`.
+
+```moonbit
+let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+let sol = @ode.rk45(
+  osc,
+  [1.0, 0.0],
+  0.0,
+  @numeric.PI,
+  rtol=1.0e-9,
+  atol=1.0e-12,
+  event=fn(_t, y) { y[0] },
+  terminal_event=true,
+)
+```
+
+#### `rk45_events`
+
+```moonbit
+pub fn rk45_events(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  events : Array[EventSpec],
+  rtol? : Double = 1.0e-7,
+  atol? : Double = 1.0e-10,
+  max_steps? : Int = 10000,
+) -> (OdeSolution, Array[EventHit]) raise @numeric.NumericError
+```
+
+Adaptive Dormand–Prince 5(4) solver checking an arbitrary list of directional `EventSpec` functions **online** during integration. Multiple crossings within the same step are sorted chronologically by normalized step fraction $s^* \in [0, 1]$ (breaking ties by `event_index`); if any crossing is marked `terminal: true`, integration stops at the earliest terminal event and discards later crossings in that step. If `events` is empty, delegates directly to `rk45`.
+
+- **Parameters:**
+  - `f`, `y0`, `t0`, `t1`: ODE system, initial state, and forward interval (`t1 >= t0`).
+  - `events`: Array of `EventSpec` definitions.
+  - `rtol` *(default `1.0e-7`)*, `atol` *(default `1.0e-10`)*, `max_steps` *(default `10000`)*: Error control and step budget.
+- **Returns:** Tuple `(solution, hits)` where `hits` contains all triggered `EventHit` records in chronological order.
+- **Raises:** `@numeric.InvalidInput` if `t1 < t0`, `rtol <= 0.0`, or `atol <= 0.0`.
+
+```moonbit
+// Projectile under gravity y'' = -9.81: record apex (non-terminal) and ground impact (terminal)
+let proj = fn(_t : Double, y : Array[Double]) { [y[1], -9.81] }
+let events = [
+  @ode.EventSpec::new(fn(_t, y) { y[1] }, direction=-1, terminal=false),
+  @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true),
+]
+let (sol, hits) = @ode.rk45_events(proj, [0.0, 10.0], 0.0, 5.0, events)
+```
+
+#### `dop853`
+
+```moonbit
+pub fn dop853(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-11,
+  atol? : Double = 1.0e-13,
+  max_steps? : Int = 5000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+High-order adaptive Gragg–Bulirsch–Stoer Richardson extrapolation integrator designed for smooth non-stiff problems requiring tight tolerances ($\sim 10^{-11}$ to $10^{-13}$). Uses the modified midpoint rule over the even substep sequence `[2, 4, 6, 8, 10, 12, 14]` with a preallocated Neville polynomial extrapolation tableau (adaptive order up to 12).
+
+- **Parameters:**
+  - `f`, `y0`, `t0`, `t1`: Smooth ODE system, initial state, and forward interval (`t1 >= t0`).
+  - `rtol` *(default `1.0e-11`)*, `atol` *(default `1.0e-13`)*: Tight mixed error tolerances.
+  - `max_steps` *(default `5000`)*: Maximum macro-steps.
+- **Returns:** `OdeSolution`.
+- **Raises:** `@numeric.InvalidInput` if `t1 < t0`, `rtol <= 0.0`, or `atol <= 0.0`.
+
+```moonbit
+let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+let sol = @ode.dop853(osc, [1.0, 0.0], 0.0, @numeric.TAU, rtol=1.0e-12, atol=1.0e-14)
+```
+
+---
+
+### Implicit Stiff IVP Solvers
+
+#### `bdf`
+
+```moonbit
+pub fn bdf(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  dt? : Double,
+  tol? : Double = 1.0e-9,
+  max_steps? : Int = 20000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+Fixed-step implicit stiff Backward Differentiation Formula solver using BDF1 (Backward Euler) on the first step and variable-ratio BDF2 on all subsequent steps (including any clamped final step). Solves the implicit nonlinear system $z - c - \beta h f(t_{n+1}, z) = 0$ via modified Newton iteration (up to 12 iterations per step) with forward-difference Jacobian and cached dense LU reuse across steps.
+
+- **Parameters:**
+  - `f`, `y0`, `t0`, `t1`: Stiff ODE system, initial state, and forward interval (`t1 >= t0`).
+  - `dt` *(optional)*: Step size. Defaults to `(t1 - t0) / 200.0` when omitted. Must be `> 0.0`.
+  - `tol` *(default `1.0e-9`)*: Euclidean norm tolerance on the Newton residual and update step.
+  - `max_steps` *(default `20000`)*: Maximum number of time steps.
+- **Returns:** `OdeSolution`.
+- **Raises:** `@numeric.InvalidInput` if `t1 < t0` or effective step size `<= 0.0`; `@numeric.SingularMatrix` if the iteration matrix $I - \beta h J$ is singular.
+
+```moonbit
+let stiff = fn(t : Double, y : Array[Double]) {
+  [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
+}
+let sol = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.01)
+```
+
+#### `bdf_adaptive`
+
+```moonbit
+pub fn bdf_adaptive(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-5,
+  atol? : Double = 1.0e-8,
+  h_init? : Double,
+  max_order? : Int = 5,
+  max_steps? : Int = 10000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+Variable-step, variable-order implicit stiff BDF solver (BDF1 through BDF5). Starts with a step-doubling-verified BDF1 step and subsequently adapts both step size $h$ and order $k \in \{1, \dots, \text{max\_order}\}$ using exact variable-step Lagrange differentiation weights, Lagrange polynomial prediction, modified Newton with cached LU reuse, and Newton divided-difference local error estimators for order-up/order-down selection.
+
+- **Parameters:**
+  - `f`, `y0`, `t0`, `t1`: Stiff ODE system, initial state, and forward interval (`t1 >= t0`).
+  - `rtol` *(default `1.0e-5`)*, `atol` *(default `1.0e-8`)*: Mixed error tolerances (`> 0.0`).
+  - `h_init` *(optional)*: Initial step size. Defaults to $\min(10^{-4}(t_1 - t_0), 10^{-3})$.
+  - `max_order` *(default `5`)*: Maximum BDF order in `1..=5`. Lowering to `2` enforces A-stability for stiff oscillatory systems.
+  - `max_steps` *(default `10000`)*: Maximum accepted steps.
+- **Returns:** `OdeSolution`.
+- **Raises:** `@numeric.InvalidInput` if `t1 < t0`, `rtol <= 0.0`, `atol <= 0.0`, or `max_order` is outside `1..=5`.
+
+```moonbit
+// Robertson chemical kinetics benchmark (stiffness ratio ~ 1e9)
+let robertson = fn(_t : Double, y : Array[Double]) {
+  [
+    -0.04 * y[0] + 1.0e4 * y[1] * y[2],
+    0.04 * y[0] - 1.0e4 * y[1] * y[2] - 3.0e7 * y[1] * y[1],
+    3.0e7 * y[1] * y[1],
+  ]
+}
+let sol = @ode.bdf_adaptive(
+  robertson,
+  [1.0, 0.0, 0.0],
+  0.0,
+  100.0,
+  rtol=1.0e-5,
+  atol=1.0e-8,
+  max_order=5,
+)
+```
+
+#### `radau`
+
+```moonbit
+pub fn radau(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-6,
+  atol? : Double = 1.0e-9,
+  h_init? : Double,
+  max_steps? : Int = 5000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+3-stage, 5th-order L-stable Radau IIA implicit Runge–Kutta solver. Ideal for severely stiff or stiff oscillatory systems where high-order BDF loses A-stability. Supports both forward (`t1 > t0`) and backward (`t1 < t0`) integration. Uses Hairer–Wanner eigenvalue decoupling (one real and one complex $n \times n$ LU factorization), cubic collocation stage prediction, step-size holding to maximize LU reuse, and an L-stable embedded error estimator that reuses the factored real matrix.
+
+- **Parameters:**
+  - `f`, `y0`: ODE system and non-empty initial state vector.
+  - `t0`, `t1`: Start and end time (either direction supported).
+  - `rtol` *(default `1.0e-6`)*, `atol` *(default `1.0e-9`)*: Mixed error tolerances (`> 0.0`).
+  - `h_init` *(optional)*: Initial step size magnitude; automatically estimated from $\lVert y_0 \rVert / \lVert f(t_0, y_0) \rVert$ when omitted.
+  - `max_steps` *(default `5000`)*: Maximum accepted steps.
+- **Returns:** `OdeSolution`.
+- **Raises:** `@numeric.InvalidDimension` if `y0` is empty; `@numeric.OutOfRange` if `rtol <= 0.0` or `atol <= 0.0`.
+
+```moonbit
+let vdp_stiff = fn(_t : Double, y : Array[Double]) {
+  [y[1], 1000.0 * (1.0 - y[0] * y[0]) * y[1] - y[0]]
+}
+let sol = @ode.radau(vdp_stiff, [2.0, 0.0], 0.0, 10.0, rtol=1.0e-6, atol=1.0e-9)
+```
+
+---
+
+### Two-Point BVP & Index-1 DAE Solvers
+
+#### `solve_bvp`
+
+```moonbit
+pub fn solve_bvp(
+  f : (Double, Array[Double]) -> Array[Double],
+  bc : (Array[Double], Array[Double]) -> Array[Double],
+  x_mesh : Array[Double],
+  y_init : Array[Array[Double]],
+  tol? : Double = 1.0e-6,
+  max_nodes? : Int = 400,
+  max_iter? : Int = 30,
+) -> BvpSolution raise @numeric.NumericError
+```
+
+Solves a nonlinear two-point boundary-value problem $y'(x) = f(x, y)$ on $[x_0, x_{m-1}]$ subject to $n$ boundary conditions $\text{bc}(y(x_0), y(x_{m-1})) = 0$ using 4th-order Lobatto IIIA (Simpson–Hermite) collocation. Assembles the exact chain-rule block-bidiagonal sparse Jacobian into `@sparse.CsrMatrix`, solves with `@sparse.sparse_lu` using simplified-Newton frozen-LU reuse and backtracking line search, and performs up to 4 adaptive midpoint mesh-refinement rounds on intervals whose quarter-point cubic-Hermite residual exceeds `tol`.
+
+- **Parameters:**
+  - `f`: First-order ODE system $(x, y) \mapsto f(x, y)$ of dimension $n$.
+  - `bc`: Boundary residual function `(ya, yb) -> Array[Double]` of length $n$ (solved for `bc(ya, yb) == 0`).
+  - `x_mesh`: Strictly increasing initial mesh nodes of length $m \ge 2$.
+  - `y_init`: Initial guess `y_init[k]` (length $n$) at each mesh node `x_mesh[k]`.
+  - `tol` *(default `1.0e-6`)*: Target maximum scaled collocation residual.
+  - `max_nodes` *(default `400`)*: Maximum allowed mesh nodes during adaptive refinement.
+  - `max_iter` *(default `30`)*: Maximum damped Newton iterations per mesh-refinement round.
+- **Returns:** `BvpSolution`.
+- **Raises:** `@numeric.InvalidDimension` if `x_mesh.length() < 2`, `y_init.length() != x_mesh.length()`, state dimension is 0, or `bc` length mismatches; `@numeric.InvalidInput` if `x_mesh` is not strictly increasing; `@numeric.SingularMatrix` if the sparse collocation Jacobian is singular.
+
+```moonbit
+// Bratu problem: y'' + exp(y) = 0, y(0) = 0, y(1) = 0
+let f_bratu = fn(_x : Double, y : Array[Double]) { [y[1], -@math.exp(y[0])] }
+let bc_bratu = fn(ya : Array[Double], yb : Array[Double]) { [ya[0], yb[0]] }
+let xm = @numeric.linspace(0.0, 1.0, 11)
+let yi = xm.map(fn(_) { [0.1, 0.0] })
+let res = @ode.solve_bvp(f_bratu, bc_bratu, xm, yi, tol=1.0e-7)
+```
+
+#### `solve_dae`
+
+```moonbit
+pub fn solve_dae(
+  residual_fn : (Double, Array[Double], Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  yp0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-6,
+  atol? : Double = 1.0e-9,
+  h_init? : Double,
+  max_steps? : Int = 5000,
+) -> DaeSolution raise @numeric.NumericError
+```
+
+Solves an implicit index-1 differential-algebraic equation system $F(t, y, y') = 0$ from `t0` to `t1` (forward or backward) given consistent initial values `(y0, yp0)` satisfying $F(t_0, y_0, y'_0) \approx 0$. Uses variable-step BDF1 (first step) and BDF2 (subsequent steps), quadratic Hermite prediction, modified Newton with cached LU on $\frac{\partial F}{\partial y} + \alpha \frac{\partial F}{\partial y'}$, and predictor–corrector divided-difference local error control.
+
+- **Parameters:**
+  - `residual_fn`: Implicit residual $(t, y, y') \mapsto F(t, y, y')$ of length $n$.
+  - `y0`, `yp0`: Consistent initial state and derivative vectors of equal non-zero length $n$.
+  - `t0`, `t1`: Start and end time (either direction supported).
+  - `rtol` *(default `1.0e-6`)*, `atol` *(default `1.0e-9`)*: Mixed error tolerances.
+  - `h_init` *(optional)*: Initial step size magnitude; defaults to $\min(0.01 \lvert t_1 - t_0 \rvert, 10^{-3})$.
+  - `max_steps` *(default `5000`)*: Maximum accepted steps.
+- **Returns:** `DaeSolution`.
+- **Raises:** `@numeric.InvalidDimension` if `y0` is empty or `yp0.length() != y0.length()`.
+
+```moonbit
+// Index-1 DAE: y0' = -y0, y1 - y0^2 = 0 (consistent IC: y0 = [1, 1], yp0 = [-1, -2])
+let dae_res = fn(_t : Double, y : Array[Double], yp : Array[Double]) {
+  [yp[0] + y[0], y[1] - y[0] * y[0]]
+}
+let sol = @ode.solve_dae(dae_res, [1.0, 1.0], [-1.0, -2.0], 0.0, 2.0, rtol=1.0e-7)
+```

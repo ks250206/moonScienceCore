@@ -1,52 +1,795 @@
 ---
-title: interpolate — 線形・Cubic Spline・PCHIP・2D・RBF 補間
-description: ks250206/moonScienceCore/interpolate の API リファレンス。区分線形補間、C2 Cubic Spline（微分・積分対応）、単調 PCHIP、2D Bilinear・Bicubic、多項式付加 N 次元 RBF 散乱点補間。
+title: interpolate — 1次元・2次元・N次元・散乱データ補間
+description: ks250206/moonScienceCore/interpolate パッケージの完全 API リファレンス。区分線形補間、CubicSpline（Natural/Not-a-Knot/Clamped）、単調保存 PCHIP・Akima1D、Reinsch 平滑化 UnivariateSpline、クランプ B スプライン基底、2次元双線形・双三次補間、N次元 RegularGridInterpolator、散乱 N次元 RbfInterpolator。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/interpolate`
 
-`interpolate` パッケージは $O(\log N)$ 二分探索による 1D・2D および $N$ 次元散乱点補間を提供します。区分線形補間、三重対角ソルバによる $O(N)$ の $C^2$ **Cubic Spline**（`Natural` / `NotAKnot` / `Clamped` 境界、厳密 `deriv`・`deriv2`・`integrate` 対応）、分光データでオーバーシュートを起こさない形状保存単調 **PCHIP**（Fritsch–Carlson 法）、2D **Bilinear** / **Bicubic** 格子補間、および $N$ 次元 **RBF** 補間を備えています。
+`ks250206/moonScienceCore/interpolate` は、純粋 MoonBit で実装された高性能な 1次元・2次元・$N$次元格子および散乱データ補間パッケージです。区分線形補間、$O(N)$ 三重対角解法の $C^2$ 三次スプライン（`CubicSpline`）、オーバーシュートを抑える形状保存型の **PCHIP**（Fritsch–Carlson）および **Akima (1970)** 補間、罰則付き Reinsch 平滑化スプライン（`UnivariateSpline`）、クランプ一様 **B スプライン基底関数**（Piegl & Tiller アルゴリズム A2.2）、2次元双線形および事前計算テンソル積双三次補間（`BilinearInterpolator`, `BicubicInterpolator`）、任意次元直交格子補間（`RegularGridInterpolator`）、および線形多項式トレンド付き散乱 $N$次元 **動径基底関数（RBF）** 補間（`RbfInterpolator`）を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部依存なし） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数学モデル・アルゴリズム概要
+
+- **三次スプライン（`CubicSpline`）**: 各区間 $[x_i, x_{i+1}]$ 上の $C^2$ 三次多項式
+  $$
+  S_i(x) = a_i + b_i (x - x_i) + c_i (x - x_i)^2 + d_i (x - x_i)^3
+  $$
+  を、節点 2 階微分 $M_i = S''(x_i)$ に関する三重対角連立一次方程式として $O(N)$ で構築します。境界条件は `Natural`（$M_0 = M_{n-1} = 0$）、`Clamped`（両端の 1 階微分指定）、`NotAKnot`（$x_1, x_{n-2}$ での 3 階微分連続）に対応します。`eval_array` は前回区間ヒント付きギャロッピング探索によりソート済みクエリを均し $O(1)$ で評価します。
+- **形状保存 1次元補間（`PchipInterpolator`, `Akima1DInterpolator`）**: 急峻なステップや分光スペクトルピーク近傍での Gibbs リンギング・オーバーシュートを防ぐ $C^1$ 区分三次エルミート補間を構築します。
+- **罰則付き平滑化スプライン（`UnivariateSpline`）**: 次の Reinsch 汎関数を最小化します。
+  $$
+  \sum_{i=0}^{n-1} w_i^2 \bigl(y_i - s(x_i)\bigr)^2 + \lambda \int_{x_0}^{x_{n-1}} \bigl(s''(x)\bigr)^2 \, dx
+  $$
+  ゼロアロケーションの対称五重対角 $LDL^T$ ソルバを用い、罰則係数 `lam` の直接指定、または SciPy 互換の目標重み付き残差平方和 `s`（$1/\sqrt{\mathrm{RSS}(1/p)}$ 上の保護付き Illinois 割線法で $\lambda$ を自動決定）の両方に対応します。
+- **テンソル積・散乱 $N$次元補間**:
+  - `BicubicInterpolator` は構築時にセルあたり 16 個の双三次多項式係数を事前計算し、`eval` をゼロアロケーション・$O(\log n_x + \log n_y)$・15 FMA で実行します。
+  - `RegularGridInterpolator` は任意次元 $D \ge 1$ に対応し、$D \in \{1, 2, 3\}$ に対して展開済み高速パスを備えます（`Linear` 多重線形 / `Cubic` 4 点 Lagrange ステンシル）。
+  - `RbfInterpolator` は拡張鞍点系 $\begin{bmatrix} \Phi + \lambda I & P \\ P^T & 0 \end{bmatrix} \begin{bmatrix} w \\ c \end{bmatrix} = \begin{bmatrix} y \\ 0 \end{bmatrix}$ を解き、`ThinPlateSpline` や `Cubic` のような条件付き正定値カーネルでも無条件に良設定とします。
 
 ## クイックスタート
 
 ```moonbit
 fn interpolate_example() -> Unit raise @numeric.NumericError {
-  let xs = [0.0, 1.0, 2.5, 4.0, 5.0]
-  let ys = xs.map(fn(x) { x * x * x - 2.0 * x })
+  // 1. Not-a-Knot C^2 三次スプラインによる評価・微分・定積分
+  let xs = [0.0, 1.0, 2.0, 3.0, 4.0]
+  let ys = [0.0, 1.0, 0.0, -1.0, 0.0]
   let sp = @interpolate.CubicSpline::new(xs, ys, bc=@interpolate.SplineBoundary::NotAKnot)
-  let val = sp.eval(1.7)
-  let slope = sp.deriv(1.7)
-  let area = sp.integrate(0.0, 4.0)
+  let val = sp.eval(1.5)
+  let slope = sp.deriv(1.5)
+  let area = sp.integrate(0.0, 2.0)
 
-  let pchip = @interpolate.PchipInterpolator::new(xs, ys)
-  println("spline = \{val}, deriv = \{slope}, integral = \{area}, pchip = \{pchip.eval(1.7)}")
+  // 2. 目標残差平方和 s = 0.05 の平滑化スプライン
+  let smooth = @interpolate.UnivariateSpline::new(xs, ys, s=0.05)
+  let y_sm = smooth.eval(1.5)
+
+  // 3. 2次元散乱データ RBF 補間
+  let pts = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+  let vals = [0.0, 1.0, 1.0, 2.0]
+  let rbf = @interpolate.RbfInterpolator::new(pts, vals, kernel=@interpolate.RbfKernel::ThinPlateSpline)
+  let z = rbf.eval([0.5, 0.5])
+
+  println("sp(1.5)=\{val}, sp'(1.5)=\{slope}, area=\{area}, smooth=\{y_sm}, rbf=\{z}")
 }
 ```
 
-## リファレンス
+---
 
-| 型 / 関数 | 説明 |
-| --- | --- |
-| `interp1d_linear(xs, ys, x)` / `interp1d_linear_array` | 1D 区分線形補間。 |
-| `CubicSpline::new(xs, ys, bc?)` | $O(N)$ $C^2$ 3 次スプライン（`Natural`, `NotAKnot`, `Clamped(d0, dn)`）。`eval`, `eval_array`, `deriv`, `deriv2`, `integrate` を提供。 |
-| `PchipInterpolator::new(xs, ys)` | Fritsch–Carlson 単調形状保存区分 3 次エルミート補間（`eval`, `eval_array`）。 |
-| `BilinearInterpolator::new(xs, ys, z)` | 2D 直交格子上の双線形補間（`eval(x, y)`）。 |
-| `BicubicInterpolator::new(xs, ys, z)` | 2D 分離型 Not-a-Knot 双 3 次スプライン補間（`eval(x, y)`）。 |
-| `RbfInterpolator::new(points, values, kernel?, smoothing?)` | アフィン多項式付加付き $N$ 次元散乱点 RBF 補間（`ThinPlateSpline`, `Multiquadric`, `Gaussian`, `Cubic`）。 |
-| `bspline_basis_row(x, x_min, x_max, n_basis, degree?)` / `bspline_basis_matrix(xs, x_min, x_max, n_basis, degree?)` | クランプ Cox–de Boor B-スプライン基底評価および設計行列生成（EXAFS AUTOBK 背景抽出等に利用）。 |
+## 定数・エラー型
+
+`interpolate` パッケージ固有の定数・エラー型はなく、失敗し得るコンストラクタおよび評価関数はすべて `@numeric.NumericError` を送出します。
+
+| バリアント | `interpolate` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `xs`/`ys` や `weights` の長さ不一致、2次元格子 `z` の行数・列数不一致、平坦化配列 `values` と格子点積の不一致、`RbfInterpolator`/`RegularGridInterpolator` へのクエリ次元不一致。 |
+| `@numeric.InvalidInput(String)` | 必要点数未満（`< 2` または `UnivariateSpline` で `< 3`）、非有限値または狭義単調増加でない座標軸、負の `degree` / `lam` / `s`、非正の `weights`、`n_basis < degree + 1`。 |
+| `@numeric.OutOfRange(String)` | `RegularGridInterpolator::eval` で `bounds_error=true` かつクエリ点が格子範囲外にある場合。 |
+| `@numeric.SingularMatrix(String)` | 内部の三重対角または連立一次方程式ソルバが退化を検出した場合。 |
 
 ---
 
-## 多次元・Akima・平滑化スプライン補間（`v0.2.0`）
+## 型リファレンス
 
-| 型 / メソッド | 概要 |
-| --- | --- |
-| `RegularGridInterpolator::new(grids, values, kind?, bounds_error?, fill_value?)` | 任意 $D$ 次元直交格子補間（`Linear` / テンソル積 `NotAKnot` `Cubic`）。`eval`, `eval_batch` |
-| `Akima1DInterpolator::new(xs, ys)` | オーバーシュートを抑えた局所 $C^1$ Akima (1970) 補間（`scipy.interpolate.Akima1DInterpolator` 互換）。`eval`, `deriv`, `eval_array` |
-| `UnivariateSpline::new(xs, ys, weights?, lam?, s?)` | Reinsch 罰則付き 3 次平滑化スプライン（`lam` 直接指定・目標残差和 `s` 自動二分探索両対応）。`eval`, `deriv`, `eval_array` |
+### `SplineBoundary`
+
+`CubicSpline::new` の境界条件を指定します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum SplineBoundary {
+  Natural
+  NotAKnot
+  Clamped(Double, Double)
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `Natural` | 自然スプライン境界条件: 両端で 2 階微分 $S''(x_0) = S''(x_{n-1}) = 0$。 |
+| `NotAKnot` | Not-a-Knot 境界条件: 最初の内点 $x_1$ および最後の内点 $x_{n-2}$ で 3 階微分 $S'''(x)$ が連続（三次多項式を厳密再現）。 |
+| `Clamped(Double, Double)` | 両端の 1 階微分 `(d0, dn)` を指定（$S'(x_0) = d_0, S'(x_{n-1}) = d_n$）。 |
+
+### `RbfKernel`
+
+`RbfInterpolator` の動径基底カーネル $\phi(r)$ を指定します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum RbfKernel {
+  ThinPlateSpline
+  Multiquadric(Double)
+  Gaussian(Double)
+  Cubic
+}
+```
+
+| バリアント | 定義式 $\phi(r)$ | 備考 |
+| :--- | :--- | :--- |
+| `ThinPlateSpline` | $r^2 \ln r$（$\phi(0) = 0$） | パラメータ不要の重調和スプライン。滑らかな 2 次元曲面に最適。 |
+| `Multiquadric(Double)` | $\sqrt{1 + (r / \varepsilon)^2}$ | 形状パラメータ $\varepsilon$ で滑らかさを調整。 |
+| `Gaussian(Double)` | $\exp\bigl(-(r / \varepsilon)^2\bigr)$ | 幅 $\varepsilon$ を持つ無限回微分可能な局在カーネル。 |
+| `Cubic` | $r^3$ | パラメータ不要の多調和スプライン。 |
+
+### `GridInterpMethod`
+
+`RegularGridInterpolator` の補間カーネル種別を指定します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum GridInterpMethod {
+  Linear
+  Cubic
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `Linear` | 囲む超立方体の $2^D$ 頂点を用いる多重線形補間。 |
+| `Cubic` | 局所 4 点テンソル積三次 Lagrange ステンシル（1 クエリ $O(4^D)$、格子点が 4 未満の軸では自動的に 3 点二次または 2 点線形へ縮退）。 |
+
+### `CubicSpline`
+
+区分 $C^2$ 三次スプライン $S_i(x) = a_i + b_i (x - x_i) + c_i (x - x_i)^2 + d_i (x - x_i)^3$ です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CubicSpline {
+  xs : Array[Double]
+  a : Array[Double]
+  b : Array[Double]
+  c : Array[Double]
+  d : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | 狭義単調増加な節点 $x$ 座標配列（長さ $n$）。 |
+| `a` | `Array[Double]` | 各区間 $i \in [0, n-2]$ の定数係数 $a_i = y_i$。 |
+| `b` | `Array[Double]` | 各区間の 1 次係数 $b_i = S_i'(x_i)$。 |
+| `c` | `Array[Double]` | 各区間の 2 次係数 $c_i = \frac{1}{2} S_i''(x_i)$。 |
+| `d` | `Array[Double]` | 各区間の 3 次係数 $d_i = \frac{1}{6} S_i'''(x_i)$。 |
+
+### `PchipInterpolator`
+
+Fritsch–Carlson による単調性保存区分三次エルミート補間器です。リンギングやオーバーシュートを起こしません。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PchipInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+  // 非公開フィールド: c2, c3
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | 狭義単調増加な節点 $x$ 座標。 |
+| `ys` | `Array[Double]` | 節点の関数値。 |
+| `slopes` | `Array[Double]` | 重み付き調和平均による単調性保存節点勾配 $S'(x_i)$。 |
+
+### `Akima1DInterpolator`
+
+Akima (1970) の 1 次元局所区分三次 $C^1$ 補間器です。急峻な段差やピーク付近での振動を抑えます。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Akima1DInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  slopes : Array[Double]
+  // 非公開フィールド: c2, c3
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | 狭義単調増加な節点 $x$ 座標。 |
+| `ys` | `Array[Double]` | 節点の関数値。 |
+| `slopes` | `Array[Double]` | 隣接割線勾配差で重み付けされた Akima 節点導関数 $S'(x_i)$。 |
+
+### `UnivariateSpline`
+
+罰則付き自然三次平滑化スプライン（Reinsch 定式化）です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct UnivariateSpline {
+  spline : CubicSpline
+  lam : Double
+  residual_sum : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `spline` | `CubicSpline` | 平滑化後の節点値を通る自然三次スプライン。 |
+| `lam` | `Double` | 適用された平滑化罰則係数 $\lambda \ge 0$（直接指定値または目標 `s` から自動求解した値）。 |
+| `residual_sum` | `Double` | 達成された重み付き残差平方和 $\sum_i w_i^2 (y_i - s(x_i))^2$。 |
+
+### `BilinearInterpolator`
+
+2 次元直交格子 `(xs, ys, z[iy][ix])` 上の双線形補間器です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BilinearInterpolator {
+  xs : Array[Double]
+  ys : Array[Double]
+  z : Array[Array[Double]]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `xs` | `Array[Double]` | 狭義単調増加な $x$ 軸座標（長さ $n_x$）。 |
+| `ys` | `Array[Double]` | 狭義単調増加な $y$ 軸座標（長さ $n_y$）。 |
+| `z` | `Array[Array[Double]]` | `z[iy][ix]` 形式で格納された 2 次元格子値（$n_y$ 行 $\times$ $n_x$ 列）。 |
+
+### `BicubicInterpolator`
+
+分離型 Not-a-Knot 三次スプラインによる 2 次元直交格子双三次補間器です（全セルの 16 係数を事前計算済み）。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BicubicInterpolator {
+  ys : Array[Double]
+  row_splines : Array[CubicSpline]
+  // 非公開フィールド: xs_f, ys_f, coeffs, nx_cells
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `ys` | `Array[Double]` | 狭義単調増加な $y$ 軸座標（長さ $n_y$）。 |
+| `row_splines` | `Array[CubicSpline]` | 各行 `iy` の `xs` 方向に構築された Not-a-Knot 三次スプライン配列。 |
+
+### `RegularGridInterpolator`
+
+C 連続平坦化配列に対する $N$ 次元直交格子補間器です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RegularGridInterpolator {
+  grids : Array[Array[Double]]
+  values : FixedArray[Double]
+  shape : Array[Int]
+  strides : Array[Int]
+  kind : GridInterpMethod
+  bounds_error : Bool
+  fill_value : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `grids` | `Array[Array[Double]]` | 各軸の狭義単調増加座標列 `[x0_axis, x1_axis, ..., x_{D-1}_axis]`。 |
+| `values` | `FixedArray[Double]` | C 順序で平坦化された格子値配列（長さ $\prod_d \text{shape}[d]$）。 |
+| `shape` | `Array[Int]` | 各軸の格子点数。 |
+| `strides` | `Array[Int]` | 各軸の行優先ストライド。 |
+| `kind` | `GridInterpMethod` | 補間方式（`Linear` または `Cubic`）。 |
+| `bounds_error` | `Bool` | `true` の場合、範囲外クエリで `@numeric.OutOfRange` を送出、`false` では `fill_value` を返却。 |
+| `fill_value` | `Double` | `bounds_error == false` 時の範囲外フォールバック値（既定 `NaN`）。 |
+
+### `RbfInterpolator`
+
+線形多項式トレンド $c_0 + \sum_{k=1}^d c_k x_k$ を備えた散乱 $N$ 次元 RBF 補間器です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RbfInterpolator {
+  centers : Array[Array[Double]]
+  weights : Array[Double]
+  poly_coeffs : Array[Double]
+  kernel : RbfKernel
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `centers` | `Array[Array[Double]]` | 入力データ点座標（$n$ 点、各長さ $d$）のコピー。 |
+| `weights` | `Array[Double]` | 求解された RBF カーネル重み $w_0, \dots, w_{n-1}$。 |
+| `poly_coeffs` | `Array[Double]` | 線形多項式トレンド係数 $[c_0, c_1, \dots, c_d]$。 |
+| `kernel` | `RbfKernel` | 適用された動径基底カーネル $\phi(r)$。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 1次元区分線形補間
+
+#### `interp1d_linear`
+
+```moonbit
+pub fn interp1d_linear(
+  xs : Array[Double],
+  ys : Array[Double],
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+単一クエリ点 `x` で 1 次元区分線形補間を評価します。`x` が `[xs[0], xs[n - 1]]` の範囲外にある場合は端点区間で線形外挿します。
+
+- **引数:** `xs`（狭義単調増加・有限、長さ $\ge 2$）、`ys`（対応する値）、`x`（クエリ座標）。
+- **戻り値:** 補間（または線形外挿）値。
+- **エラー:** 長さ不一致で `@numeric.InvalidDimension`、点数不足・非有限・非単調で `@numeric.InvalidInput`。
+
+```moonbit
+let y = @interpolate.interp1d_linear([0.0, 2.0, 4.0], [0.0, 4.0, 2.0], 1.0) // 2.0
+```
+
+#### `interp1d_linear_array`
+
+```moonbit
+pub fn interp1d_linear_array(
+  xs : Array[Double],
+  ys : Array[Double],
+  queries : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+クエリ配列 `queries` 全体に対して 1 次元区分線形補間を一括評価します（`xs`/`ys` の検証は 1 回のみ）。
+
+```moonbit
+let ys_q = @interpolate.interp1d_linear_array([0.0, 1.0], [10.0, 20.0], [0.25, 0.75])
+// [12.5, 17.5]
+```
+
+---
+
+### クランプ一様 B スプライン基底
+
+#### `bspline_basis_row`
+
+```moonbit
+pub fn bspline_basis_row(
+  u : Double,
+  n_basis : Int,
+  degree? : Int = 3,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+パラメータ $u \in [0, 1]$（範囲外は $[0, 1]$ にクランプ）において、次数 `degree`（既定 `3`: 三次）のクランプ一様ノット B スプライン基底関数全 `n_basis` 本を Piegl & Tiller アルゴリズム A2.2（$O(\text{degree}^2)$）で評価します。基底値は非負であり 1 の分割（$\sum_j N_{j,p}(u) = 1$）を満たします。
+
+- **エラー:** `degree < 0` または `n_basis < degree + 1` で `@numeric.InvalidInput`。
+
+```moonbit
+let row = @interpolate.bspline_basis_row(0.5, 8, degree=3)
+```
+
+#### `bspline_basis_matrix`
+
+```moonbit
+pub fn bspline_basis_matrix(
+  us : Array[Double],
+  n_basis : Int,
+  degree? : Int = 3,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+線形最小二乗スプラインフィッティング（XAFS AUTOBK バックグラウンド抽出など）向けの `(us.length() x n_basis)` クランプ一様 B スプライン計画行列を構築します。
+
+- **エラー:** `degree < 0` または `n_basis < degree + 1` で `@numeric.InvalidInput`。
+
+```moonbit
+let design = @interpolate.bspline_basis_matrix([0.0, 0.25, 0.5, 0.75, 1.0], 6)
+```
+
+---
+
+### `CubicSpline` メソッド
+
+#### `CubicSpline::new`
+
+```moonbit
+pub fn CubicSpline::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  bc? : SplineBoundary = SplineBoundary::Natural,
+) -> CubicSpline raise @numeric.NumericError
+```
+
+`(xs, ys)` を通る $C^2$ 三次スプラインを三重対角解法で $O(N)$ 構築します。2 点データ（`Clamped` は厳密三次エルミート、その他は直線）や 3 点 `NotAKnot`（一意の放物線）も厳密処理します。
+
+- **引数:** `xs`, `ys`（長さ $\ge 2$ の一致配列、`xs` は有限かつ狭義単調増加）、`bc?`（既定 `SplineBoundary::Natural`）。
+- **エラー:** 長さ不一致で `@numeric.InvalidDimension`、`xs` 不正で `@numeric.InvalidInput`。
+
+```moonbit
+let sp = @interpolate.CubicSpline::new(
+  [0.0, 1.0, 2.0, 3.0],
+  [0.0, 1.0, 8.0, 27.0],
+  bc=@interpolate.SplineBoundary::NotAKnot,
+)
+```
+
+#### `CubicSpline::eval`
+
+```moonbit
+pub fn CubicSpline::eval(self : CubicSpline, x : Double) -> Double
+```
+
+Horner 法により $S(x)$ を評価します（範囲外は端点多項式で外挿）。
+
+#### `CubicSpline::eval_array`
+
+```moonbit
+pub fn CubicSpline::eval_array(
+  self : CubicSpline,
+  queries : Array[Double],
+) -> Array[Double]
+```
+
+前回区間ヒント付きギャロッピング探索を用いて `queries` 全体を一括評価します。
+
+#### `CubicSpline::deriv`
+
+```moonbit
+pub fn CubicSpline::deriv(self : CubicSpline, x : Double) -> Double
+```
+
+厳密な 1 階微分 $S'(x) = b_i + 2 c_i (x - x_i) + 3 d_i (x - x_i)^2$ を評価します。
+
+#### `CubicSpline::deriv2`
+
+```moonbit
+pub fn CubicSpline::deriv2(self : CubicSpline, x : Double) -> Double
+```
+
+厳密な 2 階微分 $S''(x) = 2 c_i + 6 d_i (x - x_i)$ を評価します。
+
+#### `CubicSpline::integrate`
+
+```moonbit
+pub fn CubicSpline::integrate(
+  self : CubicSpline,
+  x_a : Double,
+  x_b : Double,
+) -> Double
+```
+
+区分解析的原始関数により定積分 $\int_{x_a}^{x_b} S(x)\,dx$ を厳密計算します（`x_b < x_a` で符号反転、`x_a == x_b` で `0.0`）。
+
+```moonbit
+let y = sp.eval(1.5)
+let ys = sp.eval_array([0.5, 1.5, 2.5])
+let dy = sp.deriv(1.5)
+let d2y = sp.deriv2(1.5)
+let integral = sp.integrate(0.0, 3.0) // x^3 の積分 ≈ 20.25
+```
+
+---
+
+### `PchipInterpolator` メソッド
+
+#### `PchipInterpolator::new`
+
+```moonbit
+pub fn PchipInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+) -> PchipInterpolator raise @numeric.NumericError
+```
+
+Fritsch–Carlson 単調性保存区分三次エルミート補間器を構築します。局所極値点の勾配をゼロに設定し、節点間でのオーバーシュートを完全に抑止します。
+
+- **エラー:** 長さ不一致で `@numeric.InvalidDimension`、`xs` 不正で `@numeric.InvalidInput`。
+
+#### `PchipInterpolator::eval`
+
+```moonbit
+pub fn PchipInterpolator::eval(self : PchipInterpolator, x : Double) -> Double
+```
+
+単一点 `x` で PCHIP 補間値を評価します。
+
+#### `PchipInterpolator::eval_array`
+
+```moonbit
+pub fn PchipInterpolator::eval_array(
+  self : PchipInterpolator,
+  queries : Array[Double],
+) -> Array[Double]
+```
+
+前回区間ヒント付きギャロッピング探索で複数クエリ点を一括評価します。
+
+```moonbit
+let pchip = @interpolate.PchipInterpolator::new([0.0, 1.0, 2.0, 3.0], [0.0, 0.0, 1.0, 1.0])
+let mid = pchip.eval(1.5)          // 必ず [0.0, 1.0] の範囲内
+let curve = pchip.eval_array([0.5, 1.5, 2.5])
+```
+
+---
+
+### `Akima1DInterpolator` メソッド
+
+#### `Akima1DInterpolator::new`
+
+```moonbit
+pub fn Akima1DInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+) -> Akima1DInterpolator raise @numeric.NumericError
+```
+
+Akima (1970) の 1 次元局所区分三次補間器を構築します（`scipy.interpolate.Akima1DInterpolator` 互換の 2 点境界勾配外挿）。
+
+- **エラー:** 長さ不一致または `< 2` で `@numeric.InvalidDimension`、狭義単調増加でない `xs` で `@numeric.InvalidInput`。
+
+#### `Akima1DInterpolator::eval`
+
+```moonbit
+pub fn Akima1DInterpolator::eval(self : Akima1DInterpolator, x : Double) -> Double
+```
+
+単一点 `x` で Akima 補間値を評価します。
+
+#### `Akima1DInterpolator::deriv`
+
+```moonbit
+pub fn Akima1DInterpolator::deriv(self : Akima1DInterpolator, x : Double) -> Double
+```
+
+単一点 `x` で解析的 1 階微分 $S'(x)$ を評価します。
+
+#### `Akima1DInterpolator::eval_array`
+
+```moonbit
+pub fn Akima1DInterpolator::eval_array(
+  self : Akima1DInterpolator,
+  xs : Array[Double],
+) -> Array[Double]
+```
+
+クエリ配列 `xs` をギャロッピング探索で一括評価します。
+
+```moonbit
+let akima = @interpolate.Akima1DInterpolator::new([0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 1.0, 1.0, 1.0])
+let y = akima.eval(1.5)
+let dy = akima.deriv(1.5)
+let arr = akima.eval_array([0.5, 1.5, 2.5])
+```
+
+---
+
+### `UnivariateSpline` メソッド
+
+#### `UnivariateSpline::new`
+
+```moonbit
+pub fn UnivariateSpline::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  weights? : Array[Double],
+  lam? : Double,
+  s? : Double,
+) -> UnivariateSpline raise @numeric.NumericError
+```
+
+任意の正の重み `weights?`（既定: すべて `1.0`）を伴う罰則付き自然三次平滑化スプラインを `(xs, ys)` に当てはめます。
+- `lam` 指定時: 罰則係数 $\lambda \ge 0$ を直接適用します。
+- `s` 指定時: 重み付き残差平方和 $\sum_i w_i^2 (y_i - s(x_i))^2 \approx s$ を満たす $\lambda$ を Reinsch の保護付き Illinois 割線法で自動決定します（`s = 0.0` は厳密補間）。
+- いずれも未指定時: 既定値 `s = n.to_double()`（単位分散ノイズに対する SciPy 標準）を使用します。
+
+- **エラー:** 点数 `< 3` や長さ不一致で `@numeric.InvalidDimension`、単調性違反・非正の重み・負の `lam`/`s` で `@numeric.InvalidInput`。
+
+#### `UnivariateSpline::eval`
+
+```moonbit
+pub fn UnivariateSpline::eval(self : UnivariateSpline, x : Double) -> Double
+```
+
+平滑化スプラインの値を `x` で評価します。
+
+#### `UnivariateSpline::deriv`
+
+```moonbit
+pub fn UnivariateSpline::deriv(self : UnivariateSpline, x : Double) -> Double
+```
+
+平滑化スプラインの 1 階微分を `x` で評価します。
+
+#### `UnivariateSpline::eval_array`
+
+```moonbit
+pub fn UnivariateSpline::eval_array(
+  self : UnivariateSpline,
+  xs : Array[Double],
+) -> Array[Double]
+```
+
+クエリ配列 `xs` 上で平滑化スプラインを一括評価します。
+
+```moonbit
+let sp = @interpolate.UnivariateSpline::new(
+  [0.0, 1.0, 2.0, 3.0, 4.0],
+  [0.1, 0.9, 4.1, 8.9, 16.2],
+  s=0.2,
+)
+let y = sp.eval(2.0)
+let dy = sp.deriv(2.0)
+let ys = sp.eval_array([0.5, 2.0, 3.5])
+```
+
+---
+
+### 2次元格子補間（`BilinearInterpolator` & `BicubicInterpolator`）
+
+#### `BilinearInterpolator::new`
+
+```moonbit
+pub fn BilinearInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  z : Array[Array[Double]],
+) -> BilinearInterpolator raise @numeric.NumericError
+```
+
+直交格子 `(xs, ys, z[iy][ix])` 上の 2 次元双線形補間器を構築します。
+
+- **エラー:** `z` の行数・列数不一致で `@numeric.InvalidDimension`、`xs` または `ys` 不正で `@numeric.InvalidInput`。
+
+#### `BilinearInterpolator::eval`
+
+```moonbit
+pub fn BilinearInterpolator::eval(
+  self : BilinearInterpolator,
+  x : Double,
+  y : Double,
+) -> Double
+```
+
+座標 `(x, y)` における双線形補間値を返します（格子外では端点セルを用いて線形外挿）。
+
+```moonbit
+let bilin = @interpolate.BilinearInterpolator::new(
+  [0.0, 1.0],
+  [0.0, 2.0],
+  [[0.0, 1.0], [2.0, 3.0]],
+)
+let v = bilin.eval(0.5, 1.0) // 1.5
+```
+
+#### `BicubicInterpolator::new`
+
+```moonbit
+pub fn BicubicInterpolator::new(
+  xs : Array[Double],
+  ys : Array[Double],
+  z : Array[Array[Double]],
+) -> BicubicInterpolator raise @numeric.NumericError
+```
+
+分離型 Not-a-Knot テンソル積双三次補間器を構築し、全格子セルの 16 個の多項式係数を事前計算します。
+
+- **エラー:** `z` 形状不一致で `@numeric.InvalidDimension`、`xs`/`ys` 不正で `@numeric.InvalidInput`。
+
+#### `BicubicInterpolator::eval`
+
+```moonbit
+pub fn BicubicInterpolator::eval(
+  self : BicubicInterpolator,
+  x : Double,
+  y : Double,
+) -> Double raise @numeric.NumericError
+```
+
+事前計算済み双三次曲面を `(x, y)` でゼロアロケーションかつ $O(\log n_x + \log n_y)$ で評価します。
+
+- **エラー:** 空格子に対して `@numeric.InvalidDimension`。
+
+```moonbit
+let bicub = @interpolate.BicubicInterpolator::new(xs, ys, z_grid)
+let v = bicub.eval(0.5, 0.5)
+```
+
+---
+
+### $N$次元格子補間・散乱データ RBF 補間
+
+#### `RegularGridInterpolator::new`
+
+```moonbit
+pub fn RegularGridInterpolator::new(
+  grids : Array[Array[Double]],
+  values : Array[Double],
+  kind? : GridInterpMethod = GridInterpMethod::Linear,
+  bounds_error? : Bool = true,
+  fill_value? : Double = 0.0 / 0.0,
+) -> RegularGridInterpolator raise @numeric.NumericError
+```
+
+軸配列 `grids` と C 順序平坦化配列 `values` から $N$ 次元直交格子補間器を構築します。
+
+- **引数:**
+  - `grids` — 各軸の長さ $\ge 2$・狭義単調増加な座標配列の非空リスト。
+  - `values` — 長さ $\prod_d \text{grids}[d].\text{length}()$ の C 連続平坦化値配列。
+  - `kind?` — `GridInterpMethod::Linear`（既定）または `GridInterpMethod::Cubic`。
+  - `bounds_error?` — `true`（既定）なら範囲外で `@numeric.OutOfRange` を送出、`false` なら `fill_value` を返却。
+  - `fill_value?` — `bounds_error=false` 時の範囲外返却値（既定 `NaN`）。
+- **エラー:** 空 `grids`・長さ不一致で `@numeric.InvalidDimension`、軸点数 `< 2` または非単調で `@numeric.InvalidInput`。
+
+#### `RegularGridInterpolator::eval`
+
+```moonbit
+pub fn RegularGridInterpolator::eval(
+  self : RegularGridInterpolator,
+  point : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+長さ $D$ の単一クエリ座標 `point` で $N$ 次元補間値を評価します。
+
+- **エラー:** 次元不一致で `@numeric.InvalidDimension`、範囲外かつ `bounds_error == true` で `@numeric.OutOfRange`。
+
+#### `RegularGridInterpolator::eval_batch`
+
+```moonbit
+pub fn RegularGridInterpolator::eval_batch(
+  self : RegularGridInterpolator,
+  points : Array[Array[Double]],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+複数のクエリ点配列 `points` を一括評価します。
+
+```moonbit
+let rgi = @interpolate.RegularGridInterpolator::new(
+  [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]],
+  [0.0, 1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 3.0],
+  kind=@interpolate.GridInterpMethod::Linear,
+  bounds_error=false,
+  fill_value=-1.0,
+)
+let v = rgi.eval([0.5, 0.5, 0.5]) // 1.5
+let vs = rgi.eval_batch([[0.25, 0.5, 0.75], [2.0, 0.0, 0.0]]) // [1.5, -1.0]
+```
+
+#### `RbfInterpolator::new`
+
+```moonbit
+pub fn RbfInterpolator::new(
+  points : Array[Array[Double]],
+  values : Array[Double],
+  kernel? : RbfKernel = RbfKernel::ThinPlateSpline,
+  smoothing? : Double = 0.0,
+) -> RbfInterpolator raise @numeric.NumericError
+```
+
+線形多項式トレンドおよび任意のリッジ正則化 `smoothing`（$\Phi_{ii} \leftarrow \Phi_{ii} + \text{smoothing}$）を備えた散乱 $N$ 次元 RBF 補間器を構築します。点配置が共線・退化に近い場合は `@linalg.solve` から最小ノルム解 `@linalg.lstsq` へ自動フォールバックします。
+
+- **エラー:** 空入力、`points`/`values` 長さ不一致、または不揃いな点次元に対して `@numeric.InvalidDimension`。
+
+#### `RbfInterpolator::eval`
+
+```moonbit
+pub fn RbfInterpolator::eval(
+  self : RbfInterpolator,
+  query : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+クエリ点 `query` において $s(x) = c_0 + \sum_{k=1}^d c_k x_k + \sum_{i=0}^{n-1} w_i \phi(\|x - x_i\|_2)$ を評価します。
+
+- **エラー:** `query.length()` が学習点の次元と一致しない場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let rbf = @interpolate.RbfInterpolator::new(
+  [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+  [0.0, 1.0, 1.0, 2.0],
+  kernel=@interpolate.RbfKernel::Gaussian(1.0),
+  smoothing=1.0e-6,
+)
+let pred = rbf.eval([0.5, 0.5])
+```

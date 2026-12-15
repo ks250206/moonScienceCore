@@ -5,7 +5,7 @@ description: ks250206/moonScienceCore のインストール方法、パッケー
 
 import { Aside } from '@astrojs/starlight/components';
 
-`ks250206/moonScienceCore` は、[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) をはじめとする科学技術計算の基盤となる、外部依存ゼロの Pure MoonBit 数値計算ライブラリ（全 26 パッケージ）です。
+`ks250206/moonScienceCore` は、[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) をはじめとする科学技術計算の基盤となる、外部依存ゼロの Pure MoonBit 数値計算ライブラリ（全 30 パッケージ）です。
 
 ## インストール
 
@@ -14,7 +14,7 @@ import { Aside } from '@astrojs/starlight/components';
 ```moonbit
 // moon.mod
 import {
-  "ks250206/moonScienceCore@0.1.0",
+  "ks250206/moonScienceCore@0.3.0",
 }
 ```
 
@@ -31,7 +31,7 @@ import {
 ```
 
 <Aside type="tip">
-  全 26 パッケージは `wasm-gc`・`wasm`・`js`・`native` の全 4 ターゲットで `--deny-warn` を満たし、全 68 テストおよび `moon bench` が通過しています。
+  全 30 パッケージは `wasm-gc`・`wasm`・`js`・`native` の全 4 ターゲットで `--deny-warn` を満たし、全 203 テストおよび 126 項目の SciPy / NumPy / mpmath 自動数値比較検証が通過しています。
 </Aside>
 
 ## ベンチマーク実測値（`wasm-gc`）

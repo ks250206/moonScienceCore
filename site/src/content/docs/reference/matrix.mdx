@@ -1,86 +1,639 @@
 ---
-title: matrix — Mat3, Row-Major Matrix & MatrixView
-description: API reference for ks250206/moonScienceCore/matrix covering stack-friendly Mat3, contiguous row-major Matrix, explicit-allocation mat_mul_into, and zero-copy MatrixView.
+title: matrix — Mat3, Dense Matrix, MatrixView & ComplexMatrix
+description: Complete API reference for ks250206/moonScienceCore/matrix covering stack-friendly 3x3 Mat3, dense row-major Matrix, zero-copy MatrixView, SoA ComplexMatrix, and BLIS-style packed DGEMM kernels.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/matrix`
 
-The `matrix` package provides a stack-allocated $3 \times 3$ matrix (`Mat3`) for crystallographic metric tensors and 3D transforms, a contiguous row-major dense `Matrix { rows, cols, data : FixedArray[Double] }` with cache-friendly `ikj` multiplication and explicit-allocation kernels, and a zero-copy strided `MatrixView`.
+The `matrix` package supplies the dense matrix types and high-performance matrix-multiplication kernels used throughout `moonScienceCore`:
+- **`Mat3`**: fixed 3×3 matrix with operator overloading (`+`, `-`, `*`, unary `-`), closed-form cofactor inverse, determinant, and linear solve for 3D transforms and crystal lattices.
+- **`Matrix`**: arbitrary-size dense row-major real matrix backed by `FixedArray[Double]`, with cache-tiled transpose, 4-row unrolled matrix-vector products, and BLIS-style packed 3×4 DGEMM (`dgemm_raw`, automatically accelerating via `@accel` when enabled).
+- **`MatrixView`**: zero-copy strided read-only submatrix slice over an existing `Matrix`.
+- **`ComplexMatrix`**: dense complex matrix stored in Structure-of-Arrays (`re`, `im`) row-major `FixedArray[Double]` buffers, executing complex GEMM via 4 exact real `dgemm_raw` calls with zero temporary matrices.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit BLIS GEMM) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)**; optional `@accel` BLAS dispatch |
+
+## Mathematical & Algorithmic Overview
+
+- **BLIS-style pure MoonBit GEMM (`dgemm_pure_offset`):** Computes $C \leftarrow \alpha A B + \beta C$ on row-major buffers using macro-tiling ($m_c = 48$, $k_c = 64$, $n_c = 64$), contiguous 4-column `B` micro-panel packing, and a 3×4 register-resident micro-kernel (12 accumulators, zero register spills on 16-register architectures), plus a zero-allocation fast path when $m, n, k \le 4$. Aliasing of `a` or `b` with `c` is handled safely via defensive copying.
+- **Native acceleration (`dgemm_raw`):** When `@accel.is_enabled()` and $m \cdot n \cdot k \ge 2048$, `dgemm_raw` dispatches to `@accel.dgemm_fast`, transparently falling back to `dgemm_pure_offset` otherwise.
+- **SoA complex matrix multiplication (`ComplexMatrix::mat_mul`):** Given $A = A_r + i A_i$ and $B = B_r + i B_i$, evaluates
+  $$
+  \operatorname{Re}(AB) = A_r B_r - A_i B_i, \qquad \operatorname{Im}(AB) = A_r B_i + A_i B_r
+  $$
+  using 4 in-place `dgemm_raw` calls directly into the output `re` and `im` buffers without intermediate matrix allocations.
+- **Cache-tiled transpose & Hermitian adjoint:** `Matrix::transpose`, `ComplexMatrix::transpose`, and `ComplexMatrix::adjoint` tile accesses in 32×32 blocks for cache locality.
+- **Overflow-safe norms:** `Matrix::frobenius_norm` uses LAPACK-style dynamic rescaling; `ComplexMatrix::frobenius_norm` rescales by $\max_{i,j}(\max(|A_{r,ij}|, |A_{i,ij}|))$.
 
 ## Quick Start
 
 ```moonbit
-fn matrix_example() -> Unit raise @numeric.NumericError {
-  let a = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-  let b = @matrix.Matrix::from_rows([[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]])
-  let c = a.mat_mul(b) // 2x2 matrix [[58, 64], [139, 154]]
+fn matrix_demo() -> Unit raise @numeric.NumericError {
+  // 1. 3x3 linear system with Mat3
+  let m3 = @matrix.Mat3::new(2.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0)
+  let x3 = m3.solve(@vector.Vec3::new(1.0, 2.0, 3.0))
 
-  // Zero-copy view into columns 1..2
-  let view = a.view(0, 1, 2, 2)
-  println("c[0,0] = \{c.get(0, 0)}, view[1,1] = \{view.get(1, 1)}")
+  // 2. Dense real Matrix multiplication & zero-copy submatrix view
+  let a = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  let b = a.transpose()
+  let gram = a.mat_mul(b) // 2x2 symmetric matrix
+  let v = gram.view(0, 0, 2, 1) // zero-copy first column
+
+  // 3. Complex Hermitian matrix (Pauli-Y)
+  let py = @matrix.ComplexMatrix::from_rows([
+    [@complex.Complex::zero(), @complex.Complex::from_imag(-1.0)],
+    [@complex.Complex::from_imag(1.0), @complex.Complex::zero()],
+  ])
+  let is_h = py.is_hermitian() // true
+  let sq = py.mat_mul(py) // I_2
+
+  println("x3=\{x3}, gram[0,0]=\{v.get(0, 0)}, hermitian=\{is_h}, tr(Y^2)=\{sq.trace()}")
 }
 ```
 
 ---
 
-## Types Reference
+## Constants & Errors
 
-### `Mat3`
-
-9 scalar fields (`m00`..`m22`) with zero heap allocation. Implements `Add`, `Sub`, `Neg`, `Mul`, `Eq`, and `Debug`.
-
-| Method | Description |
-| --- | --- |
-| `new`, `zero`, `identity`, `diag`, `from_rows`, `from_cols` | Constructors from scalars or `Vec3` rows/columns. |
-| `row`, `col`, `transpose`, `scale`, `trace`, `det` | Accessors and invariants. |
-| `inv`, `solve`, `mul_vec3` | Analytic cofactor inverse, $3 \times 3$ linear solve, and `Mat3 * Vec3`. |
-| `frobenius_norm`, `to_matrix`, `approx_eq` | Norm, conversion to `Matrix`, and approximate equality. |
+This package defines no new constants or error types. Dimension mismatches, bounds violations, and singular `Mat3` inversions raise `@numeric.NumericError`:
+- `InvalidDimension`: negative dimensions, shape mismatches, ragged rows, buffer too small for `dgemm_*`, non-square matrix in `trace`, or `ComplexMatrix::zeros` exceeding $2^{28}$ elements.
+- `BoundsError`: out-of-bounds index on `Mat3`, `Matrix`, or `MatrixView`.
+- `OutOfRange`: out-of-bounds index on `ComplexMatrix::get` / `ComplexMatrix::set`.
+- `SingularMatrix`: $|\det(A)| \le 10^{-30}$ in `Mat3::inv` / `Mat3::solve`.
 
 ---
 
-### `Matrix`
+## Complete Types Reference
+
+### `Mat3`
+
+Stack-friendly 3×3 real matrix stored in row-major fields.
 
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
+pub(all) struct Mat3 {
+  m00 : Double
+  m01 : Double
+  m02 : Double
+  m10 : Double
+  m11 : Double
+  m12 : Double
+  m20 : Double
+  m21 : Double
+  m22 : Double
+}
+pub impl Add for Mat3
+pub impl Sub for Mat3
+pub impl Neg for Mat3
+pub impl Mul for Mat3
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `m00`, `m01`, `m02` | `Double` | Row 0 entries $A_{00}, A_{01}, A_{02}$. |
+| `m10`, `m11`, `m12` | `Double` | Row 1 entries $A_{10}, A_{11}, A_{12}$. |
+| `m20`, `m21`, `m22` | `Double` | Row 2 entries $A_{20}, A_{21}, A_{22}$. |
+
+Operators: `Add` (`+`), `Sub` (`-`), `Neg` (unary `-`), `Mul` (`*` — true 3×3 matrix product), `Eq`, `@debug.Debug`.
+
+### `Matrix`
+
+Dense $m \times n$ real matrix stored in contiguous row-major order (`data[r * cols + c]`).
+
+```moonbit
+#derive(Eq, @debug.Debug)
 pub struct Matrix {
   rows : Int
   cols : Int
   data : FixedArray[Double]
 }
+pub impl Neg for Matrix
 ```
 
-| Category | Methods |
-| --- | --- |
-| **Constructors** | `new`, `from_fixed`, `from_rows`, `zeros`, `ones`, `identity`, `diag`, `from_fn`, `copy` |
-| **Inspection** | `rows`, `cols`, `shape`, `is_square`, `is_symmetric`, `get`, `unsafe_get`, `get_row`, `get_col`, `to_rows` |
-| **Mutation** | `with_set` (functional copy), `set_in_place`, `unsafe_set` |
-| **Algebra** | `add`, `sub`, `Neg`, `scale`, `transpose`, `mat_mul`, `mat_mul_into` (explicit allocation), `mat_vec`, `mul_vector` |
-| **Norms & Trace** | `trace`, `frobenius_norm` (overflow-safe), `norm_1`, `norm_inf`, `approx_eq` |
-| **Views** | `view(r0, c0, nrows, ncols) -> MatrixView` |
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `rows` | `Int` | Number of rows $m \ge 0$. |
+| `cols` | `Int` | Number of columns $n \ge 0$. |
+| `data` | `FixedArray[Double]` | Contiguous row-major buffer of length `rows * cols`. |
 
----
+Operators: `Neg` (unary `-`), `Eq`, `@debug.Debug`.
 
 ### `MatrixView`
 
-Zero-copy read-only view referencing an underlying `FixedArray[Double]` with `(row_offset, col_offset, rows, cols, stride)`. Supports `rows`, `cols`, `get`, nested `subview`, and `to_matrix` materialization.
+Zero-copy, strided read-only view into a rectangular submatrix of a `Matrix`.
+
+```moonbit
+pub struct MatrixView {
+  row_offset : Int
+  col_offset : Int
+  rows : Int
+  cols : Int
+  stride : Int
+  data : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `row_offset` | `Int` | Starting row index in the backing buffer. |
+| `col_offset` | `Int` | Starting column index in the backing buffer. |
+| `rows` | `Int` | View row count. |
+| `cols` | `Int` | View column count. |
+| `stride` | `Int` | Row stride (parent matrix column count). |
+| `data` | `FixedArray[Double]` | Shared backing storage (mutating the parent `Matrix` in place is reflected in the view). |
+
+### `ComplexMatrix`
+
+Dense $m \times n$ complex matrix stored in Structure-of-Arrays (`re`, `im`) row-major `FixedArray[Double]` buffers.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexMatrix {
+  rows : Int
+  cols : Int
+  re : FixedArray[Double]
+  im : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `rows` | `Int` | Number of rows ($> 0$). |
+| `cols` | `Int` | Number of columns ($> 0$). |
+| `re` | `FixedArray[Double]` | Contiguous row-major real parts. |
+| `im` | `FixedArray[Double]` | Contiguous row-major imaginary parts. |
 
 ---
 
-## Complex Matrix (`v0.2.0`)
+## Complete Functions & Methods Reference
 
-`ComplexMatrix` stores complex entries in row-major Structure-of-Arrays (`re`, `im`) buffers for zero-boxing inner loops:
+### Low-Level GEMM Kernels
 
-| Category | Methods |
-| --- | --- |
-| **Constructors** | `ComplexMatrix::zeros`, `identity`, `from_real`, `from_real_imag`, `from_rows`, `copy` |
-| **Accessors** | `rows`, `cols`, `get`, `set`, `unsafe_get_re`, `unsafe_get_im`, `unsafe_set_parts`, `real_part`, `imag_part` |
-| **Operations** | `add`, `sub`, `scale`, `scale_real`, `conj`, `transpose`, `adjoint` ($A^H$), `mat_mul`, `mat_vec`, `frobenius_norm`, `trace`, `is_hermitian(tol?)` |
+#### `dgemm_pure_offset`
+
+```moonbit
+pub fn dgemm_pure_offset(
+  m : Int,
+  n : Int,
+  k_dim : Int,
+  alpha : Double,
+  a : FixedArray[Double],
+  off_a : Int,
+  b : FixedArray[Double],
+  off_b : Int,
+  beta : Double,
+  c : FixedArray[Double],
+  off_c : Int,
+) -> Unit raise @numeric.NumericError
+```
+
+Pure MoonBit BLIS-style packed 3×4 GEMM computing `C[off_c..] = alpha * A[off_a..] * B[off_b..] + beta * C[off_c..]` where `A` is `m × k_dim`, `B` is `k_dim × n`, and `C` is `m × n` in row-major layout. Handles `a`/`b` aliasing `c` safely. Raises `@numeric.InvalidDimension` if any dimension/offset is negative or any buffer is too small.
+
+#### `dgemm_raw`
+
+```moonbit
+pub fn dgemm_raw(
+  m : Int,
+  n : Int,
+  k_dim : Int,
+  alpha : Double,
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  beta : Double,
+  c : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Computes `C = alpha * A * B + beta * C` on flat row-major `FixedArray[Double]` buffers (offset `0`). Dispatches to `@accel.dgemm_fast` when enabled and `m * n * k_dim >= 2048`, otherwise calls `dgemm_pure_offset`. Raises `@numeric.InvalidDimension` on negative dimensions or undersized buffers.
+
+#### `mat_mul_accum_raw`
+
+```moonbit
+pub fn mat_mul_accum_raw(
+  a : FixedArray[Double],
+  b : FixedArray[Double],
+  c : FixedArray[Double],
+  m : Int,
+  k_dim : Int,
+  n : Int,
+) -> Unit raise @numeric.NumericError
+```
+
+Convenience wrapper computing `C += A * B` (`dgemm_raw(m, n, k_dim, 1.0, a, b, 1.0, c)`). Note the argument order `(m, k_dim, n)`.
+
+```moonbit
+let a : FixedArray[Double] = [1.0, 2.0, 3.0, 4.0]
+let b : FixedArray[Double] = [5.0, 6.0, 7.0, 8.0]
+let c = FixedArray::make(4, 0.0)
+@matrix.dgemm_raw(2, 2, 2, 1.0, a, b, 0.0, c) // c = [19, 22, 43, 50]
+@matrix.mat_mul_accum_raw(a, b, c, 2, 2, 2) // c = [38, 44, 86, 100]
+```
+
+---
+
+### `Mat3` Methods
+
+#### `Mat3::new` / `Mat3::zero` / `Mat3::identity` / `Mat3::diag`
+
+```moonbit
+pub fn Mat3::new(
+  m00 : Double, m01 : Double, m02 : Double,
+  m10 : Double, m11 : Double, m12 : Double,
+  m20 : Double, m21 : Double, m22 : Double,
+) -> Mat3
+pub fn Mat3::zero() -> Mat3
+pub fn Mat3::identity() -> Mat3
+pub fn Mat3::diag(d0 : Double, d1 : Double, d2 : Double) -> Mat3
+```
+
+Constructs a 3×3 matrix from all 9 entries, all zeros, the identity $I_3$, or diagonal entries $\operatorname{diag}(d_0, d_1, d_2)$.
+
+#### `Mat3::from_rows` / `Mat3::from_cols` / `Mat3::row` / `Mat3::col`
+
+```moonbit
+pub fn Mat3::from_rows(r0 : @vector.Vec3, r1 : @vector.Vec3, r2 : @vector.Vec3) -> Mat3
+pub fn Mat3::from_cols(c0 : @vector.Vec3, c1 : @vector.Vec3, c2 : @vector.Vec3) -> Mat3
+pub fn Mat3::row(self : Mat3, r : Int) -> @vector.Vec3 raise @numeric.NumericError
+pub fn Mat3::col(self : Mat3, c : Int) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+Constructs a `Mat3` from 3 row or column `@vector.Vec3`s, and extracts row `r` or column `c` ($0 \le r, c < 3$). `row` and `col` raise `@numeric.BoundsError` outside `[0, 3)`.
+
+#### `Mat3::scale` / `Mat3::transpose` / `Mat3::trace` / `Mat3::det`
+
+```moonbit
+pub fn Mat3::scale(self : Mat3, s : Double) -> Mat3
+pub fn Mat3::transpose(self : Mat3) -> Mat3
+pub fn Mat3::trace(self : Mat3) -> Double
+pub fn Mat3::det(self : Mat3) -> Double
+```
+
+Scalar multiplication $s A$, transpose $A^T$, trace $m_{00} + m_{11} + m_{22}$, and exact determinant $\det(A)$.
+
+#### `Mat3::inv` / `Mat3::mul_vec3` / `Mat3::solve`
+
+```moonbit
+pub fn Mat3::inv(self : Mat3) -> Mat3 raise @numeric.NumericError
+pub fn Mat3::mul_vec3(self : Mat3, v : @vector.Vec3) -> @vector.Vec3
+pub fn Mat3::solve(self : Mat3, b : @vector.Vec3) -> @vector.Vec3 raise @numeric.NumericError
+```
+
+- `inv`: closed-form cofactor/adjugate inverse $A^{-1}$; raises `@numeric.SingularMatrix` if $|\det(A)| \le 10^{-30}$.
+- `mul_vec3`: matrix-vector product $A v$.
+- `solve`: solves $A x = b$ via `self.inv().mul_vec3(b)`; raises `@numeric.SingularMatrix` if singular.
+
+#### `Mat3::frobenius_norm` / `Mat3::to_matrix` / `Mat3::approx_eq`
+
+```moonbit
+pub fn Mat3::frobenius_norm(self : Mat3) -> Double
+pub fn Mat3::to_matrix(self : Mat3) -> Matrix
+pub fn Mat3::approx_eq(
+  self : Mat3,
+  other : Mat3,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `frobenius_norm`: $\sqrt{\sum_{i,j} m_{ij}^2}$.
+- `to_matrix`: converts to a 3×3 dense `Matrix`.
+- `approx_eq`: entry-wise `@numeric.approx_eq`.
+
+```moonbit
+let d = @matrix.Mat3::diag(2.0, 4.0, 5.0)
+let inv_d = d.inv() // diag(0.5, 0.25, 0.2)
+let prod = d * inv_d // identity
+let ok = prod.approx_eq(@matrix.Mat3::identity()) // true
+```
+
+---
+
+### `Matrix` Constructors
+
+#### `Matrix::new` / `Matrix::from_fixed` / `Matrix::from_rows`
+
+```moonbit
+pub fn Matrix::new(rows : Int, cols : Int, values : Array[Double]) -> Matrix raise @numeric.NumericError
+pub fn Matrix::from_fixed(rows : Int, cols : Int, data : FixedArray[Double]) -> Matrix raise @numeric.NumericError
+pub fn Matrix::from_rows(rows_data : Array[Array[Double]]) -> Matrix raise @numeric.NumericError
+```
+
+- `new` / `from_fixed`: build a `rows × cols` matrix from flat row-major data (`from_fixed` defensively copies). Raise `@numeric.InvalidDimension` if `rows < 0`, `cols < 0`, or length `!= rows * cols`.
+- `from_rows`: builds from nested row arrays (`[]` produces a `0 × 0` matrix). Raises `@numeric.InvalidDimension` if rows have inconsistent lengths.
+
+#### `Matrix::zeros` / `Matrix::ones` / `Matrix::identity` / `Matrix::diag` / `Matrix::from_fn`
+
+```moonbit
+pub fn Matrix::zeros(rows : Int, cols : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::ones(rows : Int, cols : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::identity(n : Int) -> Matrix raise @numeric.NumericError
+pub fn Matrix::diag(values : Array[Double]) -> Matrix
+pub fn Matrix::from_fn(rows : Int, cols : Int, f : (Int, Int) -> Double) -> Matrix raise @numeric.NumericError
+```
+
+Standard constructors; `zeros`, `ones`, `identity`, and `from_fn` raise `@numeric.InvalidDimension` on negative dimensions.
+
+```moonbit
+let a = @matrix.Matrix::from_fn(3, 3, fn(i, j) { if i == j { 2.0 } else { -1.0 } })
+let eye = @matrix.Matrix::identity(3)
+let d = @matrix.Matrix::diag([1.0, 2.0, 3.0])
+```
+
+---
+
+### `Matrix` Inspection, Access & Conversion
+
+#### `Matrix::rows` / `Matrix::cols` / `Matrix::shape` / `Matrix::is_square` / `Matrix::copy` / `Matrix::raw_data`
+
+```moonbit
+pub fn Matrix::rows(self : Matrix) -> Int
+pub fn Matrix::cols(self : Matrix) -> Int
+pub fn Matrix::shape(self : Matrix) -> (Int, Int)
+pub fn Matrix::is_square(self : Matrix) -> Bool
+pub fn Matrix::copy(self : Matrix) -> Matrix
+pub fn Matrix::raw_data(self : Matrix) -> FixedArray[Double]
+```
+
+Shape queries, deep copy, and direct access to the backing row-major `FixedArray[Double]` (`raw_data`) for high-performance numeric kernels.
+
+#### `Matrix::get` / `Matrix::unsafe_get` / `Matrix::unsafe_set` / `Matrix::set_in_place` / `Matrix::with_set`
+
+```moonbit
+pub fn Matrix::get(self : Matrix, r : Int, c : Int) -> Double raise @numeric.NumericError
+pub fn Matrix::unsafe_get(self : Matrix, r : Int, c : Int) -> Double
+pub fn Matrix::unsafe_set(self : Matrix, r : Int, c : Int, v : Double) -> Unit
+pub fn Matrix::set_in_place(self : Matrix, r : Int, c : Int, v : Double) -> Unit raise @numeric.NumericError
+pub fn Matrix::with_set(self : Matrix, r : Int, c : Int, v : Double) -> Matrix raise @numeric.NumericError
+```
+
+- `get` / `set_in_place` / `with_set`: bounds-checked read, in-place mutation, and non-mutating functional update; raise `@numeric.BoundsError` if out of bounds.
+- `unsafe_get` / `unsafe_set`: unchecked fast read/write for tight numerical loops.
+
+#### `Matrix::get_row` / `Matrix::get_col` / `Matrix::to_rows`
+
+```moonbit
+pub fn Matrix::get_row(self : Matrix, r : Int) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::get_col(self : Matrix, c : Int) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::to_rows(self : Matrix) -> Array[Array[Double]]
+```
+
+Extracts a copy of row `r`, column `c`, or all rows. `get_row` and `get_col` raise `@numeric.BoundsError` on invalid indices.
+
+```moonbit
+let m = @matrix.Matrix::from_rows([[1.0, 2.0], [3.0, 4.0]])
+let r1 = m.get_row(1) // [3.0, 4.0]
+let c0 = m.get_col(0) // [1.0, 3.0]
+let m2 = m.with_set(0, 1, 9.0) // [[1.0, 9.0], [3.0, 4.0]]
+```
+
+---
+
+### `Matrix` Algebra, Norms, Predicates & Views
+
+#### `Matrix::transpose` / `Matrix::add` / `Matrix::sub` / `Matrix::scale`
+
+```moonbit
+pub fn Matrix::transpose(self : Matrix) -> Matrix
+pub fn Matrix::add(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::sub(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::scale(self : Matrix, s : Double) -> Matrix
+```
+
+- `transpose`: 32×32 cache-tiled transpose $A^T$.
+- `add` / `sub`: element-wise sum/difference; raise `@numeric.InvalidDimension` on shape mismatch.
+- `scale`: returns $s A$.
+
+#### `Matrix::mat_mul` / `Matrix::mat_mul_into`
+
+```moonbit
+pub fn Matrix::mat_mul(self : Matrix, other : Matrix) -> Matrix raise @numeric.NumericError
+pub fn Matrix::mat_mul_into(self : Matrix, other : Matrix, out : Matrix) -> Unit raise @numeric.NumericError
+```
+
+Computes $A B$ using `dgemm_raw`. `mat_mul` allocates a new `self.rows × other.cols` result; `mat_mul_into` writes into a preallocated `out` matrix. Both raise `@numeric.InvalidDimension` if `self.cols != other.rows` (or if `out`'s shape mismatches in `mat_mul_into`).
+
+#### `Matrix::mat_vec` / `Matrix::mul_vector`
+
+```moonbit
+pub fn Matrix::mat_vec(self : Matrix, x : Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Matrix::mul_vector(self : Matrix, x : @vector.Vector) -> @vector.Vector raise @numeric.NumericError
+```
+
+4-row unrolled matrix-vector products $A x$ for `Array[Double]` and `@vector.Vector`. Raise `@numeric.InvalidDimension` if `self.cols != x.length()` (or `x.len()`).
+
+#### `Matrix::trace` / `Matrix::frobenius_norm` / `Matrix::norm_1` / `Matrix::norm_inf`
+
+```moonbit
+pub fn Matrix::trace(self : Matrix) -> Double raise @numeric.NumericError
+pub fn Matrix::frobenius_norm(self : Matrix) -> Double
+pub fn Matrix::norm_1(self : Matrix) -> Double
+pub fn Matrix::norm_inf(self : Matrix) -> Double
+```
+
+- `trace`: $\sum_i A_{ii}$; raises `@numeric.InvalidDimension` if not square.
+- `frobenius_norm`: overflow-safe $\|A\|_F = \sqrt{\sum_{i,j} A_{ij}^2}$.
+- `norm_1`: maximum absolute column sum $\max_j \sum_i |A_{ij}|$.
+- `norm_inf`: maximum absolute row sum $\max_i \sum_j |A_{ij}|$.
+
+#### `Matrix::is_symmetric` / `Matrix::approx_eq`
+
+```moonbit
+pub fn Matrix::is_symmetric(
+  self : Matrix,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+pub fn Matrix::approx_eq(
+  self : Matrix,
+  other : Matrix,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+Checks symmetry ($A_{ij} \approx A_{ji}$ for square matrices) and element-wise approximate equality.
+
+#### `Matrix::view`
+
+```moonbit
+pub fn Matrix::view(
+  self : Matrix,
+  r0 : Int,
+  c0 : Int,
+  nrows : Int,
+  ncols : Int,
+) -> MatrixView raise @numeric.NumericError
+```
+
+Creates a zero-copy `MatrixView` over rows `[r0, r0 + nrows)` and columns `[c0, c0 + ncols)`. Raises `@numeric.BoundsError` if the requested slice exceeds matrix bounds or has negative sizes/offsets.
+
+```moonbit
+let a = @matrix.Matrix::from_rows([[1.0, 2.0], [2.0, 5.0]])
+let y = a.mat_vec([1.0, -1.0]) // [-1.0, -3.0]
+let sym = a.is_symmetric() // true
+let n1 = a.norm_1() // 7.0
+let sub = a.view(0, 1, 2, 1) // 2x1 view of second column
+```
+
+---
+
+### `MatrixView` Methods
+
+#### `MatrixView::rows` / `MatrixView::cols` / `MatrixView::get` / `MatrixView::subview` / `MatrixView::to_matrix`
+
+```moonbit
+pub fn MatrixView::rows(self : MatrixView) -> Int
+pub fn MatrixView::cols(self : MatrixView) -> Int
+pub fn MatrixView::get(self : MatrixView, r : Int, c : Int) -> Double raise @numeric.NumericError
+pub fn MatrixView::subview(
+  self : MatrixView,
+  r0 : Int,
+  c0 : Int,
+  nrows : Int,
+  ncols : Int,
+) -> MatrixView raise @numeric.NumericError
+pub fn MatrixView::to_matrix(self : MatrixView) -> Matrix
+```
+
+- `rows` / `cols`: dimensions of the view.
+- `get`: bounds-checked read at local coordinates `(r, c)`; raises `@numeric.BoundsError` if out of bounds.
+- `subview`: creates a nested zero-copy view relative to `self`; raises `@numeric.BoundsError` if out of bounds.
+- `to_matrix`: materializes the view into an independent contiguous `Matrix`.
+
+```moonbit
+let m = @matrix.Matrix::identity(4)
+let block = m.view(1, 1, 3, 3)
+let corner = block.subview(1, 1, 2, 2)
+let owned = corner.to_matrix() // 2x2 identity Matrix
+```
+
+---
+
+### `ComplexMatrix` Constructors & Inspection
+
+#### `ComplexMatrix::zeros` / `ComplexMatrix::identity`
+
+```moonbit
+pub fn ComplexMatrix::zeros(rows : Int, cols : Int) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::identity(n : Int) -> ComplexMatrix raise @numeric.NumericError
+```
+
+Creates a `rows × cols` zero complex matrix or `n × n` complex identity matrix. Raises `@numeric.InvalidDimension` if `rows <= 0`, `cols <= 0`, or `rows * cols > 268435456` ($2^{28}$).
+
+#### `ComplexMatrix::from_real` / `ComplexMatrix::from_real_imag` / `ComplexMatrix::from_rows`
+
+```moonbit
+pub fn ComplexMatrix::from_real(a : Matrix) -> ComplexMatrix
+pub fn ComplexMatrix::from_real_imag(real_m : Matrix, imag_m : Matrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::from_rows(rows_data : Array[Array[@complex.Complex]]) -> ComplexMatrix raise @numeric.NumericError
+```
+
+- `from_real`: embeds a real `Matrix` with zero imaginary part.
+- `from_real_imag`: combines equal-shape real and imaginary `Matrix` parts; raises `@numeric.InvalidDimension` on shape mismatch.
+- `from_rows`: constructs from nested rows of `@complex.Complex`; raises `@numeric.InvalidDimension` if empty or ragged.
+
+#### `ComplexMatrix::rows` / `ComplexMatrix::cols` / `ComplexMatrix::raw_re` / `ComplexMatrix::raw_im` / `ComplexMatrix::copy`
+
+```moonbit
+pub fn ComplexMatrix::rows(self : ComplexMatrix) -> Int
+pub fn ComplexMatrix::cols(self : ComplexMatrix) -> Int
+pub fn ComplexMatrix::raw_re(self : ComplexMatrix) -> FixedArray[Double]
+pub fn ComplexMatrix::raw_im(self : ComplexMatrix) -> FixedArray[Double]
+pub fn ComplexMatrix::copy(self : ComplexMatrix) -> ComplexMatrix
+```
+
+Shape queries, direct SoA buffer references (`raw_re`, `raw_im`), and deep copy.
+
+#### `ComplexMatrix::get` / `ComplexMatrix::set` / `ComplexMatrix::unsafe_get_re` / `ComplexMatrix::unsafe_get_im` / `ComplexMatrix::unsafe_set_parts`
+
+```moonbit
+pub fn ComplexMatrix::get(self : ComplexMatrix, i : Int, j : Int) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::set(self : ComplexMatrix, i : Int, j : Int, v : @complex.Complex) -> Unit raise @numeric.NumericError
+pub fn ComplexMatrix::unsafe_get_re(self : ComplexMatrix, i : Int, j : Int) -> Double
+pub fn ComplexMatrix::unsafe_get_im(self : ComplexMatrix, i : Int, j : Int) -> Double
+pub fn ComplexMatrix::unsafe_set_parts(self : ComplexMatrix, i : Int, j : Int, re : Double, im : Double) -> Unit
+```
+
+- `get` / `set`: bounds-checked element access; raise `@numeric.OutOfRange` if `i < 0 || i >= rows || j < 0 || j >= cols`.
+- `unsafe_get_re` / `unsafe_get_im` / `unsafe_set_parts`: unchecked unboxed component access for tight numerical loops.
+
+#### `ComplexMatrix::real_part` / `ComplexMatrix::imag_part`
+
+```moonbit
+pub fn ComplexMatrix::real_part(self : ComplexMatrix) -> Matrix
+pub fn ComplexMatrix::imag_part(self : ComplexMatrix) -> Matrix
+```
+
+Extracts the real or imaginary component into a newly allocated real `Matrix`.
+
+---
+
+### `ComplexMatrix` Algebra & Linear Operators
+
+#### `ComplexMatrix::add` / `ComplexMatrix::sub` / `ComplexMatrix::scale` / `ComplexMatrix::scale_real`
+
+```moonbit
+pub fn ComplexMatrix::add(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::sub(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::scale(self : ComplexMatrix, alpha : @complex.Complex) -> ComplexMatrix
+pub fn ComplexMatrix::scale_real(self : ComplexMatrix, alpha : Double) -> ComplexMatrix
+```
+
+Element-wise addition, subtraction (raising `@numeric.InvalidDimension` on shape mismatch), complex scalar multiplication, and real scalar multiplication.
+
+#### `ComplexMatrix::conj` / `ComplexMatrix::transpose` / `ComplexMatrix::adjoint`
+
+```moonbit
+pub fn ComplexMatrix::conj(self : ComplexMatrix) -> ComplexMatrix
+pub fn ComplexMatrix::transpose(self : ComplexMatrix) -> ComplexMatrix
+pub fn ComplexMatrix::adjoint(self : ComplexMatrix) -> ComplexMatrix
+```
+
+- `conj`: entry-wise complex conjugate $\overline{A}$.
+- `transpose`: 32×32 cache-tiled non-conjugate transpose $A^T$.
+- `adjoint`: 32×32 cache-tiled Hermitian conjugate transpose $A^H = \overline{A}^T$.
+
+#### `ComplexMatrix::mat_mul` / `ComplexMatrix::mat_vec`
+
+```moonbit
+pub fn ComplexMatrix::mat_mul(self : ComplexMatrix, other : ComplexMatrix) -> ComplexMatrix raise @numeric.NumericError
+pub fn ComplexMatrix::mat_vec(
+  self : ComplexMatrix,
+  v : Array[@complex.Complex],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+- `mat_mul`: complex matrix product $A B$ executed via 4 real `dgemm_raw` calls on SoA buffers; raises `@numeric.InvalidDimension` if `self.cols != other.rows`.
+- `mat_vec`: complex matrix-vector product $A v$; raises `@numeric.InvalidDimension` if `self.cols != v.length()`.
+
+#### `ComplexMatrix::frobenius_norm` / `ComplexMatrix::trace` / `ComplexMatrix::is_hermitian`
+
+```moonbit
+pub fn ComplexMatrix::frobenius_norm(self : ComplexMatrix) -> Double
+pub fn ComplexMatrix::trace(self : ComplexMatrix) -> @complex.Complex raise @numeric.NumericError
+pub fn ComplexMatrix::is_hermitian(self : ComplexMatrix, tol? : Double = 1.0e-12) -> Bool
+```
+
+- `frobenius_norm`: overflow-safe rescaled Frobenius norm $\sqrt{\sum_{i,j} |A_{ij}|^2}$.
+- `trace`: $\sum_i A_{ii}$; raises `@numeric.InvalidDimension` if not square.
+- `is_hermitian`: returns `true` iff `self` is square and $\|A - A^H\|_{\max} \le \text{tol} \cdot \max(1, \|A\|_{\max})$ (including $|\operatorname{Im}(A_{ii})| \le \text{thresh}$ on the diagonal).
+
+```moonbit
+let h = @matrix.ComplexMatrix::from_rows([
+  [@complex.Complex::from_real(2.0), @complex.Complex::new(1.0, -1.0)],
+  [@complex.Complex::new(1.0, 1.0), @complex.Complex::from_real(3.0)],
+])
+let ok = h.is_hermitian() // true
+let ah = h.adjoint() // equals h
+let tr = h.trace() // 5 + 0i
+let fnrm = h.frobenius_norm() // sqrt(4 + 2 + 2 + 9) = sqrt(17)
+```

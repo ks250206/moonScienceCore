@@ -1,44 +1,105 @@
 ---
 title: numeric — Errors, Constants, Stable Sums & Diff
-description: API reference for ks250206/moonScienceCore/numeric covering NumericError, machine tolerances, Kahan/Neumaier summation, log_sum_exp, grid generators, trapezoidal integration, and finite-difference gradients & Jacobians.
+description: Complete API reference for ks250206/moonScienceCore/numeric covering the unified NumericError hierarchy, IEEE-754 tolerances and mathematical constants, Kahan/Neumaier compensated summation, log_sum_exp, grid generators, trapezoidal integration, and finite-difference differentiation.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/numeric`
 
-The `numeric` package defines the shared error hierarchy (`NumericError`), IEEE-754 `Double` constants and tolerances, compensated summation primitives, stable log-space reductions, uniform/logarithmic grids, numerical quadrature, and central finite-difference differentiation utilities used across all upper layers.
+The `numeric` package forms the numerical foundation shared across all `moonScienceCore` layers. It defines the unified error hierarchy (`NumericError`), IEEE-754 binary64 machine tolerances and high-precision mathematical constants, floating-point comparison and clamping helpers, Kahan and Neumaier compensated summation primitives, overflow-safe `log_sum_exp`, linear and logarithmic grid generators, composite trapezoidal quadrature, and second-order finite-difference differentiation (1D non-uniform grids, scalar derivatives, multivariate gradients, and Jacobians).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit, zero C FFI |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Floating-point tolerance comparison:** `approx_eq` and `all_close` evaluate the combined relative-and-absolute criterion
+  $$
+  |a - b| \le \text{atol} + \text{rtol} \cdot \max(|a|, |b|)
+  $$
+  matching NumPy `isclose` / `allclose` semantics while explicitly rejecting `NaN` and mismatched infinities.
+- **Compensated summation:** `kahan_sum` tracks low-order rounding bits in a running compensation term $c$, while `neumaier_sum`, `dot_kahan`, and `trapz` use Neumaier's improved variant, which remains accurate even when the next summand exceeds the magnitude of the running sum.
+- **Overflow-safe log-sum-exp:** With $m = \max_i x_i$,
+  $$
+  \ln\!\left(\sum_{i=0}^{n-1} e^{x_i}\right) = m + \ln\!\left(\sum_{i=0}^{n-1} e^{x_i - m}\right)
+  $$
+  avoids both overflow for large positive $x_i$ and catastrophic underflow when all $x_i \ll 0$.
+- **Second-order non-uniform differentiation:** `gradient_1d` applies exact three-point Lagrange weights at interior nodes ($h_- = x_i - x_{i-1}$, $h_+ = x_{i+1} - x_i$) and second-order one-sided three-point stencils at both boundaries, preserving exactness for quadratic polynomials on arbitrary grids.
+- **Central finite differences:** `central_diff`, `numerical_gradient`, and `numerical_jacobian` evaluate $\frac{f(x + h) - f(x - h)}{2h}$ with scale-adaptive steps $h = \text{rel\_step} \cdot \max(1, |x_i|)$, balancing truncation error $O(h^2)$ against round-off error $O(\varepsilon / h)$ near $h \propto \varepsilon^{1/3}$ (`CBRT_EPS`).
 
 ## Quick Start
 
 ```moonbit
-fn numeric_example() -> Unit raise @numeric.NumericError {
+fn numeric_demo() -> Unit raise @numeric.NumericError {
+  // 1. Build a uniform grid on [0, pi] and integrate sin(x)
   let x = @numeric.linspace(0.0, @numeric.PI, 1001)
   let y = x.map(fn(t) { @math.sin(t) })
-  let area = @numeric.trapz(y, x) // ~= 2.0
-  let dy = @numeric.gradient_1d(y, x) // ~= cos(x)
+  let area = @numeric.trapz(y, x) // ~ 2.0
+  let dy = @numeric.gradient_1d(y, x) // ~ cos(x)
+
+  // 2. Overflow-safe log-sum-exp and compensated summation
   let lse = @numeric.log_sum_exp([1000.0, 1000.0, 1000.0]) // 1000 + ln(3)
-  println("area = \{area}, dy[0] = \{dy[0]}, lse = \{lse}")
+  let exact = @numeric.neumaier_sum([1.0, 1.0e100, 1.0, -1.0e100]) // 2.0
+
+  // 3. Central finite-difference gradient of f(x, y) = x^2 + 3*x*y
+  let grad = @numeric.numerical_gradient(
+    fn(v) { v[0] * v[0] + 3.0 * v[0] * v[1] },
+    [2.0, 4.0],
+  ) // ~ [16.0, 6.0]
+
+  println("area=\{area}, dy[0]=\{dy[0]}, lse=\{lse}, exact=\{exact}, grad=\{grad}")
 }
 ```
 
 ---
 
-## Errors
+## Constants & Errors
+
+### Numerical & Mathematical Constants
+
+```moonbit
+pub const EPSILON : Double = 2.220446049250313e-16
+pub const SQRT_EPS : Double = 1.4901161193847656e-8
+pub const CBRT_EPS : Double = 6.0554544523933429e-6
+pub const DEFAULT_RTOL : Double = 1.0e-9
+pub const DEFAULT_ATOL : Double = 1.0e-12
+pub const PI : Double = 3.14159265358979323846
+pub const TAU : Double = 6.28318530717958647692
+pub const SQRT_2 : Double = 1.41421356237309504880
+pub const SQRT_PI : Double = 1.77245385090551602730
+pub const LN_2 : Double = 0.69314718055994530942
+pub const LN_10 : Double = 2.30258509299404568402
+pub const E : Double = 2.71828182845904523536
+```
+
+| Constant | Value | Meaning |
+| :--- | :--- | :--- |
+| `EPSILON` | `2.220446049250313e-16` | IEEE-754 binary64 (`Double`) machine epsilon $\varepsilon = 2^{-52}$. |
+| `SQRT_EPS` | `1.4901161193847656e-8` | $\sqrt{\varepsilon} \approx 1.49 \times 10^{-8}$; default relative step scale for `numerical_jacobian` and forward differences. |
+| `CBRT_EPS` | `6.0554544523933429e-6` | $\varepsilon^{1/3} \approx 6.055 \times 10^{-6}$; optimal relative step scale for central finite differences (`central_diff`, `numerical_gradient`). |
+| `DEFAULT_RTOL` | `1.0e-9` | Default relative tolerance for `approx_eq` and `all_close`. |
+| `DEFAULT_ATOL` | `1.0e-12` | Default absolute tolerance for `approx_eq` and `all_close`. |
+| `PI` | `3.14159265358979323846` | Archimedes' constant $\pi$. |
+| `TAU` | `6.28318530717958647692` | Full circle constant $\tau = 2\pi$. |
+| `SQRT_2` | `1.41421356237309504880` | Square root of two $\sqrt{2}$. |
+| `SQRT_PI` | `1.77245385090551602730` | Square root of pi $\sqrt{\pi}$. |
+| `LN_2` | `0.69314718055994530942` | Natural logarithm $\ln 2$. |
+| `LN_10` | `2.30258509299404568402` | Natural logarithm $\ln 10$. |
+| `E` | `2.71828182845904523536` | Euler's number $e$. |
 
 ### `NumericError`
 
+Unified error type raised across `numeric`, `vector`, `matrix`, `geometry`, `units`, and all higher-level `moonScienceCore` packages. Implements `Eq`, `@debug.Debug`, and `Show` (formatting as `"VariantName(message)"`).
+
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub(all) suberror NumericError {
   InvalidDimension(String)
   SingularMatrix(String)
@@ -49,64 +110,326 @@ pub(all) suberror NumericError {
   BoundsError(String)
   OutOfRange(String)
 }
+pub impl Show for NumericError
 ```
 
-| Variant | When Raised |
-| --- | --- |
-| `InvalidDimension` | Matrix/vector shape or array length mismatch, or negative dimensions. |
-| `SingularMatrix` | Zero or near-zero pivot during LU, QR, `Mat3::inv`, or banded solve. |
-| `NotPositiveDefinite` | Non-positive pivot during Cholesky or pentadiagonal $LDL^T$ factorization. |
-| `NonConvergence` | Iterative algorithm exceeded maximum iterations without converging. |
-| `InvalidInput` | Domain-violating parameter (e.g., even Savitzky–Golay window, empty array). |
-| `NumericalInstability` | Loss of precision or overflow detected in an iterative solver. |
-| `BoundsError` | Index out of bounds for `Vector`, `Matrix`, `Mat3`, or `MatrixView`. |
-| `OutOfRange` | Mathematical argument outside valid domain (e.g., `erfinv` outside $[-1, 1]$). |
+| Variant | Trigger Condition |
+| :--- | :--- |
+| `InvalidDimension(String)` | Array, vector, or matrix shape mismatch, or invalid negative/zero size (e.g., mismatched lengths in `dot_kahan`, `trapz`, `cumtrapz`, `gradient_1d`). |
+| `SingularMatrix(String)` | Zero or numerically singular pivot encountered during matrix inversion or linear-system factorization. |
+| `NotPositiveDefinite(String)` | Non-positive pivot encountered during symmetric positive-definite factorization (e.g., Cholesky / $LDL^T$). |
+| `NonConvergence(String)` | Iterative solver failed to satisfy convergence criteria within its iteration budget. |
+| `InvalidInput(String)` | Domain-violating argument (e.g., empty array in `log_sum_exp`, negative `n` in `linspace`/`logspace`, fewer than 2 points in `gradient_1d`). |
+| `NumericalInstability(String)` | Detected catastrophic cancellation, breakdown, or overflow in a numerical algorithm. |
+| `BoundsError(String)` | Out-of-bounds index access on vectors, matrices, or views. |
+| `OutOfRange(String)` | Mathematical argument outside a function's valid domain or range. |
 
 ---
 
-## Constants
+## Complete Functions & Methods Reference
 
-| Constant | Value | Meaning |
-| --- | --- | --- |
-| `EPSILON` | `2.220446049250313e-16` | IEEE-754 binary64 machine epsilon $2^{-52}$. |
-| `SQRT_EPS` | `1.4901161193847656e-8` | $\sqrt{\varepsilon}$, default step scale for Jacobians. |
-| `CBRT_EPS` | `6.0554544523933429e-6` | $\varepsilon^{1/3}$, optimal step scale for central differences. |
-| `DEFAULT_RTOL` / `DEFAULT_ATOL` | `1e-9` / `1e-12` | Default relative and absolute tolerances for `approx_eq`. |
-| `PI`, `TAU`, `SQRT_2`, `SQRT_PI`, `LN_2`, `LN_10`, `E` | Standard `Double` | High-precision mathematical constants. |
+### Comparisons, Clamping & Elementary Helpers
+
+#### `is_finite`
+
+```moonbit
+pub fn is_finite(x : Double) -> Bool
+```
+
+Returns `true` if and only if `x` is neither `NaN` nor $\pm\infty$.
+
+```moonbit
+let ok = @numeric.is_finite(3.14) // true
+let inf_ok = @numeric.is_finite(1.0 / 0.0) // false
+```
+
+#### `approx_eq`
+
+```moonbit
+pub fn approx_eq(
+  a : Double,
+  b : Double,
+  rtol? : Double = DEFAULT_RTOL,
+  atol? : Double = DEFAULT_ATOL,
+) -> Bool
+```
+
+Returns `true` if `a == b` (including identical signed infinities) or if both values are finite and $|a - b| \le \text{atol} + \text{rtol} \cdot \max(|a|, |b|)$. Returns `false` if either argument is `NaN` or if infinities do not match.
+
+```moonbit
+let eq1 = @numeric.approx_eq(1.0, 1.0 + 1.0e-10) // true
+let eq2 = @numeric.approx_eq(1.0, 1.01, rtol=0.02, atol=0.0) // true
+```
+
+#### `all_close`
+
+```moonbit
+pub fn all_close(
+  a : Array[Double],
+  b : Array[Double],
+  rtol? : Double = DEFAULT_RTOL,
+  atol? : Double = DEFAULT_ATOL,
+) -> Bool
+```
+
+Returns `true` if `a` and `b` have identical length and `approx_eq(a[i], b[i], rtol~, atol~)` holds for every index `i`.
+
+```moonbit
+let same = @numeric.all_close([1.0, 2.0], [1.0 + 1.0e-11, 2.0 - 1.0e-11]) // true
+```
+
+#### `clamp`
+
+```moonbit
+pub fn clamp(x : Double, low : Double, high : Double) -> Double
+```
+
+Restricts `x` to the closed interval $[\text{low}, \text{high}]$: returns `low` when `x < low`, `high` when `x > high`, and `x` otherwise.
+
+```moonbit
+let c = @numeric.clamp(1.5, -1.0, 1.0) // 1.0
+```
+
+#### `sign`
+
+```moonbit
+pub fn sign(x : Double) -> Double
+```
+
+Returns `1.0` if `x > 0.0`, `-1.0` if `x < 0.0`, and `0.0` if `x == 0.0` (or `NaN`).
+
+```moonbit
+let s = @numeric.sign(-4.2) // -1.0
+```
+
+#### `hypot`
+
+```moonbit
+pub fn hypot(x : Double, y : Double) -> Double
+```
+
+Computes the overflow- and underflow-safe Euclidean hypotenuse $\sqrt{x^2 + y^2}$ via `@math.hypot`.
+
+```moonbit
+let r = @numeric.hypot(3.0e200, 4.0e200) // 5.0e200 (no intermediate overflow)
+```
 
 ---
 
-## Functions Reference
+### Compensated Summation & Log-Space Reductions
 
-### Comparisons & Clamping
+#### `kahan_sum`
 
-| Function | Signature | Description |
-| --- | --- | --- |
-| `is_finite` | `(Double) -> Bool` | True iff neither `NaN` nor $\pm\infty$. |
-| `approx_eq` | `(Double, Double, rtol?, atol?) -> Bool` | Checks $|a - b| \le \text{atol} + \text{rtol}\max(|a|, |b|)$. |
-| `all_close` | `(Array[Double], Array[Double], rtol?, atol?) -> Bool` | Element-wise `approx_eq` over two arrays. |
-| `clamp` | `(Double, Double, Double) -> Double` | Clamps $x$ to $[\text{low}, \text{high}]$. |
-| `sign` | `(Double) -> Double` | Returns $-1.0$, $0.0$, or $+1.0$. |
-| `hypot` | `(Double, Double) -> Double` | Overflow-safe $\sqrt{x^2 + y^2}$. |
+```moonbit
+pub fn kahan_sum(xs : Array[Double]) -> Double
+```
 
-### Compensated Summation & Grids
+Computes $\sum_{i=0}^{n-1} x_i$ using classical Kahan compensated summation to reduce rounding error from $O(n\varepsilon)$ to $O(\varepsilon)$ when terms are comparable to or smaller than the running total. Returns `0.0` for an empty array.
 
-| Function | Signature | Description |
-| --- | --- | --- |
-| `kahan_sum` | `(Array[Double]) -> Double` | Kahan compensated summation. |
-| `neumaier_sum` | `(Array[Double]) -> Double` | Neumaier improved summation (handles large alternating terms). |
-| `dot_kahan` | `(Array[Double], Array[Double]) -> Double raise NumericError` | Compensated inner product. |
-| `log_sum_exp` | `(Array[Double]) -> Double raise NumericError` | Overflow-safe $\ln\sum_i e^{x_i}$. |
-| `linspace` | `(Double, Double, Int, endpoint?) -> Array[Double] raise NumericError` | $n$ evenly spaced points. |
-| `logspace` | `(Double, Double, Int, base?) -> Array[Double] raise NumericError` | $n$ logarithmically spaced points. |
-| `diff` | `(Array[Double]) -> Array[Double]` | First forward differences $x_{i+1} - x_i$. |
-| `trapz` / `cumtrapz` | `(Array[Double], Array[Double]) -> ... raise NumericError` | Composite & cumulative trapezoidal integration. |
+```moonbit
+let xs = Array::make(10000, 0.1)
+let s = @numeric.kahan_sum(xs) // ~ 1000.0
+```
+
+#### `neumaier_sum`
+
+```moonbit
+pub fn neumaier_sum(xs : Array[Double]) -> Double
+```
+
+Computes $\sum_{i=0}^{n-1} x_i$ using Neumaier's improved compensated summation, which preserves accuracy even when an incoming element has larger magnitude than the running sum (e.g., `[1.0, 1.0e100, 1.0, -1.0e100]`). Returns `0.0` for an empty array.
+
+```moonbit
+let s = @numeric.neumaier_sum([1.0, 1.0e100, 1.0, -1.0e100]) // 2.0
+```
+
+#### `dot_kahan`
+
+```moonbit
+pub fn dot_kahan(a : Array[Double], b : Array[Double]) -> Double raise NumericError
+```
+
+Computes the inner product $\sum_{i=0}^{n-1} a_i b_i$ using Neumaier-compensated accumulation. Raises `NumericError::InvalidDimension` if `a.length() != b.length()`. Returns `0.0` for empty arrays.
+
+```moonbit
+let dp = @numeric.dot_kahan([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) // 32.0
+```
+
+#### `log_sum_exp`
+
+```moonbit
+pub fn log_sum_exp(xs : Array[Double]) -> Double raise NumericError
+```
+
+Computes $\ln\!\left(\sum_{i=0}^{n-1} e^{x_i}\right)$ stably by shifting by $m = \max_i x_i$. If $m$ is $\pm\infty$, returns $m$ directly. Raises `NumericError::InvalidInput` if `xs` is empty.
+
+```moonbit
+let v = @numeric.log_sum_exp([1000.0, 1000.0]) // 1000.0 + LN_2
+```
+
+---
+
+### Grid Generators & Discrete Differences
+
+#### `linspace`
+
+```moonbit
+pub fn linspace(
+  start : Double,
+  stop : Double,
+  n : Int,
+  endpoint? : Bool = true,
+) -> Array[Double] raise NumericError
+```
+
+Generates `n` evenly spaced points between `start` and `stop`.
+- When `endpoint=true` (default) and `n >= 2`, the step is $(\text{stop} - \text{start}) / (n - 1)$ and the final element is forced to exact `stop`.
+- When `endpoint=false` and `n >= 2`, the step is $(\text{stop} - \text{start}) / n$ and `stop` is excluded.
+- Returns `[]` for `n == 0` and `[start]` for `n == 1`.
+- Raises `NumericError::InvalidInput` if `n < 0`.
+
+```moonbit
+let g1 = @numeric.linspace(0.0, 1.0, 5) // [0.0, 0.25, 0.5, 0.75, 1.0]
+let g2 = @numeric.linspace(0.0, 1.0, 4, endpoint=false) // [0.0, 0.25, 0.5, 0.75]
+```
+
+#### `logspace`
+
+```moonbit
+pub fn logspace(
+  start_exp : Double,
+  stop_exp : Double,
+  n : Int,
+  base? : Double = 10.0,
+) -> Array[Double] raise NumericError
+```
+
+Generates `n` logarithmically spaced points $\text{base}^{e_i}$ where $e_i$ are generated by `linspace(start_exp, stop_exp, n)` (inclusive of both endpoints). Raises `NumericError::InvalidInput` if `n < 0`.
+
+```moonbit
+let freqs = @numeric.logspace(0.0, 3.0, 4) // [1.0, 10.0, 100.0, 1000.0]
+let pow2 = @numeric.logspace(0.0, 4.0, 5, base=2.0) // [1.0, 2.0, 4.0, 8.0, 16.0]
+```
+
+#### `diff`
+
+```moonbit
+pub fn diff(xs : Array[Double]) -> Array[Double]
+```
+
+Computes first-order forward differences $\Delta x_i = x_{i+1} - x_i$ for $i = 0, \dots, n - 2$. Returns `[]` when `xs.length() <= 1`.
+
+```moonbit
+let d = @numeric.diff([1.0, 3.0, 6.0, 10.0]) // [2.0, 3.0, 4.0]
+```
+
+---
+
+### Numerical Integration (Quadrature)
+
+#### `trapz`
+
+```moonbit
+pub fn trapz(y : Array[Double], x : Array[Double]) -> Double raise NumericError
+```
+
+Computes the composite trapezoidal integral $\int y(x)\,dx \approx \sum_{i=0}^{n-2} \frac{y_i + y_{i+1}}{2}(x_{i+1} - x_i)$ using Neumaier-compensated accumulation. Supports non-uniform grids `x`. Returns `0.0` when `y.length() < 2`. Raises `NumericError::InvalidDimension` if `y.length() != x.length()`.
+
+```moonbit
+let x = @numeric.linspace(0.0, 1.0, 101)
+let y = x.map(fn(t) { t * t })
+let integral = @numeric.trapz(y, x) // ~ 1/3
+```
+
+#### `cumtrapz`
+
+```moonbit
+pub fn cumtrapz(
+  y : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise NumericError
+```
+
+Computes the cumulative trapezoidal integral $F_k = \int_{x_0}^{x_k} y(x)\,dx$ for $k = 0, \dots, n - 1$, with $F_0 = 0.0$. Returns `[]` for empty input. Raises `NumericError::InvalidDimension` if `y.length() != x.length()`.
+
+```moonbit
+let x = [0.0, 1.0, 2.0, 3.0]
+let y = [1.0, 1.0, 1.0, 1.0]
+let cdf = @numeric.cumtrapz(y, x) // [0.0, 1.0, 2.0, 3.0]
+```
+
+---
 
 ### Numerical Differentiation
 
-| Function | Signature | Description |
-| --- | --- | --- |
-| `gradient_1d` | `(Array[Double], Array[Double]) -> Array[Double] raise NumericError` | Second-order derivative on arbitrary (non-uniform) 1D grids. |
-| `central_diff` | `((Double) -> Double, Double, h?) -> Double` | Scalar central finite difference $\frac{f(x+h)-f(x-h)}{2h}$. |
-| `numerical_gradient` | `((Array[Double]) -> Double, Array[Double], rel_step?) -> Array[Double]` | Central-difference gradient $\nabla f(x)$. |
-| `numerical_jacobian` | `((Array[Double]) -> Array[Double], Array[Double], rel_step?) -> Array[Array[Double]]` | Central-difference $m \times n$ Jacobian matrix. |
+#### `gradient_1d`
+
+```moonbit
+pub fn gradient_1d(
+  y : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise NumericError
+```
+
+Computes the second-order accurate numerical derivative $dy/dx$ on an arbitrary (possibly non-uniform) 1D grid `x`:
+- For `n == 2`, both endpoints receive the secant slope $(y_1 - y_0) / (x_1 - x_0)$.
+- For `n >= 3`, interior points use the exact non-uniform 3-point Lagrange derivative and boundary points `0` and `n - 1` use second-order one-sided 3-point stencils.
+- Raises `NumericError::InvalidDimension` if `y.length() != x.length()`, and `NumericError::InvalidInput` if `y.length() < 2`.
+
+```moonbit
+let x = [0.0, 0.2, 0.7, 1.5]
+let y = x.map(fn(t) { t * t })
+let dy = @numeric.gradient_1d(y, x) // exact [0.0, 0.4, 1.4, 3.0]
+```
+
+#### `central_diff`
+
+```moonbit
+pub fn central_diff(f : (Double) -> Double, x : Double, h? : Double) -> Double
+```
+
+Approximates $f'(x) \approx \frac{f(x + h) - f(x - h)}{2h}$ for a scalar function `f : (Double) -> Double`. When `h` is omitted (`None`), uses the adaptive step $h = \text{CBRT\_EPS} \cdot \max(1.0, |x|)$.
+
+```moonbit
+let df = @numeric.central_diff(fn(t) { @math.exp(t) }, 1.0) // ~ E
+let df_custom = @numeric.central_diff(fn(t) { t * t * t }, 2.0, h=1.0e-5) // ~ 12.0
+```
+
+#### `numerical_gradient`
+
+```moonbit
+pub fn numerical_gradient(
+  f : (Array[Double]) -> Double,
+  x : Array[Double],
+  rel_step? : Double = CBRT_EPS,
+) -> Array[Double]
+```
+
+Computes the central finite-difference gradient $\nabla f(x) \in \mathbb{R}^n$ of a scalar objective $f : \mathbb{R}^n \to \mathbb{R}$. Perturbs each coordinate $x_i$ by $h_i = \text{rel\_step} \cdot \max(1.0, |x_i|)$ on a working copy (leaving `x` unmodified). Requires $2n$ evaluations of `f`.
+
+```moonbit
+let g = @numeric.numerical_gradient(
+  fn(p) { (p[0] - 1.0) * (p[0] - 1.0) + 2.0 * p[1] * p[1] },
+  [3.0, -2.0],
+) // ~ [4.0, -8.0]
+```
+
+#### `numerical_jacobian`
+
+```moonbit
+pub fn numerical_jacobian(
+  f : (Array[Double]) -> Array[Double],
+  x : Array[Double],
+  rel_step? : Double = SQRT_EPS,
+) -> Array[Array[Double]]
+```
+
+Computes the $m \times n$ central finite-difference Jacobian matrix $J_{ij} = \frac{\partial f_i}{\partial x_j}(x)$ of a vector-valued function $f : \mathbb{R}^n \to \mathbb{R}^m$, returned as an array of `m` rows each of length `n`. Evaluates `f(x)` once to determine `m` and then $2n$ perturbed calls with $h_j = \text{rel\_step} \cdot \max(1.0, |x_j|)$ (leaving `x` unmodified).
+
+```moonbit
+let jac = @numeric.numerical_jacobian(
+  fn(v) { [v[0] * v[1], v[0] + v[1] * v[1]] },
+  [2.0, 3.0],
+)
+// jac ~= [[3.0, 2.0], [1.0, 6.0]]
+```

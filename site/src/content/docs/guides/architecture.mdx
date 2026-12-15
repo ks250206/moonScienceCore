@@ -1,16 +1,16 @@
 ---
 title: Design Principles & Architecture
-description: Architectural rationale, 26-package layered acyclic dependency graph, error conventions, and Phases 1–6 completion summary for moonScienceCore.
+description: Architectural rationale, 30-package layered acyclic dependency graph, error conventions, and v0.3.0 completion summary for moonScienceCore.
 ---
 
 ## Architecture Philosophy
 
-In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up in **6 completed phases across 26 packages**:
+In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up across **30 packages**:
 
 1. **Layer 1 (6 packages)** — Compact, strongly-typed mathematical primitives (`numeric`, `complex`, `vector`, `matrix`, `geometry`, `units`).
-2. **Layer 2 (12 packages)** — High-precision numerical algorithms (`linalg`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`).
-3. **Layer 3 (7 packages)** — Advanced scientific modeling & physics (`fit`, `autodiff`, `uncertainty`, `bayes`, `ode`, `mesh`, `pde`).
-4. **Phase 6 (1 package)** — General N-dimensional tensor computing (`tensor`).
+2. **Layer 2 (14 packages)** — High-precision numerical algorithms (`linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph`).
+3. **Layer 3 (8 packages)** — Advanced scientific modeling, control, autograd & physics (`fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde`).
+4. **Phase 6 (2 packages)** — General N-dimensional tensor computing, NN ops & scientific I/O (`tensor`, `io`).
 
 ## Core Design Principles
 

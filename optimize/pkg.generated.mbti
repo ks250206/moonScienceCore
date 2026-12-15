@@ -12,6 +12,10 @@ pub fn bfgs((Array[Double]) -> Double, Array[Double], grad? : (Array[Double]) ->
 
 pub fn brent_minimize((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> (Double, Double, Int32) raise @numeric.NumericError
 
+pub fn clip_grad_norm(Array[Double], Double) -> Double raise @numeric.NumericError
+
+pub fn clip_grad_value(Array[Double], Double) -> Unit raise @numeric.NumericError
+
 pub fn cma_es((Array[Double]) -> Double, Array[Double], Double, bounds? : Bounds, pop_size? : Int32, max_gen? : Int32, tol? : Double, seed? : UInt64) -> OptimizeResult raise @numeric.NumericError
 
 pub fn differential_evolution((Array[Double]) -> Double, Array[Double], Array[Double], pop_size? : Int32, max_gen? : Int32, f_weight? : Double, crossover? : Double, tol? : Double, seed? : UInt64) -> OptimizeResult raise @numeric.NumericError
@@ -23,6 +27,10 @@ pub fn levenberg_marquardt((Array[Double]) -> Array[Double], Array[Double], jac?
 pub fn linprog(Array[Double], @matrix.Matrix, Array[Double], a_eq? : @matrix.Matrix, b_eq? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
 
 pub fn linprog_bounded(Array[Double], @matrix.Matrix, Array[Double], Bounds, a_eq? : @matrix.Matrix, b_eq? : Array[Double], max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
+
+pub fn lr_at_step(LrSchedule, Int32) -> Double
+
+pub fn minimize_adam((Array[Double], Int32) -> (Double, Array[Double]), Array[Double], lr? : Double, max_steps? : Int32, beta1? : Double, beta2? : Double, eps? : Double, weight_decay? : Double, decoupled_wd? : Bool, gtol? : Double, clip_norm? : Double, schedule? : LrSchedule) -> OptimizeResult raise @numeric.NumericError
 
 pub fn nelder_mead((Array[Double]) -> Double, Array[Double], tol? : Double, max_iter? : Int32) -> OptimizeResult raise @numeric.NumericError
 
@@ -39,6 +47,14 @@ pub fn trust_region_reflective((Array[Double]) -> Array[Double], Array[Double], 
 // Errors
 
 // Types and methods
+pub struct AdamOptimizer {
+  // private fields
+}
+pub fn AdamOptimizer::new(Int32, lr? : Double, beta1? : Double, beta2? : Double, eps? : Double, weight_decay? : Double, decoupled_wd? : Bool) -> Self raise @numeric.NumericError
+pub fn AdamOptimizer::reset(Self) -> Unit
+pub fn AdamOptimizer::step(Self, Array[Double], Array[Double], lr? : Double) -> Unit raise @numeric.NumericError
+pub fn AdamOptimizer::step_count(Self) -> Int32
+
 #derive(@debug.Debug)
 pub(all) struct Bounds {
   lower : Array[Double?]
@@ -70,6 +86,15 @@ pub(all) enum LossFunction {
   Arctan(Double)
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum LrSchedule {
+  Constant(Double)
+  StepDecay(Double, Int32, Double)
+  ExponentialDecay(Double, Double)
+  CosineAnnealing(Double, Double, Int32)
+  WarmupCosine(Double, Double, Int32, Int32)
+}
+
 #derive(@debug.Debug)
 pub struct MultiObjResult {
   pareto_x : Array[Array[Double]]
@@ -99,6 +124,20 @@ pub struct OptimizeResult {
   converged : Bool
   status : TerminationReason
 }
+
+pub struct RmspropOptimizer {
+  // private fields
+}
+pub fn RmspropOptimizer::new(Int32, lr? : Double, alpha? : Double, eps? : Double, momentum? : Double, weight_decay? : Double) -> Self raise @numeric.NumericError
+pub fn RmspropOptimizer::reset(Self) -> Unit
+pub fn RmspropOptimizer::step(Self, Array[Double], Array[Double], lr? : Double) -> Unit raise @numeric.NumericError
+
+pub struct SgdOptimizer {
+  // private fields
+}
+pub fn SgdOptimizer::new(Int32, lr? : Double, momentum? : Double, weight_decay? : Double, nesterov? : Bool) -> Self raise @numeric.NumericError
+pub fn SgdOptimizer::reset(Self) -> Unit
+pub fn SgdOptimizer::step(Self, Array[Double], Array[Double], lr? : Double) -> Unit raise @numeric.NumericError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TerminationReason {

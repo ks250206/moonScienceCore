@@ -1,85 +1,434 @@
 ---
-title: vector — Vec2, Vec3 & Dense Vector
-description: API reference for ks250206/moonScienceCore/vector covering stack-friendly Vec2/Vec3 and contiguous FixedArray-backed Vector with overflow-safe norms and in-place BLAS AXPY.
+title: vector — Vec2, Vec3 & Dense N-Dimensional Vector
+description: Complete API reference for ks250206/moonScienceCore/vector covering stack-friendly Vec2 and Vec3 geometry vectors and contiguous FixedArray-backed N-dimensional Vector with BLAS-1 AXPY, Neumaier-compensated sums/dot products, and overflow-safe norms.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/vector`
 
-The `vector` package provides lightweight fixed-dimension Euclidean vectors (`Vec2`, `Vec3`) tailored for crystallography, reciprocal lattices, and 3D geometry, together with a general dense $N$-dimensional `Vector` backed by contiguous `FixedArray[Double]`.
+The `vector` package provides three Euclidean vector types tailored to different scientific workloads:
+- **`Vec2`** and **`Vec3`**: lightweight, stack-friendly fixed-dimension vectors with operator overloading (`+`, `-`, unary `-`) for 2D/3D geometry, crystallography, diffraction, and spatial transforms.
+- **`Vector`**: arbitrary-dimension dense vector backed by a contiguous `FixedArray[Double]`, featuring BLAS-1 operations (`scale_in_place`, `axpy_in_place`), Neumaier-compensated `dot` and `sum`, and Blue/LAPACK-style scaled overflow-safe L2 norm (`norm_l2`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Overflow-safe Euclidean norms:**
+  - `Vec2::norm` uses `@math.hypot(x, y)`.
+  - `Vec3::norm` uses nested `@math.hypot(@math.hypot(x, y), z)`.
+  - `Vector::norm_l2` implements LAPACK `dnrm2`-style dynamic rescaling ($\|x\|_2 = s \sqrt{\sum_i (x_i/s)^2}$ with $s = \max_i |x_i|$ updated on the fly), avoiding both overflow for entries near $10^{200}$ and underflow near $10^{-200}$.
+- **Stable 3D angle:** `Vec3::angle(u, v)` computes
+  $$
+  \theta = \operatorname{atan2}\!\left(\|u \times v\|,\; u \cdot v\right) \in [0, \pi]
+  $$
+  which avoids the severe precision loss of $\arccos\!\left(\frac{u \cdot v}{\|u\|\|v\|}\right)$ for small angles $\theta \approx 0$ or antiparallel vectors $\theta \approx \pi$.
+- **Compensated reductions:** `Vector::dot` and `Vector::sum` use Neumaier compensated accumulation to suppress rounding error over long vectors.
+- **Explicit allocation control:** `Vector` offers both functional/immutable updates (`with_set`, `scale`, `add`, `sub`) and explicit in-place mutators (`set_in_place`, `scale_in_place`, `axpy_in_place`) for hot iterative solvers.
 
 ## Quick Start
 
 ```moonbit
-fn vector_example() -> Unit raise @numeric.NumericError {
-  let a = @vector.Vec3::new(1.0, 0.0, 0.0)
-  let b = @vector.Vec3::new(0.0, 1.0, 0.0)
-  let c = a.cross(b) // (0, 0, 1)
-  let angle = a.angle(b) // pi / 2
+fn vector_demo() -> Unit raise @numeric.NumericError {
+  // 1. 3D geometry with Vec3
+  let a = @vector.Vec3::new(1.0, 2.0, 3.0)
+  let b = @vector.Vec3::new(0.0, 1.0, -1.0)
+  let n = a.cross(b).normalize()
+  let theta = a.angle(b)
 
-  let v = @vector.Vector::new([3.0, -4.0, 0.0])
-  let u = v.copy()
-  u.axpy_in_place(2.0, @vector.Vector::ones(3))
-  println("|c| = \{c.norm()}, angle = \{angle}, |v|_2 = \{v.norm_l2()}")
+  // 2. N-dimensional dense Vector with BLAS-1 AXPY
+  let x = @vector.Vector::new([1.0, 2.0, 3.0, 4.0])
+  let y = @vector.Vector::ones(4)
+  y.axpy_in_place(2.0, x) // y = [3.0, 5.0, 7.0, 9.0]
+  let dp = x.dot(y) // 70.0
+  let l2 = y.norm_l2()
+
+  println("n=\{n}, theta=\{theta}, dot=\{dp}, ||y||_2=\{l2}")
 }
 ```
 
 ---
 
-## Types Reference
+## Constants & Errors
 
-### `Vec2` and `Vec3`
+This package defines no new constants or error types. Dimension mismatches, bounds violations, and degenerate inputs (such as normalizing a zero vector) raise `@numeric.NumericError` (`InvalidDimension`, `BoundsError`, or `InvalidInput`).
+
+---
+
+## Complete Types Reference
+
+### `Vec2`
+
+Fixed-size 2D Euclidean vector with publicly constructible fields.
 
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub(all) struct Vec2 {
   x : Double
   y : Double
 }
+pub impl Add for Vec2
+pub impl Sub for Vec2
+pub impl Neg for Vec2
+```
 
-#derive(Eq, Debug)
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Double` | First Cartesian coordinate. |
+| `y` | `Double` | Second Cartesian coordinate. |
+
+Operators: `Add` (`+`), `Sub` (`-`), `Neg` (unary `-`), `Eq` (`==`, `!=`), `@debug.Debug`.
+
+### `Vec3`
+
+Fixed-size 3D Euclidean vector with publicly constructible fields.
+
+```moonbit
+#derive(Eq, @debug.Debug)
 pub(all) struct Vec3 {
   x : Double
   y : Double
   z : Double
 }
+pub impl Add for Vec3
+pub impl Sub for Vec3
+pub impl Neg for Vec3
 ```
 
-Both implement `Add`, `Sub`, `Neg`, `Eq`, and `Debug`.
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Double` | $x$-component. |
+| `y` | `Double` | $y$-component. |
+| `z` | `Double` | $z$-component. |
 
-| Method | Types | Description |
-| --- | --- | --- |
-| `new`, `zero`, `unit_x`, `unit_y`, (`unit_z`) | `Vec2`, `Vec3` | Constructors and basis vectors. |
-| `scale`, `dot`, `cross` | `Vec2`, `Vec3` | Scalar product, dot product, and 2D scalar / 3D vector cross product. |
-| `norm`, `norm_sq`, `normalize`, `distance` | `Vec2`, `Vec3` | Overflow-safe Euclidean norms and distances. |
-| `angle`, `project`, `triple_product`, `to_array` | `Vec3` | Stable $\operatorname{atan2}(\|u\times v\|, u\cdot v)$ angle, orthogonal projection, scalar triple product $a \cdot (b \times c)$. |
-| `rotate` | `Vec2` | Counter-clockwise 2D rotation by radians. |
-| `lerp`, `approx_eq` | `Vec2`, `Vec3` | Linear interpolation and tolerance comparison. |
-
----
+Operators: `Add` (`+`), `Sub` (`-`), `Neg` (unary `-`), `Eq` (`==`, `!=`), `@debug.Debug`.
 
 ### `Vector`
 
+Arbitrary-length dense real vector stored in a contiguous `FixedArray[Double]`.
+
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub struct Vector {
   data : FixedArray[Double]
 }
+pub impl Neg for Vector
 ```
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `new`, `from_fixed`, `zeros`, `ones`, `filled`, `from_fn` | — | Contiguous `FixedArray[Double]` constructors. |
-| `len`, `get`, `unsafe_get`, `with_set`, `set_in_place`, `copy`, `to_array` | — | Functional and in-place element access. |
-| `add`, `sub`, `Neg`, `scale`, `hadamard` | — | Element-wise vector algebra. |
-| `scale_in_place`, `axpy_in_place` | — | Explicit-allocation in-place kernels ($y \leftarrow y + \alpha x$). |
-| `dot`, `sum`, `mean` | — | Neumaier-compensated inner product, sum, and mean. |
-| `norm_l1`, `norm_l2`, `norm_inf`, `normalize` | — | $L_1$, Blue-scaled overflow-safe $L_2$, and $L_\infty$ norms. |
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `data` | `FixedArray[Double]` | Contiguous element buffer (private to package for mutation safety; read via `get` / `unsafe_get` / `to_array`). |
+
+Operators: `Neg` (unary `-`), `Eq` (`==`, `!=`), `@debug.Debug`. Binary vector addition/subtraction use fallible methods `Vector::add` and `Vector::sub` so dimension mismatches raise `@numeric.InvalidDimension`.
+
+---
+
+## Complete Functions & Methods Reference
+
+### `Vec2` Methods
+
+#### `Vec2::new` / `Vec2::zero` / `Vec2::unit_x` / `Vec2::unit_y`
+
+```moonbit
+pub fn Vec2::new(x : Double, y : Double) -> Vec2
+pub fn Vec2::zero() -> Vec2
+pub fn Vec2::unit_x() -> Vec2
+pub fn Vec2::unit_y() -> Vec2
+```
+
+Constructors for `(x, y)`, `(0, 0)`, `(1, 0)`, and `(0, 1)`.
+
+#### `Vec2::scale` / `Vec2::dot` / `Vec2::cross`
+
+```moonbit
+pub fn Vec2::scale(self : Vec2, s : Double) -> Vec2
+pub fn Vec2::dot(self : Vec2, other : Vec2) -> Double
+pub fn Vec2::cross(self : Vec2, other : Vec2) -> Double
+```
+
+- `scale`: returns $(s x, s y)$.
+- `dot`: returns $x_1 x_2 + y_1 y_2$.
+- `cross`: returns the 2D scalar cross product (signed parallelogram area / $z$-component of 3D cross product) $x_1 y_2 - y_1 x_2$.
+
+#### `Vec2::norm_sq` / `Vec2::norm` / `Vec2::normalize` / `Vec2::distance`
+
+```moonbit
+pub fn Vec2::norm_sq(self : Vec2) -> Double
+pub fn Vec2::norm(self : Vec2) -> Double
+pub fn Vec2::normalize(self : Vec2) -> Vec2 raise @numeric.NumericError
+pub fn Vec2::distance(self : Vec2, other : Vec2) -> Double
+```
+
+- `norm_sq`: returns $x^2 + y^2$.
+- `norm`: returns overflow-safe $\sqrt{x^2 + y^2}$ via `@math.hypot`.
+- `normalize`: returns `self / self.norm()`. Raises `@numeric.InvalidInput` if `self.norm() == 0.0`.
+- `distance`: returns `(self - other).norm()`.
+
+#### `Vec2::rotate` / `Vec2::lerp` / `Vec2::approx_eq`
+
+```moonbit
+pub fn Vec2::rotate(self : Vec2, radians : Double) -> Vec2
+pub fn Vec2::lerp(self : Vec2, other : Vec2, t : Double) -> Vec2
+pub fn Vec2::approx_eq(
+  self : Vec2,
+  other : Vec2,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `rotate`: rotates `self` counter-clockwise by `radians`: $(x\cos\theta - y\sin\theta,\; x\sin\theta + y\cos\theta)$.
+- `lerp`: linear interpolation $\text{self} + t(\text{other} - \text{self})$.
+- `approx_eq`: component-wise `@numeric.approx_eq`.
+
+```moonbit
+let v = @vector.Vec2::new(3.0, 4.0)
+let u = v.normalize() // (0.6, 0.8)
+let rot = @vector.Vec2::unit_x().rotate(@numeric.PI * 0.5) // ~ (0.0, 1.0)
+let mid = @vector.Vec2::zero().lerp(v, 0.5) // (1.5, 2.0)
+let area = @vector.Vec2::unit_x().cross(@vector.Vec2::unit_y()) // 1.0
+```
+
+---
+
+### `Vec3` Methods
+
+#### `Vec3::new` / `Vec3::zero` / `Vec3::unit_x` / `Vec3::unit_y` / `Vec3::unit_z`
+
+```moonbit
+pub fn Vec3::new(x : Double, y : Double, z : Double) -> Vec3
+pub fn Vec3::zero() -> Vec3
+pub fn Vec3::unit_x() -> Vec3
+pub fn Vec3::unit_y() -> Vec3
+pub fn Vec3::unit_z() -> Vec3
+```
+
+Constructors for `(x, y, z)`, `(0, 0, 0)`, and the canonical Cartesian basis vectors $\hat{e}_x, \hat{e}_y, \hat{e}_z$.
+
+#### `Vec3::scale` / `Vec3::dot` / `Vec3::cross` / `Vec3::triple_product`
+
+```moonbit
+pub fn Vec3::scale(self : Vec3, s : Double) -> Vec3
+pub fn Vec3::dot(self : Vec3, other : Vec3) -> Double
+pub fn Vec3::cross(self : Vec3, other : Vec3) -> Vec3
+pub fn Vec3::triple_product(self : Vec3, b : Vec3, c : Vec3) -> Double
+```
+
+- `scale`: returns $(s x, s y, s z)$.
+- `dot`: Euclidean dot product $x_1 x_2 + y_1 y_2 + z_1 z_2$.
+- `cross`: right-handed cross product $a \times b$.
+- `triple_product`: signed parallelepiped volume $a \cdot (b \times c)$.
+
+#### `Vec3::norm_sq` / `Vec3::norm` / `Vec3::normalize` / `Vec3::distance`
+
+```moonbit
+pub fn Vec3::norm_sq(self : Vec3) -> Double
+pub fn Vec3::norm(self : Vec3) -> Double
+pub fn Vec3::normalize(self : Vec3) -> Vec3 raise @numeric.NumericError
+pub fn Vec3::distance(self : Vec3, other : Vec3) -> Double
+```
+
+- `norm_sq`: $x^2 + y^2 + z^2$.
+- `norm`: overflow-safe Euclidean length via nested `@math.hypot`.
+- `normalize`: unit vector along `self`; raises `@numeric.InvalidInput` if `self.norm() == 0.0`.
+- `distance`: Euclidean distance `(self - other).norm()`.
+
+#### `Vec3::angle`
+
+```moonbit
+pub fn Vec3::angle(self : Vec3, other : Vec3) -> Double raise @numeric.NumericError
+```
+
+Returns the angle in radians in $[0, \pi]$ between two non-zero 3D vectors using `@math.atan2(self.cross(other).norm(), self.dot(other))`. Raises `@numeric.InvalidInput` if either vector is zero.
+
+#### `Vec3::project`
+
+```moonbit
+pub fn Vec3::project(self : Vec3, onto : Vec3) -> Vec3 raise @numeric.NumericError
+```
+
+Returns the orthogonal projection $\frac{\text{self} \cdot \text{onto}}{\|\text{onto}\|^2}\,\text{onto}$. Raises `@numeric.InvalidInput` if `onto` is the zero vector.
+
+#### `Vec3::lerp` / `Vec3::to_array` / `Vec3::approx_eq`
+
+```moonbit
+pub fn Vec3::lerp(self : Vec3, other : Vec3, t : Double) -> Vec3
+pub fn Vec3::to_array(self : Vec3) -> Array[Double]
+pub fn Vec3::approx_eq(
+  self : Vec3,
+  other : Vec3,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `lerp`: linear interpolation $\text{self} + t(\text{other} - \text{self})$.
+- `to_array`: returns `[self.x, self.y, self.z]`.
+- `approx_eq`: component-wise `@numeric.approx_eq`.
+
+```moonbit
+let a = @vector.Vec3::new(1.0, 0.0, 0.0)
+let b = @vector.Vec3::new(1.0, 1.0, 0.0)
+let ang = a.angle(b) // pi / 4
+let proj = b.project(a) // (1.0, 0.0, 0.0)
+let vol = @vector.Vec3::unit_x().triple_product(@vector.Vec3::unit_y(), @vector.Vec3::unit_z()) // 1.0
+```
+
+---
+
+### `Vector` Constructors
+
+#### `Vector::new` / `Vector::from_fixed`
+
+```moonbit
+pub fn Vector::new(values : Array[Double]) -> Vector
+pub fn Vector::from_fixed(data : FixedArray[Double]) -> Vector
+```
+
+Creates a `Vector` by copying elements from an `Array[Double]` (`new`) or defensively copying a `FixedArray[Double]` (`from_fixed`).
+
+#### `Vector::zeros` / `Vector::ones` / `Vector::filled` / `Vector::from_fn`
+
+```moonbit
+pub fn Vector::zeros(n : Int) -> Vector raise @numeric.NumericError
+pub fn Vector::ones(n : Int) -> Vector raise @numeric.NumericError
+pub fn Vector::filled(n : Int, value : Double) -> Vector raise @numeric.NumericError
+pub fn Vector::from_fn(n : Int, f : (Int) -> Double) -> Vector raise @numeric.NumericError
+```
+
+Creates a length-`n` vector filled with `0.0`, `1.0`, `value`, or `f(i)` for $0 \le i < n$. All four raise `@numeric.InvalidDimension` if `n < 0`.
+
+```moonbit
+let v0 = @vector.Vector::zeros(4)
+let v1 = @vector.Vector::ones(4)
+let vf = @vector.Vector::filled(3, 2.5)
+let vfn = @vector.Vector::from_fn(4, fn(i) { (i + 1).to_double() }) // [1, 2, 3, 4]
+```
+
+---
+
+### `Vector` Access, Mutation & Conversion
+
+#### `Vector::len` / `Vector::copy` / `Vector::to_array`
+
+```moonbit
+pub fn Vector::len(self : Vector) -> Int
+pub fn Vector::copy(self : Vector) -> Vector
+pub fn Vector::to_array(self : Vector) -> Array[Double]
+```
+
+Returns element count (`len`), an independent deep copy (`copy`), or a freshly allocated `Array[Double]` (`to_array`).
+
+#### `Vector::get` / `Vector::unsafe_get`
+
+```moonbit
+pub fn Vector::get(self : Vector, i : Int) -> Double raise @numeric.NumericError
+pub fn Vector::unsafe_get(self : Vector, i : Int) -> Double
+```
+
+- `get`: bounds-checked element read; raises `@numeric.BoundsError` if `i < 0 || i >= self.len()`.
+- `unsafe_get`: unchecked direct read for internal numerical kernels.
+
+#### `Vector::with_set` / `Vector::set_in_place`
+
+```moonbit
+pub fn Vector::with_set(self : Vector, i : Int, value : Double) -> Vector raise @numeric.NumericError
+pub fn Vector::set_in_place(self : Vector, i : Int, value : Double) -> Unit raise @numeric.NumericError
+```
+
+- `with_set`: returns a new `Vector` with index `i` updated to `value` (original unchanged).
+- `set_in_place`: mutates index `i` in place with zero allocation.
+Both raise `@numeric.BoundsError` if `i < 0 || i >= self.len()`.
+
+```moonbit
+let v = @vector.Vector::new([10.0, 20.0, 30.0])
+let v2 = v.with_set(1, 99.0) // [10.0, 99.0, 30.0]; v is unchanged
+v.set_in_place(0, 5.0) // v is now [5.0, 20.0, 30.0]
+let x0 = v.get(0) // 5.0
+```
+
+---
+
+### `Vector` Arithmetic, BLAS-1 & Reductions
+
+#### `Vector::add` / `Vector::sub` / `Vector::hadamard`
+
+```moonbit
+pub fn Vector::add(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+pub fn Vector::sub(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+pub fn Vector::hadamard(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+```
+
+Element-wise addition (`self + other`), subtraction (`self - other`), and Hadamard product (`self[i] * other[i]`). Raise `@numeric.InvalidDimension` if lengths differ.
+
+#### `Vector::scale` / `Vector::scale_in_place` / `Vector::axpy_in_place`
+
+```moonbit
+pub fn Vector::scale(self : Vector, s : Double) -> Vector
+pub fn Vector::scale_in_place(self : Vector, s : Double) -> Unit
+pub fn Vector::axpy_in_place(
+  self : Vector,
+  alpha : Double,
+  x : Vector,
+) -> Unit raise @numeric.NumericError
+```
+
+- `scale`: returns a new vector with entries `self[i] * s`.
+- `scale_in_place`: updates `self[i] *= s` in place.
+- `axpy_in_place`: BLAS-1 AXPY update `self[i] += alpha * x[i]` in place; raises `@numeric.InvalidDimension` if `self.len() != x.len()`.
+
+#### `Vector::dot`
+
+```moonbit
+pub fn Vector::dot(self : Vector, other : Vector) -> Double raise @numeric.NumericError
+```
+
+Neumaier-compensated Euclidean inner product $\sum_{i=0}^{n-1} a_i b_i$. Raises `@numeric.InvalidDimension` on length mismatch.
+
+#### `Vector::norm_l1` / `Vector::norm_l2` / `Vector::norm_inf` / `Vector::normalize`
+
+```moonbit
+pub fn Vector::norm_l1(self : Vector) -> Double
+pub fn Vector::norm_l2(self : Vector) -> Double
+pub fn Vector::norm_inf(self : Vector) -> Double
+pub fn Vector::normalize(self : Vector) -> Vector raise @numeric.NumericError
+```
+
+- `norm_l1`: $\sum_i |x_i|$.
+- `norm_l2`: overflow/underflow-safe Euclidean norm $\|x\|_2$ (`0.0` for empty vector).
+- `norm_inf`: $\max_i |x_i|$ (`0.0` for empty vector).
+- `normalize`: returns `self.scale(1.0 / self.norm_l2())`; raises `@numeric.InvalidInput` if `self.norm_l2() == 0.0`.
+
+#### `Vector::sum` / `Vector::mean` / `Vector::approx_eq`
+
+```moonbit
+pub fn Vector::sum(self : Vector) -> Double
+pub fn Vector::mean(self : Vector) -> Double raise @numeric.NumericError
+pub fn Vector::approx_eq(
+  self : Vector,
+  other : Vector,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `sum`: Neumaier-compensated sum of all elements (`0.0` for empty vector).
+- `mean`: `self.sum() / self.len().to_double()`; raises `@numeric.InvalidInput` if empty.
+- `approx_eq`: returns `true` iff lengths match and every element satisfies `@numeric.approx_eq`.
+
+```moonbit
+let a = @vector.Vector::new([3.0, -4.0])
+let l1 = a.norm_l1() // 7.0
+let l2 = a.norm_l2() // 5.0
+let linf = a.norm_inf() // 4.0
+let u = a.normalize() // [0.6, -0.8]
+let m = a.mean() // -0.5
+```

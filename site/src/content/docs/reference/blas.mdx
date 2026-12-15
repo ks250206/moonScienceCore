@@ -1,59 +1,54 @@
 ---
-title: blas — Optional OpenBLAS / LAPACK & Native/LLVM Acceleration
-description: API reference for ks250206/moonScienceCore/blas covering optional runtime-loaded OpenBLAS/LAPACK acceleration (dgemm, dgesv, dpotrf, dgeqrf, dsyevd, dgesdd), automatic Pure MoonBit fallback, -O3 -march=native builds, and --target llvm.
+title: blas — Optional OpenBLAS / LAPACK & Native Acceleration
+description: Complete API reference for ks250206/moonScienceCore/blas covering optional runtime-loaded OpenBLAS/LAPACK acceleration (dgemm, dgesv, dpotrf, dgeqrf, dsyevd, dgesdd), transparent Pure MoonBit fallback, native SIMD optimization, and LLVM backend support.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/blas`
 
-The `blas` package provides **opt-in native BLAS / LAPACK acceleration** for dense matrix multiplication and linear algebra while preserving `moonScienceCore`'s **zero-dependency Pure MoonBit guarantee** across every target (`wasm-gc`, `wasm`, `js`, `native`, and nightly `llvm`).
+The `blas` package provides **opt-in native BLAS and LAPACK acceleration** for dense matrix multiplication and linear-algebra decompositions while preserving `moonScienceCore`'s **zero-dependency Pure MoonBit guarantee** across all targets (`wasm-gc`, `wasm`, `js`, `native`, and nightly `llvm`).
 
-- **Zero mandatory link dependencies**: on `native` and `llvm`, `blas_stub.c` dynamically loads OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK at runtime via `dlopen` (`LoadLibraryA` on Windows) — no external C headers or `-lopenblas` linker flags are required to build.
-- **Transparent Pure MoonBit fallback**: on `wasm-gc`, `wasm`, `js`, or any native machine without a BLAS library installed (or when `@blas.set_enabled(false)`), every function delegates seamlessly to `@matrix` and `@linalg`.
-- **Optional static linking**: pass `MOONSCI_STATIC_BLAS=1` to `scripts/build_native_opt.sh` (adds `-DMOONSCI_STATIC_BLAS -lopenblas`) for direct static symbol binding without `dlopen`.
+- **Zero mandatory link dependencies**: on `native` and `llvm`, the internal C stub dynamically loads OpenBLAS, Intel MKL, Apple Accelerate, or Netlib LAPACK at runtime via `dlopen` (`LoadLibraryA` on Windows) — no external C headers or `-lopenblas` linker flags are required to build. Even when no external library is installed, `mat_mul` and `dgemm` can utilize the built-in SIMD-packed `dgemm_fast` kernel on native targets.
+- **Transparent Pure MoonBit fallback**: on `wasm-gc`, `wasm`, `js`, on native hosts without a BLAS/LAPACK library, or whenever `@blas.set_enabled(false)` is active, every routine seamlessly delegates to Pure MoonBit BLIS GEMM (`@matrix.dgemm_pure_offset`) and `@linalg`.
+- **Optional static linking**: pass `MOONSCI_STATIC_BLAS=1` to `scripts/build_native_opt.sh` (adding `-DMOONSCI_STATIC_BLAS -lopenblas`) for direct static symbol binding without `dlopen`.
 
 ## Target & OS Support
 
-| Target | Acceleration | Fallback |
-| --- | --- | --- |
-| `native` | ✅ Dynamic `dlopen` (OpenBLAS / MKL / Accelerate / LAPACK) or static `-lopenblas` | Automatic Pure MoonBit |
-| `llvm` (nightly) | ✅ Same C ABI stub (`targets: ["native", "llvm"]`) | Automatic Pure MoonBit |
-| `wasm-gc` / `wasm` / `js` | — | Automatic Pure MoonBit |
+| Target | Status | Backend & Fallback |
+| :--- | :---: | :--- |
+| **`native`** | ✅ Supported | Dynamic `dlopen` (OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK) or static `-lopenblas`, plus built-in SIMD GEMM; automatic Pure MoonBit fallback on **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+| **`llvm` (nightly)** | ✅ Supported | Shares the same C ABI stub (`targets: ["native", "llvm"]`); automatic Pure MoonBit fallback |
+| **`wasm-gc`** | ✅ Supported | Automatic Pure MoonBit fallback (`@matrix` BLIS GEMM & `@linalg`) |
+| **`wasm` (linear)** | ✅ Supported | Automatic Pure MoonBit fallback (`@matrix` BLIS GEMM & `@linalg`) |
+| **`js`** | ✅ Supported | Automatic Pure MoonBit fallback (`@matrix` BLIS GEMM & `@linalg`) |
 
-## Quick Start
+## Mathematical & Runtime Architecture
 
-```moonbit
-fn blas_example() -> Unit raise @numeric.NumericError {
-  // Optional: explicitly load a shared library (otherwise auto-discovers
-  // MOONSCI_BLAS_LIB, libopenblas.so.0, Apple Accelerate, etc.)
-  // let _ = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+### Accelerated Operations
 
-  println("Active backend: \{@blas.backend_name()}")
+`blas` accelerates the core $O(n^3)$ dense linear-algebra kernels over row-major `@matrix.Matrix` storage (passing underlying `FixedArray[Double]` buffers with zero-copy row-major/column-major layout mapping):
 
-  let a = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
-    ((i * 7 + j * 13) % 29).to_double() * 0.1
-  })
-  let b = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
-    ((i * 11 + j * 5) % 31).to_double() * 0.1
-  })
-  let c = @blas.mat_mul(a, b) // zero-copy cblas_dgemm / dgemm_
-  let s = @blas.svd(a)        // LAPACK dgesdd_
-  println("C(0,0) = \{c.get(0, 0)}, sigma_max = \{s.s[0]}")
-}
-```
+- **Level-3 GEMM** (`mat_mul`, `dgemm`): $C \leftarrow \alpha A B + \beta C$ via `cblas_dgemm` / `dgemm_` or built-in SIMD GEMM.
+- **LU Linear Solve** (`solve`): $A x = b$ via LAPACK `dgesv_`.
+- **Cholesky Factorization** (`cholesky`): $A = L L^T$ for symmetric positive-definite matrices via LAPACK `dpotrf_`.
+- **Reduced QR Factorization** (`qr`): $A = Q R$ ($Q \in \mathbb{R}^{m \times k}$, $R \in \mathbb{R}^{k \times n}$, $k = \min(m, n)$) via LAPACK `dgeqrf_` + `dorgqr_`.
+- **Symmetric Eigendecomposition** (`eigh`): $A V = V \operatorname{diag}(w)$ via divide-and-conquer LAPACK `dsyevd_` (fallback `dsyev_`).
+- **Thin SVD** (`svd`): $A = U \operatorname{diag}(s) V^T$ via divide-and-conquer LAPACK `dgesdd_` (fallback `dgesvd_`).
 
-### Selecting a BLAS Library at Runtime
+### Runtime BLAS Library Resolution Order
 
 1. **Explicit call**: `@blas.load("/path/to/libopenblas.so.0")`
-2. **Environment variable**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0` (also works with SciPy's bundled LP64 `libscipy_openblas-*.so` — both standard `dgemm_`/`dgesdd_` and `scipy_`-prefixed symbols are resolved automatically).
-3. **Auto-discovery**: probes `libopenblas.so.0`, `libopenblas.so`, `libmkl_rt.so`, `liblapack.so.3` on Linux; `Accelerate.framework` and Homebrew `libopenblas.dylib` on macOS; `libopenblas.dll` on Windows.
+2. **Environment variable**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0` (supports both standard `dgemm_`/`dgesdd_` symbols and SciPy's bundled LP64 `libscipy_openblas-*.so` with `scipy_`-prefixed symbols).
+3. **Auto-discovery**: probes `libopenblas.so.0`, `libopenblas.so`, `libmkl_rt.so`, and `liblapack.so.3` on Linux; `Accelerate.framework` and Homebrew `libopenblas.dylib` on macOS; and `libopenblas.dll` on Windows.
 
-> **Tip (`OPENBLAS_NUM_THREADS`):** For small LAPACK calls ($N \le 64$, e.g. `solve`, `svd`, `eigh`), setting `OPENBLAS_NUM_THREADS=1` avoids OpenBLAS thread-pool wakeup latency and cuts call time by ~2× (`solve 64×64`: 15.8 µs vs SciPy 38.9 µs; `eigh 48×48`: 113 µs vs SciPy 146 µs). For larger `mat_mul` ($N \ge 128$), default multi-threading delivers full throughput (`mat_mul 128×128`: 22.5 µs vs NumPy 23.5 µs).
+<Aside type="tip" title="Tuning OPENBLAS_NUM_THREADS">
+For small LAPACK matrices ($N \le 64$, e.g. `solve`, `svd`, `eigh`), setting `OPENBLAS_NUM_THREADS=1` eliminates thread-pool wakeup overhead and cuts call latency by ~2×. For larger `mat_mul` ($N \ge 128$), default multi-threading delivers peak throughput.
+</Aside>
 
----
+### Native Optimization (`-O3 -march=native`) & LLVM Backend (`--target llvm`)
 
-## Native Optimization (`-O3 -march=native`) & LLVM Backend (`--target llvm`)
-
-By default, `moon build --target native --release` compiles generated C code with `-O2 -ffp-contract=off` (portable baseline x86-64 without AVX2/AVX-512/FMA auto-vectorization). Two build helpers are included in `scripts/`:
+By default, `moon build --target native --release` compiles generated C code with `-O2 -ffp-contract=off` (portable baseline x86-64 without AVX2/AVX-512/FMA auto-vectorization). Use `scripts/build_native_opt.sh` to enable native SIMD vectorization or the nightly LLVM backend:
 
 ```bash
 # 1. Native SIMD auto-vectorized release build (-O3 -march=native + FMA)
@@ -71,20 +66,322 @@ MOONSCI_STATIC_BLAS=1 ./scripts/build_native_opt.sh build
 ./scripts/build_native_opt.sh llvm bench .
 ```
 
+## Quick Start
+
+```moonbit
+fn blas_example() -> Unit raise @numeric.NumericError {
+  // Optional: load a specific shared library (otherwise auto-discovers
+  // MOONSCI_BLAS_LIB, libopenblas.so.0, Apple Accelerate, etc.)
+  // let _ = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+
+  println("Active backend: \{@blas.backend_name()}")
+
+  let a = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 7 + j * 13) % 29).to_double() * 0.1
+  })
+  let b = @matrix.Matrix::from_fn(128, 128, fn(i, j) {
+    ((i * 11 + j * 5) % 31).to_double() * 0.1
+  })
+  let c = @blas.mat_mul(a, b) // zero-copy cblas_dgemm / dgemm_
+  let s = @blas.svd(a)        // LAPACK dgesdd_
+  println("C(0,0) = \{c.get(0, 0)}, sigma_max = \{s.s[0]}")
+}
+```
+
 ---
 
-## API Reference
+## Constants & Errors
 
-| Symbol | Signature | Description |
-| --- | --- | --- |
-| `load` | `(String) -> Bool` | Dynamically loads a specific BLAS/LAPACK shared library at runtime. |
-| `set_enabled` / `is_enabled` | `(Bool) -> Unit` / `() -> Bool` | Toggles BLAS/LAPACK dispatch on or off (for A/B benchmarking or debugging). |
-| `is_available` / `has_lapack` | `() -> Bool` | Reports whether BLAS and full LAPACK routines are loaded and enabled. |
-| `backend_name` | `() -> String` | Returns `"openblas/lapack"`, `"openblas/blas-only"`, or `"pure-moonbit"`. |
-| `mat_mul` | `(Matrix, Matrix) -> Matrix raise NumericError` | Zero-copy `cblas_dgemm` / `dgemm_` dense matrix product $C = AB$. |
-| `dgemm` | `(Double, Matrix, Matrix, Double, Matrix) -> Unit raise NumericError` | In-place Level-3 GEMM $C \leftarrow \alpha AB + \beta C$. |
-| `solve` | `(Matrix, Array[Double]) -> Array[Double] raise NumericError` | Dense linear solve $Ax = b$ via LAPACK `dgesv_`. |
-| `cholesky` | `(Matrix) -> @linalg.CholeskyResult raise NumericError` | Zero-transpose Cholesky $A = LL^T$ via LAPACK `dpotrf_`. |
-| `qr` | `(Matrix) -> @linalg.QrResult raise NumericError` | Reduced QR factorization $A = QR$ via LAPACK `dgeqrf_` + `dorgqr_`. |
-| `eigh` | `(Matrix) -> @linalg.EighResult raise NumericError` | Divide-and-conquer symmetric eigendecomposition via LAPACK `dsyevd_` (fallback `dsyev_`). |
-| `svd` | `(Matrix) -> @linalg.SvdResult raise NumericError` | Divide-and-conquer thin SVD via LAPACK `dgesdd_` (fallback `dgesvd_`). |
+The `blas` package defines no package-local constants or error types. All fallible linear-algebra functions raise `@numeric.NumericError`:
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `blas` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Incompatible matrix/vector dimensions (`mat_mul`, `dgemm`, `solve`) or non-square input to `solve`, `cholesky`, or `eigh`. |
+| `@numeric.SingularMatrix(String)` | Matrix $A$ is singular (`dgesv_` returns `info > 0`, or `@linalg.solve` encounters a zero pivot). |
+| `@numeric.NotPositiveDefinite(String)` | Leading minor of $A$ is not positive definite (`dpotrf_` returns `info > 0`, or `@linalg.cholesky` fails). |
+| `@numeric.NonConvergence(String)` | Pure MoonBit fallback eigensolver/SVD fails to converge within its iteration budget. |
+
+---
+
+## Complete Types Reference
+
+The `blas` package introduces no new public structs or enums; it operates directly on `@matrix.Matrix` and returns the standard factorization result types from `@linalg`:
+
+| External Type | Produced By | Summary |
+| :--- | :--- | :--- |
+| `@matrix.Matrix` | `mat_mul` (and input/output of all routines) | Row-major dense `Double` matrix backed by `FixedArray[Double]`. |
+| `@linalg.CholeskyResult` | `cholesky` | Lower-triangular Cholesky factor $L$ satisfying $A = L L^T$. |
+| `@linalg.QrResult` | `qr` | Reduced orthogonal factor `q` ($m \times k$) and upper-triangular factor `r` ($k \times n$). |
+| `@linalg.EighResult` | `eigh` | Ascending eigenvalues `values : Array[Double]` and orthonormal eigenvectors `vectors : @matrix.Matrix`. |
+| `@linalg.SvdResult` | `svd` | Thin SVD factors `u`, descending singular values `s : Array[Double]`, and `vt`. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Backend Discovery & Control
+
+#### `load`
+
+```moonbit
+pub fn load(path : String) -> Bool
+```
+
+Explicitly dynamically loads an OpenBLAS, Intel MKL, Apple Accelerate, or Netlib LAPACK shared library from `path` (effective on `native` and `llvm` targets; always returns `false` on `wasm-gc`, `wasm`, and `js`).
+
+- **Parameters:** `path` — filesystem path or shared-library soname (e.g., `"/usr/lib/x86_64-linux-gnu/libopenblas.so.0"`).
+- **Returns:** `true` if BLAS symbols were successfully resolved, `false` otherwise.
+
+```moonbit
+let ok = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+println("Loaded: \{ok}, backend: \{@blas.backend_name()}")
+```
+
+#### `set_enabled`
+
+```moonbit
+pub fn set_enabled(enabled : Bool) -> Unit
+```
+
+Enables or disables native BLAS/LAPACK and SIMD GEMM dispatch at runtime. Useful for A/B benchmarking against Pure MoonBit or isolating numerical reproducibility checks.
+
+- **Parameters:** `enabled` — pass `false` to force Pure MoonBit execution across all functions, `true` to re-enable native acceleration.
+
+```moonbit
+@blas.set_enabled(false)
+let c_pure = @blas.mat_mul(a, b)
+@blas.set_enabled(true)
+let c_fast = @blas.mat_mul(a, b)
+```
+
+#### `is_enabled`
+
+```moonbit
+pub fn is_enabled() -> Bool
+```
+
+Returns whether native BLAS/LAPACK dispatch is currently enabled (default `true` on `native`/`llvm`).
+
+```moonbit
+if @blas.is_enabled() {
+  println("Native dispatch is enabled")
+}
+```
+
+#### `is_available`
+
+```moonbit
+pub fn is_available() -> Bool
+```
+
+Returns `true` if an external native BLAS shared library is loaded **and** dispatch is enabled (`is_enabled() == true`).
+
+```moonbit
+println("External BLAS available: \{@blas.is_available()}")
+```
+
+#### `has_lapack`
+
+```moonbit
+pub fn has_lapack() -> Bool
+```
+
+Returns `true` if native LAPACK routines (`dgesv_`, `dpotrf_`, `dgeqrf_`, `dsyevd_`/`dsyev_`, `dgesdd_`/`dgesvd_`) are resolved and dispatch is enabled.
+
+```moonbit
+if @blas.has_lapack() {
+  println("LAPACK decompositions active")
+}
+```
+
+#### `backend_name`
+
+```moonbit
+pub fn backend_name() -> String
+```
+
+Returns a human-readable identifier describing the currently active backend:
+- `"openblas/lapack"` — external BLAS and LAPACK symbols are loaded and enabled.
+- `"openblas/blas-only"` — external BLAS symbols are loaded and enabled, but LAPACK routines are unavailable (LAPACK calls fall back to `@linalg`).
+- `"pure-moonbit"` — no external BLAS library is active (or dispatch is disabled).
+
+```moonbit
+println("Backend: \{@blas.backend_name()}")
+```
+
+---
+
+### Dense Matrix Multiplication (BLAS Level 3)
+
+#### `mat_mul`
+
+```moonbit
+pub fn mat_mul(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Computes the dense matrix product $C = A B$ for $A \in \mathbb{R}^{m \times k}$ and $B \in \mathbb{R}^{k \times n}$. Dispatches directly to `@accel.dgemm_fast` (OpenBLAS `cblas_dgemm`/`dgemm_` or built-in native SIMD GEMM) when enabled, and falls back to Pure MoonBit BLIS GEMM (`@matrix.dgemm_pure_offset`) otherwise.
+
+- **Parameters:** `a` ($m \times k$), `b` ($k \times n$).
+- **Returns:** Newly allocated $m \times n$ `@matrix.Matrix`.
+- **Errors:** Raises `@numeric.InvalidDimension` if `a.cols() != b.rows()`.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let b = @matrix.Matrix::from_2d([[5.0, 6.0], [7.0, 8.0]])
+let c = @blas.mat_mul(a, b)
+// c == [[19.0, 22.0], [43.0, 50.0]]
+```
+
+#### `dgemm`
+
+```moonbit
+pub fn dgemm(
+  alpha : Double,
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  beta : Double,
+  c : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+Performs an in-place BLAS Level-3 general matrix-matrix multiply-accumulate:
+
+$$
+C \leftarrow \alpha A B + \beta C
+$$
+
+Updates `c` in place without allocating a temporary output matrix. Safely detects aliasing (`c` physically identical to `a` or `b`) and copies the aliased operand before writing.
+
+- **Parameters:** `alpha` — scalar multiplier for $AB$; `a` ($m \times k$); `b` ($k \times n$); `beta` — scalar multiplier for existing `c`; `c` ($m \times n$, mutated in place).
+- **Returns:** `Unit`.
+- **Errors:** Raises `@numeric.InvalidDimension` if `a.cols() != b.rows()`, `c.rows() != a.rows()`, or `c.cols() != b.cols()`.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let b = @matrix.Matrix::identity(2)
+let c = @matrix.Matrix::from_2d([[10.0, 10.0], [10.0, 10.0]])
+@blas.dgemm(2.0, a, b, 0.5, c)
+// c is now 2.0 * a + 0.5 * [[10, 10], [10, 10]] = [[7, 9], [11, 13]]
+```
+
+---
+
+### Linear Systems & Matrix Decompositions (LAPACK)
+
+#### `solve`
+
+```moonbit
+pub fn solve(
+  a : @matrix.Matrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves the square dense linear system $A x = b$ via LU factorization with partial pivoting using LAPACK `dgesv_`, falling back transparently to `@linalg.solve`.
+
+- **Parameters:** `a` — square $n \times n$ coefficient matrix; `b` — right-hand side vector of length $n$.
+- **Returns:** Solution vector $x$ of length $n$.
+- **Errors:** Raises `@numeric.InvalidDimension` if `a` is not square or `b.length() != a.rows()`; raises `@numeric.SingularMatrix` if $A$ is singular.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[3.0, 1.0], [1.0, 2.0]])
+let x = @blas.solve(a, [9.0, 8.0])
+// x ≈ [2.0, 3.0]
+```
+
+#### `cholesky`
+
+```moonbit
+pub fn cholesky(
+  a : @matrix.Matrix,
+) -> @linalg.CholeskyResult raise @numeric.NumericError
+```
+
+Computes the lower-triangular Cholesky factorization $A = L L^T$ of a symmetric positive-definite matrix using zero-transpose LAPACK `dpotrf_`, falling back to `@linalg.cholesky`.
+
+- **Parameters:** `a` — symmetric positive-definite $n \times n$ matrix.
+- **Returns:** `@linalg.CholeskyResult` containing lower-triangular factor `l`.
+- **Errors:** Raises `@numeric.InvalidDimension` if `a` is not square; raises `@numeric.NotPositiveDefinite` if any leading minor is not positive definite.
+
+```moonbit
+let spd = @matrix.Matrix::from_2d([[4.0, 2.0], [2.0, 5.0]])
+let chol = @blas.cholesky(spd)
+let l = chol.l // [[2.0, 0.0], [1.0, 2.0]]
+```
+
+#### `qr`
+
+```moonbit
+pub fn qr(
+  a : @matrix.Matrix,
+) -> @linalg.QrResult raise @numeric.NumericError
+```
+
+Computes the reduced (economy-size) QR factorization $A = Q R$ for an $m \times n$ matrix ($k = \min(m, n)$, $Q \in \mathbb{R}^{m \times k}$ with orthonormal columns, $R \in \mathbb{R}^{k \times n}$ upper triangular) via LAPACK `dgeqrf_` + `dorgqr_`, falling back to `@linalg.qr`.
+
+- **Parameters:** `a` — arbitrary $m \times n$ matrix.
+- **Returns:** `@linalg.QrResult` with factors `q` and `r`.
+- **Errors:** Propagates `@numeric.NumericError` from `@linalg.qr` on invalid inputs.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+let res = @blas.qr(a)
+// res.q is 3x2, res.r is 2x2
+```
+
+#### `eigh`
+
+```moonbit
+pub fn eigh(
+  a : @matrix.Matrix,
+) -> @linalg.EighResult raise @numeric.NumericError
+```
+
+Computes all eigenvalues and orthonormal eigenvectors of a real symmetric matrix $A V = V \operatorname{diag}(w)$ via divide-and-conquer LAPACK `dsyevd_` (with automatic fallback to `dsyev_`, then Pure MoonBit `@linalg.eigh`). Eigenvalues are returned in ascending order.
+
+- **Parameters:** `a` — real symmetric $n \times n$ matrix.
+- **Returns:** `@linalg.EighResult` with ascending eigenvalues `values` and column eigenvectors `vectors`.
+- **Errors:** Raises `@numeric.InvalidDimension` if `a` is not square.
+
+```moonbit
+let sym = @matrix.Matrix::from_2d([[2.0, 1.0], [1.0, 2.0]])
+let eig = @blas.eigh(sym)
+// eig.values ≈ [1.0, 3.0]
+```
+
+#### `svd`
+
+```moonbit
+pub fn svd(
+  a : @matrix.Matrix,
+) -> @linalg.SvdResult raise @numeric.NumericError
+```
+
+Computes the thin (economy-size) Singular Value Decomposition $A = U \operatorname{diag}(s) V^T$ for an $m \times n$ matrix ($k = \min(m, n)$) via divide-and-conquer LAPACK `dgesdd_` (with automatic fallback to `dgesvd_`, then Pure MoonBit `@linalg.svd`). Singular values `s` are sorted in descending order.
+
+- **Parameters:** `a` — arbitrary $m \times n$ matrix.
+- **Returns:** `@linalg.SvdResult` with `u` ($m \times k$), `s` (length $k$), and `vt` ($k \times n$).
+- **Errors:** Propagates `@numeric.NumericError` from `@linalg.svd` if the fallback fails to converge.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[3.0, 0.0], [0.0, 4.0], [0.0, 0.0]])
+let res = @blas.svd(a)
+// res.s ≈ [4.0, 3.0]
+```

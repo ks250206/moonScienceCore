@@ -1,57 +1,580 @@
 ---
-title: ode — RK4・RK45（イベント検出）・DOP853・硬い系向け BDF
-description: ks250206/moonScienceCore/ode の API リファレンス。固定刻み RK4、3 次エルミートイベント検出付き適応型 Dormand-Prince RK45、高次 Bulirsch-Stoer DOP853、陰解法 BDF1/BDF2 および適応 BDF。
+title: ode — ODE・BVP・Index-1 DAE ソルバ
+description: ks250206/moonScienceCore/ode パッケージの完全 API リファレンス。固定刻み RK4、単一・複数方向指定イベント検出付き適応 Dormand-Prince RK45、高次 Gragg-Bulirsch-Stoer DOP853、固定刻み BDF1/BDF2、可変次数適応 BDF1-BDF5、5 次 L 安定 Radau IIA、4 次 Lobatto IIIA BVP 選点法、可変刻み Index-1 DAE ソルバ。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/ode`
 
-`ode` パッケージは常微分方程式の初期値問題 $\frac{dy}{dt} = f(t, y)$ を非硬い系・超高精度系・硬い（stiff）系のすべてにわたって数値積分します。3 次エルミート補間による高精度ゼロ交差イベント検出（単一・複数・方向指定）にも対応しています。
+`ks250206/moonScienceCore/ode` は、常微分方程式の初期値問題（IVP）$\frac{dy}{dt} = f(t, y)$、2 点境界値問題（BVP）$y'(x) = f(x, y),\; g(y(a), y(b)) = 0$、および陰的 Index-1 代数微分方程式（DAE）$F(t, y, y') = 0$ を統一的に解く数値積分パッケージです。古典的固定刻み陽解法（`rk4`）、FSAL および 3 次エルミート補間ゼロ交差イベント検出を備えた適応 Dormand–Prince 5(4) 法（`rk45`, `rk45_events`）、超高精度 Gragg–Bulirsch–Stoer 外挿法（`dop853`）、硬い（stiff）系向けの陰解法（`bdf`、最大 5 次可変次数 `bdf_adaptive`、Hairer–Wanner 固有値分離を備えた 3 段 5 次 L 安定 `radau`）、適応メッシュ細分化付き 4 次 Lobatto IIIA 選点法（`solve_bvp`）、および可変刻み BDF1/BDF2 DAE ソルバ（`solve_dae`）を提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム概要
+
+### 混合許容誤差ノルムと刻み幅制御
+
+すべての適応型 IVP・DAE ソルバは、成分ごとの混合許容誤差スケールに対して局所誤差ノルムを評価します。
+
+$$
+\text{sc}_i = \text{atol} + \text{rtol} \cdot \max\!\left(\lvert y_i \rvert, \lvert y_{\text{next}, i} \rvert\right), \qquad \lVert e \rVert_{\text{RMS}} = \sqrt{\frac{1}{n} \sum_{i=0}^{n-1} \left(\frac{e_i}{\text{sc}_i}\right)^2}
+$$
+
+$\lVert e \rVert_{\text{RMS}} \le 1$ を満たしたステップを受理します。
+
+### 硬い系・境界値・DAE 向け陰的離散化
+
+- **可変刻み BDF($k$)（`bdf_adaptive`, $1 \le k \le 5$）:** 不等間隔履歴 $\{t_{n+1}, t_n, \dots, t_{n-k+1}\}$ 上の厳密なラグランジュ微分重みを用いて
+  $$
+  y_{n+1} - \sum_{j=0}^{k-1} c_j y_{n-j} - \frac{h}{\alpha_0} f(t_{n+1}, y_{n+1}) = 0
+  $$
+  を前方差分ヤコビアン $J \approx \frac{\partial f}{\partial y}$ とステップ間 LU キャッシュ再利用による修正ニュートン法で解き、ニュートン差分商による局所打ち切り誤差推定で次数（$k \pm 1$）を自動制御します。
+- **Radau IIA5（`radau`）:** 3 段 5 次 L 安定（$R(\infty) = 0$）陰的 Runge–Kutta 法。Hairer–Wanner 固有値分離 $A^{-1} = T \Lambda T^{-1}$ により $3n \times 3n$ ニュートン方程式を実 $n \times n$ LU（$\frac{\gamma}{h} I - J$）1 本と複素 $n \times n$ LU（$\frac{\alpha + i\beta}{h} I - J$）1 本へ分解し、3 次選点予測子と実 LU 再利用の L 安定埋込誤差推定器で高精度積分します。
+- **Lobatto IIIA 選点法（`solve_bvp`）:** 4 次 Simpson–Hermite 選点法。連鎖律による厳密なブロック二重対角疎ヤコビアン（`@sparse.sparse_lu`）、凍結 LU 簡易ニュートン法＋バックトラッキング直線探索、および 1/4 点 3 次エルミート残差に基づく最大 4 回の適応中点メッシュ細分化を行います。
+- **Index-1 DAE（`solve_dae`）:** $F(t, y, y') = 0$ に対し $y'_{n+1} = \alpha y_{n+1} + \beta$ とおく可変刻み BDF1/BDF2 法。2 次エルミート予測子、$\frac{\partial F}{\partial y} + \alpha \frac{\partial F}{\partial y'}$ の LU キャッシュ再利用修正ニュートン法、予測子・修正子差分商による局所誤差制御を採用しています。
 
 ## クイックスタート
 
 ```moonbit
-fn ode_example() -> Unit raise @numeric.NumericError {
-  // 調和振動子: y[0] がゼロ交差する t = pi/2 でイベント停止
+fn ode_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. 調和振動子: 下降ゼロ交差で停止する方向指定イベント検出
   let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
-  let sol = @ode.rk45(
+  let ev = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true)
+  let (sol_ev, hits) = @ode.rk45_events(
     osc,
     [1.0, 0.0],
     0.0,
-    @numeric.PI,
+    10.0,
+    [ev],
     rtol=1.0e-9,
-    event=fn(_t, y) { y[0] },
-    terminal_event=true,
+    atol=1.0e-12,
   )
-  // 硬い ODE を陰解法 BDF で安定積分
+
+  // 2. 硬い緩和 ODE を 5 次 L 安定 Radau IIA で積分
   let stiff = fn(t : Double, y : Array[Double]) {
     [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
   }
-  let s_bdf = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.02)
-  println("event_t = \{sol.event_t}, stiff y(1) = \{s_bdf.y[s_bdf.y.length() - 1][0]}")
+  let sol_radau = @ode.radau(stiff, [1.0], 0.0, 1.0, rtol=1.0e-8, atol=1.0e-10)
+
+  // 3. 2 点境界値問題: y'' + y = 0, y(0) = 0, y(pi/2) = 1 => y(x) = sin(x)
+  let f_bvp = fn(_x : Double, y : Array[Double]) { [y[1], -y[0]] }
+  let bc = fn(ya : Array[Double], yb : Array[Double]) { [ya[0], yb[0] - 1.0] }
+  let x_mesh = @numeric.linspace(0.0, 0.5 * @numeric.PI, 11)
+  let y_init = x_mesh.map(fn(_) { [0.0, 1.0] })
+  let bvp = @ode.solve_bvp(f_bvp, bc, x_mesh, y_init, tol=1.0e-7)
+
+  println(
+    "hit t = \{hits[0].t}, radau y(1) = \{sol_radau.y[sol_radau.y.length() - 1][0]}, bvp ok = \{bvp.success}",
+  )
+  ignore(sol_ev)
 }
 ```
 
-## ソルバ一覧
+---
 
-| ソルバ | 手法・適用対象 |
-| --- | --- |
-| `rk4(f, y0, t0, t1, dt)` | 古典的 4 次固定刻み Runge–Kutta 法。 |
-| `rk45` / `rk45_events` | FSAL 付き適応型 Dormand–Prince 5(4) 法。単一イベントおよび複数・方向指定（`EventSpec`）の 3 次エルミートゼロ交差検出に対応。 |
-| `dop853(f, y0, t0, t1, rtol?, atol?, max_steps?)` | 厳密誤差要求（$\sim 10^{-12}$）向けの高次適応 Gragg–Bulirsch–Stoer 外挿法（最大 12 次）。 |
-| `bdf` / `bdf_adaptive` | 固定刻み BDF1/BDF2 および可変刻み・**適応次数 BDF1〜BDF5**（`max_order? = 5`）。厳密可変刻みラグランジュ微分重み・修正 Newton ヤコビアン再利用・差分商 LTE/次数制御により硬い多重スケール系を高効率積分。 |
+## 定数・エラー型
+
+このパッケージ独自の定数やエラー型はありません。エラーを送出し得る関数はすべて `@numeric.NumericError` を送出します。
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `ode` での発生条件 |
+| :--- | :--- |
+| `InvalidInput(String)` | 非正の刻み幅 `dt <= 0.0`、区間不正 `t1 < t0`（`rk4`, `rk45`, `rk45_events`, `dop853`, `bdf`, `bdf_adaptive`）、非正の `rtol`/`atol`、`max_order` が `1..=5` 範囲外、または `solve_bvp` の `x_mesh` が狭義単調増加でない場合。 |
+| `InvalidDimension(String)` | `radau` で `y0` が空、`solve_dae` で `(y0, yp0)` が空または長さ不一致、`solve_bvp` で節点数 2 未満・`y_init` 長さ不一致・空状態ベクトル・`bc` 残差次元不一致の場合。 |
+| `OutOfRange(String)` | `radau` で `rtol <= 0.0` または `atol <= 0.0` の場合。 |
+| `SingularMatrix(String)` | ニュートン反復ヤコビアンが特異となった際に、密 LU（`bdf` 内の `@linalg.lu`）または疎 LU（`solve_bvp` 内の `@sparse.sparse_lu`）から伝播します。 |
+
+<Aside type="note">
+適応型ソルバが `max_steps` に到達したか、刻み幅が下限（`1.0e-15`）を下回った場合、例外は送出せず途中までの軌跡を `success: false` として返します。実運用では必ず `sol.success` を確認してください。
+</Aside>
 
 ---
 
-## Radau IIA・2 点境界値問題（BVP）・代数微分方程式（DAE）（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | アルゴリズム・戻り値 |
-| --- | --- |
-| `radau(f, y0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | 3 段 5 次 L 安定 Radau IIA 陰的 Runge–Kutta（Hairer–Wanner 埋込誤差制御）→ `OdeSolution` |
-| `solve_bvp(f, bc, x_mesh, y_init, tol?, max_nodes?, max_iter?)` | 4 次 Lobatto IIIA 選点法＋ブロック疎行列 `sparse_lu_solve` ニュートン法＋適応メッシュ細分化 → `BvpSolution` |
-| `solve_dae(residual_fn, y0, yp0, t0, t1, rtol?, atol?, h_init?, max_steps?)` | 可変刻み陰的 BDF1/BDF2 による index-1 DAE $F(t, y, y') = 0$ ソルバ → `DaeSolution` |
+### `OdeSolution`
+
+`rk4`、`rk45`、`rk45_events`、`dop853`、`bdf`、`bdf_adaptive`、`radau` が返す解軌跡と診断情報です。
+
+```moonbit
+#derive(Debug)
+pub struct OdeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  n_fev : Int
+  n_steps : Int
+  event_t : Double?
+  event_y : Array[Double]?
+  success : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `t` | `Array[Double]` | `t0` から `t1`（または終端イベント時刻）までの単調な出力時刻配列。 |
+| `y` | `Array[Array[Double]]` | 各時刻 `t[k]` に対応する状態ベクトル `y[k]`。 |
+| `n_fev` | `Int` | 右辺関数 $f(t, y)$ の総評価回数（陰解法における有限差分ヤコビアン列評価を含む）。 |
+| `n_steps` | `Int` | 受理された時間ステップ数。 |
+| `event_t` | `Double?` | `rk45` で最初に検出されたイベント時刻、または `rk45_events` で停止した終端イベント時刻。未検出時は `None`。 |
+| `event_y` | `Array[Double]?` | `event_t` における 3 次エルミート補間状態ベクトル。`event_t` が `None` のときは `None`。 |
+| `success` | `Bool` | 終端時刻 `t1` に到達または終端イベントで正常停止した場合 `true`、`max_steps` 超過・刻み幅アンダーフロー時は `false`。 |
+
+### `EventSpec`
+
+`rk45_events` に渡す方向指定ゼロ交差イベント仕様です。
+
+```moonbit
+pub struct EventSpec {
+  func : (Double, Array[Double]) -> Double
+  direction : Int
+  terminal : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `func` | `(Double, Array[Double]) -> Double` | ゼロ交差 $g(t, y(t)) = 0$ を監視するスカラーイベント関数。各受理ステップ内でオンライン評価されます。 |
+| `direction` | `Int` | 交差方向フィルタ。`< 0`（例: `-1`）は下降交差（$g_0 > 0 \ge g_1$）、`> 0`（例: `+1`）は上昇交差（$g_0 < 0 \le g_1$）、`0` は両方向を検出します。 |
+| `terminal` | `Bool` | `true` の場合、そのステップ内の最も早い終端イベント時刻で積分を即座に打ち切り、`(event_t, event_y)` を `OdeSolution` 末尾に追加します。 |
+
+### `EventHit`
+
+`rk45_events` が返す個々のイベント検出記録です。
+
+```moonbit
+#derive(Debug)
+pub struct EventHit {
+  event_index : Int
+  t : Double
+  y : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `event_index` | `Int` | 発火した `EventSpec` の `events` 配列内 0 始まりインデックス。 |
+| `t` | `Double` | 3 次エルミート密出力上で二分法（40 回）により精密化されたイベント時刻。 |
+| `y` | `Array[Double]` | 時刻 `t` における 3 次エルミート補間状態ベクトル。 |
+
+### `BvpSolution`
+
+2 点境界値問題ソルバ `solve_bvp` の結果構造体です。
+
+```moonbit
+#derive(Debug)
+pub struct BvpSolution {
+  x : Array[Double]
+  y : Array[Array[Double]]
+  max_residual : Double
+  n_iter : Int
+  success : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 最終（適応細分化後を含む）狭義単調増加メッシュ節点配列 $[x_0, x_{m-1}]$。 |
+| `y` | `Array[Array[Double]]` | 各節点 `x[k]` における解ベクトル `y[k]`。 |
+| `max_residual` | `Double` | 全区間の 1/4 点選点残差および境界条件残差の最大値。 |
+| `n_iter` | `Int` | 全メッシュ細分化ラウンドを通じた減衰ニュートン総反復回数。 |
+| `success` | `Bool` | `max_residual <= tol` を満たした場合 `true`。 |
+
+### `DaeSolution`
+
+陰的 Index-1 DAE ソルバ `solve_dae` の結果構造体です。
+
+```moonbit
+#derive(Debug)
+pub struct DaeSolution {
+  t : Array[Double]
+  y : Array[Array[Double]]
+  yp : Array[Array[Double]]
+  n_steps : Int
+  success : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `t` | `Array[Double]` | `t0` から `t1` までの出力時刻配列（順方向 `t1 > t0`・逆方向 `t1 < t0` 両対応）。 |
+| `y` | `Array[Array[Double]]` | 各受理ステップでの状態ベクトル $y(t_k)$。 |
+| `yp` | `Array[Array[Double]]` | 各受理ステップでの整合時間微分ベクトル $y'(t_k)$。 |
+| `n_steps` | `Int` | 受理された BDF1/BDF2 ステップ総数。 |
+| `success` | `Bool` | 終端時刻 `t1` に許容誤差内で到達した場合 `true`。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### イベント仕様の構築
+
+#### `EventSpec::new`
+
+```moonbit
+pub fn EventSpec::new(
+  func : (Double, Array[Double]) -> Double,
+  direction? : Int = 0,
+  terminal? : Bool = false,
+) -> EventSpec
+```
+
+`rk45_events` 用の `EventSpec` を生成します。
+
+- **引数:**
+  - `func`: ゼロ交差を検出するイベント関数 $g(t, y)$。
+  - `direction` *（既定値 `0`）*: `0` で両方向、`+1`（`> 0`）で上昇交差（$g: - \to +$）、`-1`（`< 0`）で下降交差（$g: + \to -$）。
+  - `terminal` *（既定値 `false`）*: `true` で検出時に積分を終了。
+- **戻り値:** 生成された `EventSpec`。
+
+```moonbit
+let apex = @ode.EventSpec::new(fn(_t, y) { y[1] }, direction=-1, terminal=false)
+let impact = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true)
+```
+
+---
+
+### 陽的・非硬い系向け IVP ソルバ
+
+#### `rk4`
+
+```moonbit
+pub fn rk4(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  dt : Double,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+古典的 4 次固定刻み Runge–Kutta 法（1 ステップあたり右辺評価 4 回）で $[t_0, t_1]$ 上の $y' = f(t, y)$ を積分します。最終ステップは `t1 - t` に自動クランプされ、厳密に `t1` で終了します。
+
+- **引数:**
+  - `f`: 右辺関数 $(t, y) \mapsto f(t, y)$。
+  - `y0`: 時刻 `t0` の初期状態ベクトル。
+  - `t0`, `t1`: 積分区間（`t1 >= t0`）。
+  - `dt`: 正の固定刻み幅（`dt > 0.0`）。
+- **戻り値:** `OdeSolution`（`success: true`, `event_t: None`, `event_y: None`）。
+- **送出エラー:** `dt <= 0.0` または `t1 < t0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let decay = fn(_t : Double, y : Array[Double]) { [-y[0]] }
+let sol = @ode.rk4(decay, [1.0], 0.0, 1.0, 0.01)
+```
+
+#### `rk45`
+
+```moonbit
+pub fn rk45(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-7,
+  atol? : Double = 1.0e-10,
+  max_steps? : Int = 10000,
+  event? : (Double, Array[Double]) -> Double,
+  terminal_event? : Bool = true,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+FSAL（First Same As Last、受理ステップあたり 6 回の右辺評価）を備えた適応型 Dormand–Prince 5(4) 法です。任意の単一イベント関数 `event` が受理ステップ $[t, t+h]$ で符号反転した際、`(y, k1, y_next, k7)` から構成する 3 次エルミート補間上で 40 回の二分法を実行して交差時刻と状態を高精度に特定します。
+
+- **引数:**
+  - `f`, `y0`, `t0`, `t1`: ODE 右辺・初期状態・順方向積分区間（`t1 >= t0`）。
+  - `rtol` *（既定値 `1.0e-7`）*, `atol` *（既定値 `1.0e-10`）*: 相対・絶対誤差許容値（`> 0.0`）。
+  - `max_steps` *（既定値 `10000`）*: 最大受理ステップ数。
+  - `event` *（省略可能）*: スカラーイベント関数 $g(t, y)$。最初に検出されたゼロ交差のみが `event_t` / `event_y` に記録されます。
+  - `terminal_event` *（既定値 `true`）*: `true` のときイベント検出で積分を終了し、`(event_t, event_y)` を軌跡末尾に追加します。
+- **戻り値:** `OdeSolution`。
+- **送出エラー:** `t1 < t0`、`rtol <= 0.0`、または `atol <= 0.0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+let sol = @ode.rk45(
+  osc,
+  [1.0, 0.0],
+  0.0,
+  @numeric.PI,
+  rtol=1.0e-9,
+  atol=1.0e-12,
+  event=fn(_t, y) { y[0] },
+  terminal_event=true,
+)
+```
+
+#### `rk45_events`
+
+```moonbit
+pub fn rk45_events(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  events : Array[EventSpec],
+  rtol? : Double = 1.0e-7,
+  atol? : Double = 1.0e-10,
+  max_steps? : Int = 10000,
+) -> (OdeSolution, Array[EventHit]) raise @numeric.NumericError
+```
+
+複数の方向指定 `EventSpec` を積分ループ内で**オンライン**検査する適応型 Dormand–Prince 5(4) ソルバです。同一ステップ内で複数のイベントが交差した場合は正規化ステップ位置 $s^* \in [0, 1]$ 昇順（同値は `event_index` 昇順）に整列し、`terminal: true` のイベントが出現した時点で即座に停止して同ステップ内のそれ以降の交差は記録しません。`events` が空の場合は `rk45` へ委譲します。
+
+- **引数:**
+  - `f`, `y0`, `t0`, `t1`: ODE 右辺・初期状態・順方向区間（`t1 >= t0`）。
+  - `events`: `EventSpec` の配列。
+  - `rtol` *（既定値 `1.0e-7`）*, `atol` *（既定値 `1.0e-10`）*, `max_steps` *（既定値 `10000`）*: 誤差制御および最大ステップ数。
+- **戻り値:** `(solution, hits)` タプル。`hits` には発火した全 `EventHit` が時系列順に格納されます。
+- **送出エラー:** `t1 < t0`、`rtol <= 0.0`、または `atol <= 0.0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+// 重力下放物運動 y'' = -9.81: 最高点（非終端）と着地（終端）を同時検出
+let proj = fn(_t : Double, y : Array[Double]) { [y[1], -9.81] }
+let events = [
+  @ode.EventSpec::new(fn(_t, y) { y[1] }, direction=-1, terminal=false),
+  @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true),
+]
+let (sol, hits) = @ode.rk45_events(proj, [0.0, 10.0], 0.0, 5.0, events)
+```
+
+#### `dop853`
+
+```moonbit
+pub fn dop853(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-11,
+  atol? : Double = 1.0e-13,
+  max_steps? : Int = 5000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+滑らかな非硬い系で厳密な精度（$\sim 10^{-11}$〜$10^{-13}$）を要求する問題向けの高次適応 Gragg–Bulirsch–Stoer リチャードソン外挿ソルバです。偶数部分割列 `[2, 4, 6, 8, 10, 12, 14]` 上の修正中点法と事前確保ネヴィル多項式外挿表（最大 12 次）を使用します。
+
+- **引数:**
+  - `f`, `y0`, `t0`, `t1`: 滑らかな ODE 系・初期状態・順方向区間（`t1 >= t0`）。
+  - `rtol` *（既定値 `1.0e-11`）*, `atol` *（既定値 `1.0e-13`）*: 厳密誤差許容値。
+  - `max_steps` *（既定値 `5000`）*: 最大マクロステップ数。
+- **戻り値:** `OdeSolution`。
+- **送出エラー:** `t1 < t0`、`rtol <= 0.0`、または `atol <= 0.0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let osc = fn(_t : Double, y : Array[Double]) { [y[1], -y[0]] }
+let sol = @ode.dop853(osc, [1.0, 0.0], 0.0, @numeric.TAU, rtol=1.0e-12, atol=1.0e-14)
+```
+
+---
+
+### 陰的・硬い系向け IVP ソルバ
+
+#### `bdf`
+
+```moonbit
+pub fn bdf(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  dt? : Double,
+  tol? : Double = 1.0e-9,
+  max_steps? : Int = 20000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+第 1 ステップに BDF1（後退オイラー）、第 2 ステップ以降に可変比 BDF2（最終クランプステップにも対応）を用いる固定刻み陰的硬い系ソルバです。陰的非線形方程式 $z - c - \beta h f(t_{n+1}, z) = 0$ を、前方差分ヤコビアンおよびステップ間 LU キャッシュ再利用による修正ニュートン法（各ステップ最大 12 反復）で解きます。
+
+- **引数:**
+  - `f`, `y0`, `t0`, `t1`: 硬い ODE 系・初期状態・順方向区間（`t1 >= t0`）。
+  - `dt` *（省略可能）*: 刻み幅。省略時は `(t1 - t0) / 200.0`（`> 0.0` が必須）。
+  - `tol` *（既定値 `1.0e-9`）*: ニュートン残差および更新ベクトルのユークリッドノルム収束判定値。
+  - `max_steps` *（既定値 `20000`）*: 最大ステップ数。
+- **戻り値:** `OdeSolution`。
+- **送出エラー:** `t1 < t0` または実効刻み幅 `<= 0.0` で `@numeric.InvalidInput`、反復行列 $I - \beta h J$ が特異なとき `@numeric.SingularMatrix`。
+
+```moonbit
+let stiff = fn(t : Double, y : Array[Double]) {
+  [-1000.0 * (y[0] - @math.cos(t)) - @math.sin(t)]
+}
+let sol = @ode.bdf(stiff, [1.0], 0.0, 1.0, dt=0.01)
+```
+
+#### `bdf_adaptive`
+
+```moonbit
+pub fn bdf_adaptive(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-5,
+  atol? : Double = 1.0e-8,
+  h_init? : Double,
+  max_order? : Int = 5,
+  max_steps? : Int = 10000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+可変刻み・可変次数（BDF1〜BDF5）の適応型陰的硬い系ソルバです。第 1 ステップは刻み半減検証付き BDF1 で起動し、以降は厳密な可変刻みラグランジュ微分重み・ラグランジュ多項式予測子・LU キャッシュ再利用修正ニュートン法・差分商による次数昇降判定を用いて刻み幅 $h$ と次数 $k \in \{1, \dots, \text{max\_order}\}$ を自動最適化します。
+
+- **引数:**
+  - `f`, `y0`, `t0`, `t1`: 硬い ODE 系・初期状態・順方向区間（`t1 >= t0`）。
+  - `rtol` *（既定値 `1.0e-5`）*, `atol` *（既定値 `1.0e-8`）*: 混合誤差許容値（`> 0.0`）。
+  - `h_init` *（省略可能）*: 初期刻み幅。省略時は $\min(10^{-4}(t_1 - t_0), 10^{-3})$。
+  - `max_order` *（既定値 `5`）*: 最大 BDF 次数（`1..=5`）。振動を伴う硬い系で厳密な A 安定性が必要な場合は `2` を指定できます。
+  - `max_steps` *（既定値 `10000`）*: 最大受理ステップ数。
+- **戻り値:** `OdeSolution`。
+- **送出エラー:** `t1 < t0`、`rtol <= 0.0`、`atol <= 0.0`、または `max_order` が `1..=5` 範囲外のとき `@numeric.InvalidInput`。
+
+```moonbit
+// Robertson 化学反応速度論ベンチマーク（硬さ比 ~ 1e9）
+let robertson = fn(_t : Double, y : Array[Double]) {
+  [
+    -0.04 * y[0] + 1.0e4 * y[1] * y[2],
+    0.04 * y[0] - 1.0e4 * y[1] * y[2] - 3.0e7 * y[1] * y[1],
+    3.0e7 * y[1] * y[1],
+  ]
+}
+let sol = @ode.bdf_adaptive(
+  robertson,
+  [1.0, 0.0, 0.0],
+  0.0,
+  100.0,
+  rtol=1.0e-5,
+  atol=1.0e-8,
+  max_order=5,
+)
+```
+
+#### `radau`
+
+```moonbit
+pub fn radau(
+  f : (Double, Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-6,
+  atol? : Double = 1.0e-9,
+  h_init? : Double,
+  max_steps? : Int = 5000,
+) -> OdeSolution raise @numeric.NumericError
+```
+
+3 段 5 次 L 安定 Radau IIA 陰的 Runge–Kutta ソルバです。高次 BDF が A 安定性を失う極度に硬い系や振動的な硬い系に適しています。順方向（`t1 > t0`）・逆方向（`t1 < t0`）の両積分に対応します。Hairer–Wanner 固有値分離（実 $n \times n$ LU 1 本＋複素 $n \times n$ LU 1 本）、3 次選点段予測子、LU 再利用を最大化する刻み幅保持、および実 LU を再利用する L 安定埋込誤差推定器を実装しています。
+
+- **引数:**
+  - `f`, `y0`: ODE 系と空でない初期状態ベクトル。
+  - `t0`, `t1`: 開始時刻と終了時刻（順・逆方向対応）。
+  - `rtol` *（既定値 `1.0e-6`）*, `atol` *（既定値 `1.0e-9`）*: 混合誤差許容値（`> 0.0`）。
+  - `h_init` *（省略可能）*: 初期刻み幅の大きさ。省略時は $\lVert y_0 \rVert / \lVert f(t_0, y_0) \rVert$ から自動推定します。
+  - `max_steps` *（既定値 `5000`）*: 最大受理ステップ数。
+- **戻り値:** `OdeSolution`。
+- **送出エラー:** `y0` が空で `@numeric.InvalidDimension`、`rtol <= 0.0` または `atol <= 0.0` で `@numeric.OutOfRange`。
+
+```moonbit
+let vdp_stiff = fn(_t : Double, y : Array[Double]) {
+  [y[1], 1000.0 * (1.0 - y[0] * y[0]) * y[1] - y[0]]
+}
+let sol = @ode.radau(vdp_stiff, [2.0, 0.0], 0.0, 10.0, rtol=1.0e-6, atol=1.0e-9)
+```
+
+---
+
+### 2 点境界値問題（BVP）・Index-1 DAE ソルバ
+
+#### `solve_bvp`
+
+```moonbit
+pub fn solve_bvp(
+  f : (Double, Array[Double]) -> Array[Double],
+  bc : (Array[Double], Array[Double]) -> Array[Double],
+  x_mesh : Array[Double],
+  y_init : Array[Array[Double]],
+  tol? : Double = 1.0e-6,
+  max_nodes? : Int = 400,
+  max_iter? : Int = 30,
+) -> BvpSolution raise @numeric.NumericError
+```
+
+$[x_0, x_{m-1}]$ 上の非線形 2 点境界値問題 $y'(x) = f(x, y),\; \text{bc}(y(x_0), y(x_{m-1})) = 0$ を 4 次 Lobatto IIIA（Simpson–Hermite）選点法で解きます。厳密な連鎖律によるブロック二重対角疎ヤコビアンを `@sparse.CsrMatrix` に組み上げ、凍結 LU 再利用＋バックトラッキング直線探索付き減衰ニュートン法（`@sparse.sparse_lu`）で解き、1/4 点 3 次エルミート残差が `tol` を超える区間へ最大 4 ラウンドの適応中点細分化を適用します。
+
+- **引数:**
+  - `f`: $n$ 次元 1 階 ODE 系 $(x, y) \mapsto f(x, y)$。
+  - `bc`: 長さ $n$ の境界残差関数 `(ya, yb) -> Array[Double]`（`bc(ya, yb) == 0` を解く）。
+  - `x_mesh`: 長さ $m \ge 2$ の狭義単調増加な初期メッシュ節点配列。
+  - `y_init`: 各節点 `x_mesh[k]` における長さ $n$ の初期推定ベクトル `y_init[k]`。
+  - `tol` *（既定値 `1.0e-6`）*: 目標最大スケール化選点残差。
+  - `max_nodes` *（既定値 `400`）*: 適応細分化で許容する最大節点数。
+  - `max_iter` *（既定値 `30`）*: 各細分化ラウンドあたりの最大減衰ニュートン反復数。
+- **戻り値:** `BvpSolution`。
+- **送出エラー:** 節点数 2 未満・`y_init` 長さ不一致・状態次元 0・`bc` 残差長不一致で `@numeric.InvalidDimension`、`x_mesh` が狭義単調増加でないとき `@numeric.InvalidInput`、疎ヤコビアン特異時に `@numeric.SingularMatrix`。
+
+```moonbit
+// Bratu 問題: y'' + exp(y) = 0, y(0) = 0, y(1) = 0
+let f_bratu = fn(_x : Double, y : Array[Double]) { [y[1], -@math.exp(y[0])] }
+let bc_bratu = fn(ya : Array[Double], yb : Array[Double]) { [ya[0], yb[0]] }
+let xm = @numeric.linspace(0.0, 1.0, 11)
+let yi = xm.map(fn(_) { [0.1, 0.0] })
+let res = @ode.solve_bvp(f_bratu, bc_bratu, xm, yi, tol=1.0e-7)
+```
+
+#### `solve_dae`
+
+```moonbit
+pub fn solve_dae(
+  residual_fn : (Double, Array[Double], Array[Double]) -> Array[Double],
+  y0 : Array[Double],
+  yp0 : Array[Double],
+  t0 : Double,
+  t1 : Double,
+  rtol? : Double = 1.0e-6,
+  atol? : Double = 1.0e-9,
+  h_init? : Double,
+  max_steps? : Int = 5000,
+) -> DaeSolution raise @numeric.NumericError
+```
+
+整合初期条件 $F(t_0, y_0, y'_0) \approx 0$ を満たす `(y0, yp0)` から陰的 Index-1 DAE 系 $F(t, y, y') = 0$ を `t0` から `t1`（順・逆方向対応）へ積分します。第 1 ステップに BDF1、第 2 ステップ以降に可変刻み BDF2 を用い、2 次エルミート予測子、$\frac{\partial F}{\partial y} + \alpha \frac{\partial F}{\partial y'}$ に対する LU キャッシュ再利用修正ニュートン法、および予測子・修正子差分商による局所打ち切り誤差制御を行います。
+
+- **引数:**
+  - `residual_fn`: 長さ $n$ の陰的残差関数 $(t, y, y') \mapsto F(t, y, y')$。
+  - `y0`, `yp0`: 同じ正の長さ $n$ を持つ整合初期状態および初期時間微分ベクトル。
+  - `t0`, `t1`: 開始時刻と終了時刻（順・逆方向対応）。
+  - `rtol` *（既定値 `1.0e-6`）*, `atol` *（既定値 `1.0e-9`）*: 混合誤差許容値。
+  - `h_init` *（省略可能）*: 初期刻み幅の大きさ。省略時は $\min(0.01 \lvert t_1 - t_0 \rvert, 10^{-3})$。
+  - `max_steps` *（既定値 `5000`）*: 最大受理ステップ数。
+- **戻り値:** `DaeSolution`。
+- **送出エラー:** `y0` が空または `yp0.length() != y0.length()` のとき `@numeric.InvalidDimension`。
+
+```moonbit
+// Index-1 DAE: y0' = -y0, y1 - y0^2 = 0（整合初期値: y0 = [1, 1], yp0 = [-1, -2]）
+let dae_res = fn(_t : Double, y : Array[Double], yp : Array[Double]) {
+  [yp[0] + y[0], y[1] - y[0] * y[0]]
+}
+let sol = @ode.solve_dae(dae_res, [1.0, 1.0], [-1.0, -2.0], 0.0, 2.0, rtol=1.0e-7)
+```

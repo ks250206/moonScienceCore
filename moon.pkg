@@ -28,6 +28,7 @@ import {
   "ks250206/moonScienceCore/blas",
   "ks250206/moonScienceCore/graph",
   "ks250206/moonScienceCore/io",
+  "ks250206/moonScienceCore/control",
   "moonbitlang/core/math",
   "moonbitlang/core/bench",
 } for "test"

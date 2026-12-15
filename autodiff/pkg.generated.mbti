@@ -5,6 +5,7 @@ import {
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
   "ks250206/moonScienceCore/sparse",
+  "ks250206/moonScienceCore/tensor",
   "moonbitlang/core/debug",
 }
 
@@ -24,6 +25,10 @@ pub fn jvp((Array[Dual]) -> Array[Dual], Array[Double], Array[Double]) -> (Array
 pub fn reverse_gradient((Tape, Array[Var]) -> Var, Array[Double]) -> (Double, Array[Double])
 
 pub fn sparse_jacobian((Array[Dual]) -> Array[Dual], Array[Double], Array[Array[Int32]]) -> (Array[Double], @sparse.CsrMatrix) raise @numeric.NumericError
+
+pub fn tensor_value_and_grad((TensorTape, Array[TensorVar]) -> TensorVar raise @numeric.NumericError, Array[@tensor.Tensor]) -> (Double, Array[@tensor.Tensor]) raise @numeric.NumericError
+
+pub fn unbroadcast(@tensor.Tensor, Array[Int32]) -> @tensor.Tensor raise @numeric.NumericError
 
 pub fn vjp((Tape, Array[Var]) -> Array[Var], Array[Double], Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
@@ -71,6 +76,60 @@ pub fn Tape::sin(Self, Var) -> Var
 pub fn Tape::sqrt(Self, Var) -> Var
 pub fn Tape::sub(Self, Var, Var) -> Var
 pub fn Tape::variable(Self, Double) -> Var
+
+pub struct TensorTape {
+  // private fields
+}
+pub fn TensorTape::add(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::avg_pool2d(Self, TensorVar, Int32, stride? : Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::backward(Self, TensorVar) -> Array[@tensor.Tensor] raise @numeric.NumericError
+pub fn TensorTape::const_tensor(Self, @tensor.Tensor) -> TensorVar
+pub fn TensorTape::conv1d(Self, TensorVar, TensorVar, bias? : TensorVar, stride? : Int32, padding? : Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::conv2d(Self, TensorVar, TensorVar, bias? : TensorVar, stride? : Int32, padding? : Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::cos(Self, TensorVar) -> TensorVar
+pub fn TensorTape::cross_entropy_loss(Self, TensorVar, Array[Int32]) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::div(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::exp(Self, TensorVar) -> TensorVar
+pub fn TensorTape::gelu(Self, TensorVar) -> TensorVar
+pub fn TensorTape::grad(Array[@tensor.Tensor], TensorVar) -> @tensor.Tensor raise @numeric.NumericError
+pub fn TensorTape::huber_loss(Self, TensorVar, TensorVar, delta? : Double) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::layer_norm(Self, TensorVar, Int32, eps? : Double) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::leaky_relu(Self, TensorVar, alpha? : Double) -> TensorVar
+pub fn TensorTape::ln(Self, TensorVar) -> TensorVar
+pub fn TensorTape::log_softmax(Self, TensorVar, Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::matmul(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::max_pool2d(Self, TensorVar, Int32, stride? : Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean(Self, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean_axis(Self, TensorVar, Int32, keepdims? : Bool) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mse_loss(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mul(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::neg(Self, TensorVar) -> TensorVar
+pub fn TensorTape::new() -> Self
+pub fn TensorTape::pow_const(Self, TensorVar, Double) -> TensorVar
+pub fn TensorTape::relu(Self, TensorVar) -> TensorVar
+pub fn TensorTape::reshape(Self, TensorVar, Array[Int32]) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::scale(Self, TensorVar, Double) -> TensorVar
+pub fn TensorTape::sigmoid(Self, TensorVar) -> TensorVar
+pub fn TensorTape::silu(Self, TensorVar) -> TensorVar
+pub fn TensorTape::sin(Self, TensorVar) -> TensorVar
+pub fn TensorTape::softmax(Self, TensorVar, Int32) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::softplus(Self, TensorVar, beta? : Double) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sqrt(Self, TensorVar) -> TensorVar
+pub fn TensorTape::sub(Self, TensorVar, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sum(Self, TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sum_axis(Self, TensorVar, Int32, keepdims? : Bool) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::tanh(Self, TensorVar) -> TensorVar
+pub fn TensorTape::transpose(Self, TensorVar, axes? : Array[Int32]) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::variable(Self, @tensor.Tensor) -> TensorVar
+
+#derive(Eq, @debug.Debug)
+pub struct TensorVar {
+  id : Int32
+  value : @tensor.Tensor
+  // private fields
+}
+pub fn TensorVar::shape(Self) -> Array[Int32]
+pub fn TensorVar::val(Self) -> @tensor.Tensor
 
 #derive(Eq, @debug.Debug)
 pub struct Var {

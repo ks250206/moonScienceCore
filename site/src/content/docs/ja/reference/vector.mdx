@@ -1,40 +1,433 @@
 ---
-title: vector — Vec2・Vec3・密ベクトル
-description: ks250206/moonScienceCore/vector の API リファレンス。結晶・回折向けの軽量 Vec2/Vec3 と、連続メモリ FixedArray[Double] ベースの密ベクトル Vector。
+title: vector — Vec2・Vec3・密 N 次元ベクトル
+description: ks250206/moonScienceCore/vector パッケージの完全 API リファレンス。2D/3D 幾何ベクトル Vec2/Vec3 と連続 FixedArray 密ベクトル Vector、BLAS-1 AXPY、Neumaier 補正和・内積、オーバーフロー安全ノルム。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/vector`
 
-`vector` パッケージは、結晶格子・逆格子・3D 幾何向けの軽量値型 `Vec2` / `Vec3` と、連続メモリ `FixedArray[Double]` 上に確保される汎用 $N$ 次元密ベクトル `Vector` を提供します。
+`ks250206/moonScienceCore/vector` は、用途に応じて使い分けられる 3 種類のユークリッドベクトル型を提供します。
+- **`Vec2` / `Vec3`**: 演算子オーバーロード（`+`, `-`, 単項 `-`）を備えた軽量な固定次元ベクトル。2D/3D 幾何・結晶学・回折計算・空間変換に最適です。
+- **`Vector`**: 連続 `FixedArray[Double]` ベースの任意次元密ベクトル。BLAS-1 のインプレース演算（`scale_in_place`・`axpy_in_place`）、Neumaier 補正 `dot`・`sum`、およびスケーリング付きオーバーフロー安全な L2 ノルム（`norm_l2`）を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム概要
+
+- **オーバーフロー安全なユークリッドノルム:**
+  - `Vec2::norm` は `@math.hypot(x, y)`、`Vec3::norm` はネストした `@math.hypot(@math.hypot(x, y), z)` を使用します。
+  - `Vector::norm_l2` は LAPACK `dnrm2` と同等の動的リスケーリング法（$\|x\|_2 = s\sqrt{\sum_i (x_i/s)^2}$）を採用し、$10^{200}$ 近傍のオーバーフローと $10^{-200}$ 近傍のアンダーフローを防止します。
+- **高精度 3D 夾角計算:** `Vec3::angle(u, v)` は
+  $$
+  \theta = \operatorname{atan2}\!\left(\|u \times v\|,\; u \cdot v\right) \in [0, \pi]
+  $$
+  を用いており、$\theta \approx 0$ や $\theta \approx \pi$ における $\arccos$ 特有の桁落ちを回避します。
+- **補正付きリダクション:** `Vector::dot`・`Vector::sum` は Neumaier 補正和により大規模ベクトルの丸め誤差蓄積を抑制します。
+- **明示的なアロケーション制御:** `Vector` は関数型の非破壊更新（`with_set`・`scale`・`add`・`sub`）とゼロアロケーションのインプレース更新（`set_in_place`・`scale_in_place`・`axpy_in_place`）を明確に分離しています。
 
 ## クイックスタート
 
 ```moonbit
-fn vector_example() -> Unit raise @numeric.NumericError {
-  let a = @vector.Vec3::new(1.0, 0.0, 0.0)
-  let b = @vector.Vec3::new(0.0, 1.0, 0.0)
-  let c = a.cross(b) // (0, 0, 1)
-  let angle = a.angle(b) // pi / 2
+fn vector_demo() -> Unit raise @numeric.NumericError {
+  // 1. Vec3 による 3D ベクトル計算
+  let a = @vector.Vec3::new(1.0, 2.0, 3.0)
+  let b = @vector.Vec3::new(0.0, 1.0, -1.0)
+  let n = a.cross(b).normalize()
+  let theta = a.angle(b)
 
-  let v = @vector.Vector::new([3.0, -4.0, 0.0])
-  let u = v.copy()
-  u.axpy_in_place(2.0, @vector.Vector::ones(3))
-  println("|c| = \{c.norm()}, angle = \{angle}, |v|_2 = \{v.norm_l2()}")
+  // 2. 密ベクトル Vector と BLAS-1 AXPY
+  let x = @vector.Vector::new([1.0, 2.0, 3.0, 4.0])
+  let y = @vector.Vector::ones(4)
+  y.axpy_in_place(2.0, x) // y = [3.0, 5.0, 7.0, 9.0]
+  let dp = x.dot(y) // 70.0
+  let l2 = y.norm_l2()
+
+  println("n=\{n}, theta=\{theta}, dot=\{dp}, ||y||_2=\{l2}")
 }
 ```
 
 ---
 
-## 型・メソッド一覧
+## 定数・エラー型
 
-| 型 | 主なメソッド | 説明 |
-| --- | --- | --- |
-| **`Vec2`** | `new`, `zero`, `unit_x`, `unit_y`, `Add`/`Sub`/`Neg`, `scale`, `dot`, `cross`, `norm`, `norm_sq`, `normalize`, `distance`, `rotate`, `lerp`, `approx_eq` | 2 次元ユークリッドベクトル（2D 回転・スカラー外積対応） |
-| **`Vec3`** | `new`, `zero`, `unit_x`/`y`/`z`, `Add`/`Sub`/`Neg`, `scale`, `dot`, `cross`, `triple_product`, `norm`, `norm_sq`, `normalize`, `distance`, `angle`, `project`, `lerp`, `to_array`, `approx_eq` | 3 次元ベクトル（$\operatorname{atan2}$ による数値安定ななす角・スカラー三重積対応） |
-| **`Vector`** | `new`, `from_fixed`, `zeros`, `ones`, `filled`, `from_fn`, `len`, `get`, `with_set`, `set_in_place`, `add`, `sub`, `Neg`, `scale`, `scale_in_place`, `axpy_in_place`, `hadamard`, `dot`, `norm_l1`, `norm_l2`, `norm_inf`, `normalize`, `sum`, `mean`, `to_array`, `approx_eq` | `FixedArray[Double]` 密ベクトル（スケーリング $L_2$ ノルム・補正内積・in-place BLAS AXPY） |
+本パッケージは独自の定数やエラー型を定義していません。次元不一致・範囲外アクセス・ゼロベクトル正規化などの異常時には `@numeric.NumericError`（`InvalidDimension`・`BoundsError`・`InvalidInput`）を送出します。
+
+---
+
+## 型リファレンス
+
+### `Vec2`
+
+フィールドが公開された 2 次元ユークリッドベクトルです。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Vec2 {
+  x : Double
+  y : Double
+}
+pub impl Add for Vec2
+pub impl Sub for Vec2
+pub impl Neg for Vec2
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Double` | 第 1 直交座標成分。 |
+| `y` | `Double` | 第 2 直交座標成分。 |
+
+実装演算子・トレイト: `Add`（`+`）、`Sub`（`-`）、`Neg`（単項 `-`）、`Eq`（`==`, `!=`）、`@debug.Debug`。
+
+### `Vec3`
+
+フィールドが公開された 3 次元ユークリッドベクトルです。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Vec3 {
+  x : Double
+  y : Double
+  z : Double
+}
+pub impl Add for Vec3
+pub impl Sub for Vec3
+pub impl Neg for Vec3
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Double` | $x$ 成分。 |
+| `y` | `Double` | $y$ 成分。 |
+| `z` | `Double` | $z$ 成分。 |
+
+実装演算子・トレイト: `Add`（`+`）、`Sub`（`-`）、`Neg`（単項 `-`）、`Eq`（`==`, `!=`）、`@debug.Debug`。
+
+### `Vector`
+
+連続メモリ `FixedArray[Double]` に格納された任意次元の密実数ベクトルです。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub struct Vector {
+  data : FixedArray[Double]
+}
+pub impl Neg for Vector
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `data` | `FixedArray[Double]` | 連続要素バッファ（パッケージ外からは `get`・`unsafe_get`・`to_array` 等でアクセス）。 |
+
+実装演算子・トレイト: `Neg`（単項 `-`）、`Eq`（`==`, `!=`）、`@debug.Debug`。二項加減算は次元不一致時に `@numeric.InvalidDimension` を送出できる `Vector::add`・`Vector::sub` メソッドとして提供されます。
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### `Vec2` メソッド
+
+#### `Vec2::new` / `Vec2::zero` / `Vec2::unit_x` / `Vec2::unit_y`
+
+```moonbit
+pub fn Vec2::new(x : Double, y : Double) -> Vec2
+pub fn Vec2::zero() -> Vec2
+pub fn Vec2::unit_x() -> Vec2
+pub fn Vec2::unit_y() -> Vec2
+```
+
+それぞれ `(x, y)`、`(0, 0)`、`(1, 0)`、`(0, 1)` を生成します。
+
+#### `Vec2::scale` / `Vec2::dot` / `Vec2::cross`
+
+```moonbit
+pub fn Vec2::scale(self : Vec2, s : Double) -> Vec2
+pub fn Vec2::dot(self : Vec2, other : Vec2) -> Double
+pub fn Vec2::cross(self : Vec2, other : Vec2) -> Double
+```
+
+- `scale`: スカラー倍 $(sx, sy)$。
+- `dot`: 内積 $x_1 x_2 + y_1 y_2$。
+- `cross`: 2D スカラー外積（符号付き面積・3D 外積の $z$ 成分）$x_1 y_2 - y_1 x_2$。
+
+#### `Vec2::norm_sq` / `Vec2::norm` / `Vec2::normalize` / `Vec2::distance`
+
+```moonbit
+pub fn Vec2::norm_sq(self : Vec2) -> Double
+pub fn Vec2::norm(self : Vec2) -> Double
+pub fn Vec2::normalize(self : Vec2) -> Vec2 raise @numeric.NumericError
+pub fn Vec2::distance(self : Vec2, other : Vec2) -> Double
+```
+
+- `norm_sq`: 2 乗ノルム $x^2 + y^2$。
+- `norm`: `@math.hypot` によるオーバーフロー安全な長さ $\sqrt{x^2 + y^2}$。
+- `normalize`: 単位ベクトル `self / self.norm()`。ゼロベクトルで `@numeric.InvalidInput` を送出します。
+- `distance`: 2 点間距離 `(self - other).norm()`。
+
+#### `Vec2::rotate` / `Vec2::lerp` / `Vec2::approx_eq`
+
+```moonbit
+pub fn Vec2::rotate(self : Vec2, radians : Double) -> Vec2
+pub fn Vec2::lerp(self : Vec2, other : Vec2, t : Double) -> Vec2
+pub fn Vec2::approx_eq(
+  self : Vec2,
+  other : Vec2,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `rotate`: 反時計回りに `radians` ラジアン回転した $(x\cos\theta - y\sin\theta,\; x\sin\theta + y\cos\theta)$ を返します。
+- `lerp`: 線形補間 $\text{self} + t(\text{other} - \text{self})$。
+- `approx_eq`: 成分ごとの `@numeric.approx_eq` 比較。
+
+```moonbit
+let v = @vector.Vec2::new(3.0, 4.0)
+let u = v.normalize() // (0.6, 0.8)
+let rot = @vector.Vec2::unit_x().rotate(@numeric.PI * 0.5) // 約 (0.0, 1.0)
+let mid = @vector.Vec2::zero().lerp(v, 0.5) // (1.5, 2.0)
+let area = @vector.Vec2::unit_x().cross(@vector.Vec2::unit_y()) // 1.0
+```
+
+---
+
+### `Vec3` メソッド
+
+#### `Vec3::new` / `Vec3::zero` / `Vec3::unit_x` / `Vec3::unit_y` / `Vec3::unit_z`
+
+```moonbit
+pub fn Vec3::new(x : Double, y : Double, z : Double) -> Vec3
+pub fn Vec3::zero() -> Vec3
+pub fn Vec3::unit_x() -> Vec3
+pub fn Vec3::unit_y() -> Vec3
+pub fn Vec3::unit_z() -> Vec3
+```
+
+`(x, y, z)`、零ベクトル `(0, 0, 0)`、および標準基底 $\hat{e}_x, \hat{e}_y, \hat{e}_z$ を生成します。
+
+#### `Vec3::scale` / `Vec3::dot` / `Vec3::cross` / `Vec3::triple_product`
+
+```moonbit
+pub fn Vec3::scale(self : Vec3, s : Double) -> Vec3
+pub fn Vec3::dot(self : Vec3, other : Vec3) -> Double
+pub fn Vec3::cross(self : Vec3, other : Vec3) -> Vec3
+pub fn Vec3::triple_product(self : Vec3, b : Vec3, c : Vec3) -> Double
+```
+
+- `scale`: スカラー倍 $(sx, sy, sz)$。
+- `dot`: 内積 $x_1 x_2 + y_1 y_2 + z_1 z_2$。
+- `cross`: 右手系外積 $a \times b$。
+- `triple_product`: スカラー三重積 $a \cdot (b \times c)$（符号付き平行六面体体積）。
+
+#### `Vec3::norm_sq` / `Vec3::norm` / `Vec3::normalize` / `Vec3::distance`
+
+```moonbit
+pub fn Vec3::norm_sq(self : Vec3) -> Double
+pub fn Vec3::norm(self : Vec3) -> Double
+pub fn Vec3::normalize(self : Vec3) -> Vec3 raise @numeric.NumericError
+pub fn Vec3::distance(self : Vec3, other : Vec3) -> Double
+```
+
+- `norm_sq`: 2 乗ノルム $x^2 + y^2 + z^2$。
+- `norm`: ネストした `@math.hypot` によるオーバーフロー安全な長さ。
+- `normalize`: 単位ベクトル。ゼロベクトルで `@numeric.InvalidInput` を送出します。
+- `distance`: ユークリッド距離 `(self - other).norm()`。
+
+#### `Vec3::angle`
+
+```moonbit
+pub fn Vec3::angle(self : Vec3, other : Vec3) -> Double raise @numeric.NumericError
+```
+
+2 つの非零 3D ベクトルのなす角（$[0, \pi]$ ラジアン）を `@math.atan2(self.cross(other).norm(), self.dot(other))` で安定計算します。いずれかがゼロベクトルの場合は `@numeric.InvalidInput` を送出します。
+
+#### `Vec3::project`
+
+```moonbit
+pub fn Vec3::project(self : Vec3, onto : Vec3) -> Vec3 raise @numeric.NumericError
+```
+
+`self` を `onto` へ直交射影したベクトル $\frac{\text{self} \cdot \text{onto}}{\|\text{onto}\|^2}\,\text{onto}$ を返します。`onto` がゼロベクトルの場合は `@numeric.InvalidInput` を送出します。
+
+#### `Vec3::lerp` / `Vec3::to_array` / `Vec3::approx_eq`
+
+```moonbit
+pub fn Vec3::lerp(self : Vec3, other : Vec3, t : Double) -> Vec3
+pub fn Vec3::to_array(self : Vec3) -> Array[Double]
+pub fn Vec3::approx_eq(
+  self : Vec3,
+  other : Vec3,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `lerp`: 線形補間 $\text{self} + t(\text{other} - \text{self})$。
+- `to_array`: `[self.x, self.y, self.z]` へ変換。
+- `approx_eq`: 成分ごとの `@numeric.approx_eq` 比較。
+
+```moonbit
+let a = @vector.Vec3::new(1.0, 0.0, 0.0)
+let b = @vector.Vec3::new(1.0, 1.0, 0.0)
+let ang = a.angle(b) // pi / 4
+let proj = b.project(a) // (1.0, 0.0, 0.0)
+let vol = @vector.Vec3::unit_x().triple_product(@vector.Vec3::unit_y(), @vector.Vec3::unit_z()) // 1.0
+```
+
+---
+
+### `Vector` コンストラクタ
+
+#### `Vector::new` / `Vector::from_fixed`
+
+```moonbit
+pub fn Vector::new(values : Array[Double]) -> Vector
+pub fn Vector::from_fixed(data : FixedArray[Double]) -> Vector
+```
+
+`Array[Double]`（`new`）または `FixedArray[Double]`（`from_fixed`、防御的コピー）から `Vector` を生成します。
+
+#### `Vector::zeros` / `Vector::ones` / `Vector::filled` / `Vector::from_fn`
+
+```moonbit
+pub fn Vector::zeros(n : Int) -> Vector raise @numeric.NumericError
+pub fn Vector::ones(n : Int) -> Vector raise @numeric.NumericError
+pub fn Vector::filled(n : Int, value : Double) -> Vector raise @numeric.NumericError
+pub fn Vector::from_fn(n : Int, f : (Int) -> Double) -> Vector raise @numeric.NumericError
+```
+
+長さ `n` のベクトルをそれぞれ `0.0`、`1.0`、`value`、または `f(i)`（$0 \le i < n$）で初期化します。`n < 0` のときは `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let v0 = @vector.Vector::zeros(4)
+let v1 = @vector.Vector::ones(4)
+let vf = @vector.Vector::filled(3, 2.5)
+let vfn = @vector.Vector::from_fn(4, fn(i) { (i + 1).to_double() }) // [1, 2, 3, 4]
+```
+
+---
+
+### `Vector` アクセス・更新・変換
+
+#### `Vector::len` / `Vector::copy` / `Vector::to_array`
+
+```moonbit
+pub fn Vector::len(self : Vector) -> Int
+pub fn Vector::copy(self : Vector) -> Vector
+pub fn Vector::to_array(self : Vector) -> Array[Double]
+```
+
+要素数取得（`len`）、独立したディープコピー（`copy`）、新規 `Array[Double]` への変換（`to_array`）を行います。
+
+#### `Vector::get` / `Vector::unsafe_get`
+
+```moonbit
+pub fn Vector::get(self : Vector, i : Int) -> Double raise @numeric.NumericError
+pub fn Vector::unsafe_get(self : Vector, i : Int) -> Double
+```
+
+- `get`: 境界チェック付き読み出し。`i < 0 || i >= self.len()` で `@numeric.BoundsError` を送出します。
+- `unsafe_get`: 数値カーネル向けの無検査高速読み出し。
+
+#### `Vector::with_set` / `Vector::set_in_place`
+
+```moonbit
+pub fn Vector::with_set(self : Vector, i : Int, value : Double) -> Vector raise @numeric.NumericError
+pub fn Vector::set_in_place(self : Vector, i : Int, value : Double) -> Unit raise @numeric.NumericError
+```
+
+- `with_set`: 元のベクトルを変更せず、インデックス `i` を `value` に置換した新しい `Vector` を返します。
+- `set_in_place`: インデックス `i` をインプレースで書き換えます（アロケーションなし）。
+いずれも範囲外アクセスで `@numeric.BoundsError` を送出します。
+
+```moonbit
+let v = @vector.Vector::new([10.0, 20.0, 30.0])
+let v2 = v.with_set(1, 99.0) // [10.0, 99.0, 30.0]（v は不変）
+v.set_in_place(0, 5.0) // v は [5.0, 20.0, 30.0]
+let x0 = v.get(0) // 5.0
+```
+
+---
+
+### `Vector` 演算・BLAS-1・リダクション
+
+#### `Vector::add` / `Vector::sub` / `Vector::hadamard`
+
+```moonbit
+pub fn Vector::add(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+pub fn Vector::sub(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+pub fn Vector::hadamard(self : Vector, other : Vector) -> Vector raise @numeric.NumericError
+```
+
+要素ごとの加算（`self + other`）、減算（`self - other`）、およびアダマール積（`self[i] * other[i]`）。長さ不一致時は `@numeric.InvalidDimension` を送出します。
+
+#### `Vector::scale` / `Vector::scale_in_place` / `Vector::axpy_in_place`
+
+```moonbit
+pub fn Vector::scale(self : Vector, s : Double) -> Vector
+pub fn Vector::scale_in_place(self : Vector, s : Double) -> Unit
+pub fn Vector::axpy_in_place(
+  self : Vector,
+  alpha : Double,
+  x : Vector,
+) -> Unit raise @numeric.NumericError
+```
+
+- `scale`: 新規ベクトル `self[i] * s` を返します。
+- `scale_in_place`: インプレースで `self[i] *= s` を適用します。
+- `axpy_in_place`: BLAS-1 AXPY 更新 `self[i] += alpha * x[i]` をインプレースで実行します。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+#### `Vector::dot`
+
+```moonbit
+pub fn Vector::dot(self : Vector, other : Vector) -> Double raise @numeric.NumericError
+```
+
+Neumaier 補正和を用いた内積 $\sum_{i=0}^{n-1} a_i b_i$。長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+#### `Vector::norm_l1` / `Vector::norm_l2` / `Vector::norm_inf` / `Vector::normalize`
+
+```moonbit
+pub fn Vector::norm_l1(self : Vector) -> Double
+pub fn Vector::norm_l2(self : Vector) -> Double
+pub fn Vector::norm_inf(self : Vector) -> Double
+pub fn Vector::normalize(self : Vector) -> Vector raise @numeric.NumericError
+```
+
+- `norm_l1`: L1 ノルム $\sum_i |x_i|$。
+- `norm_l2`: オーバーフロー・アンダーフロー安全なユークリッドノルム $\|x\|_2$（空ベクトルでは `0.0`）。
+- `norm_inf`: 最大値ノルム $\max_i |x_i|$（空ベクトルでは `0.0`）。
+- `normalize`: 単位ベクトル `self.scale(1.0 / self.norm_l2())`。ゼロベクトルで `@numeric.InvalidInput` を送出します。
+
+#### `Vector::sum` / `Vector::mean` / `Vector::approx_eq`
+
+```moonbit
+pub fn Vector::sum(self : Vector) -> Double
+pub fn Vector::mean(self : Vector) -> Double raise @numeric.NumericError
+pub fn Vector::approx_eq(
+  self : Vector,
+  other : Vector,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+- `sum`: Neumaier 補正和による全要素和（空ベクトルでは `0.0`）。
+- `mean`: 算術平均 `self.sum() / self.len().to_double()`。空ベクトルで `@numeric.InvalidInput` を送出します。
+- `approx_eq`: 長さが等しく全要素が `@numeric.approx_eq` を満たす場合に `true` を返します。
+
+```moonbit
+let a = @vector.Vector::new([3.0, -4.0])
+let l1 = a.norm_l1() // 7.0
+let l2 = a.norm_l2() // 5.0
+let linf = a.norm_inf() // 4.0
+let u = a.normalize() // [0.6, -0.8]
+let m = a.mean() // -0.5
+```

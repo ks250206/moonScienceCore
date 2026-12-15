@@ -1,93 +1,960 @@
 ---
-title: signal — Smoothing, Baselines, Peaks, Filters & Wavelets
-description: API reference for ks250206/moonScienceCore/signal unifying scipy.signal and pybaselines in pure MoonBit — peak profiles, Savitzky-Golay, 7 baselines (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), peak prominence/FWHM, convolution, deconvolution, Butterworth IIR, Welch PSD, STFT, and wavelets.
+title: signal — Spectroscopy, Filtering, Wavelets, 2D Imaging & Real-Time DSP
+description: Complete API reference for ks250206/moonScienceCore/signal covering spectroscopic lineshapes, Savitzky-Golay, 7 baseline estimators (ALS/arPLS/airPLS/SNIP/Shirley/Tougaard/ModPoly), find_peaks, FFT convolution & Wiener/Richardson-Lucy deconvolution, Butterworth FIR/IIR & v0.3.0 SOS streaming filters, digital Lock-In Amplifier, Hampel spike rejection, 2D Poisson phase unwrapping, Welch/STFT/DWT/CWT, and 2D microscopy filters.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/signal`
 
-The `signal` package unifies the experimental spectroscopy essentials of Python's `scipy.signal` and `pybaselines` into a single pure-MoonBit package shared across XPS, XRD, Raman, XAFS, and NMR workflows.
+The `signal` package is an all-in-one pure MoonBit library for **scientific signal processing, spectroscopy, 2D microscopy, and real-time laboratory DSP**. It combines:
+- **Spectroscopic Lineshapes**: `gaussian`, `lorentzian`, exact `voigt`, `pseudo_voigt`, and asymmetric metallic XPS `doniach_sunjic`.
+- **Smoothing & Peak Analysis**: Savitzky–Golay (`savgol_coeffs`, `savgol_filter`, arbitrary-grid `savgol_filter_xy`), 1D Gaussian/Median filters, and `find_peaks` with $O(N)$ monotonic-stack prominence and interpolated FWHM widths.
+- **7 Baseline Correction Algorithms**: zero-allocation pentadiagonal Whittaker `baseline_als`, `baseline_arpls`, `baseline_airpls`; XRD/EDS `baseline_snip`; XPS `baseline_shirley` (with Smart Shirley) and $O(N \log N)$ `baseline_tougaard`; and MGS-orthogonalized `baseline_modpoly`.
+- **Convolution, Deconvolution & Classic Filters**: auto-FFT `convolve`, `fft_convolve`, `correlate`, `autocorrelate`, `deconvolve_wiener`, `deconvolve_richardson_lucy`, `lfilter`, `filtfilt`, `butter_lowpass`/`highpass`/`bandpass`, and `firwin_lowpass`.
+- **Real-Time & Experimental DSP (v0.3.0)**: numerically stable cascaded Second-Order Sections (`SosSection`, `SosFilter`, `butterworth_sos`, `sosfilt`, `sosfiltfilt`), quadrature **Digital Lock-In Amplifier** (`LockInAmplifier`, `lock_in_demodulate`), batch & streaming **Hampel** median/MAD spike rejection (`hampel_filter`, `HampelFilter`), and exact DCT-II Poisson **2D phase unwrapping** (`unwrap_phase_2d`).
+- **Time-Frequency, Wavelets & 2D Microscopy**: `welch`, `periodogram`, `stft`, Haar & Daubechies-4 DWT/IDWT (`dwt_haar`, `idwt_haar`, `dwt_db4`, `idwt_db4`, `wavedec_haar`, `waverec_haar`), FFT-accelerated CWT (`cwt_morlet`, `cwt_ricker`), and 2D filters (`convolve2d`, `fft_convolve2d`, `gaussian_filter2d`, `median_filter2d`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
-| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, zero external dependencies) |
+| **`wasm` (linear)** | ✅ Supported | All linear-memory WebAssembly runtimes |
+| **`js`** | ✅ Supported | Browser / Node.js / Deno / Bun |
+| **`native`** | ✅ Supported | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## Mathematical & Algorithmic Notes
+
+- **Cascaded Second-Order Sections (SOS)**: Direct transfer-function polynomials $(b, a)$ become numerically ill-conditioned above order ~6–8. `butterworth_sos` maps analog prototype poles directly per biquad section via the bilinear transform and sorts sections by ascending pole radius, ensuring stability even at `order >= 12` with transfer function
+  $$
+  H(z) = \prod_{s=0}^{S-1} \frac{b_{0,s} + b_{1,s} z^{-1} + b_{2,s} z^{-2}}{1 + a_{1,s} z^{-1} + a_{2,s} z^{-2}}
+  $$
+- **Quadrature Lock-In Demodulation**: Mixes $x[n]$ with $2\cos(2\pi f_{\text{ref}} n / f_s)$ and $-2\sin(2\pi f_{\text{ref}} n / f_s)$ followed by matched Butterworth SOS low-pass filters. For $x[n] = A\cos(2\pi f_{\text{ref}} n / f_s + \phi)$, steady-state output satisfies $I = A\cos\phi$, $Q = A\sin\phi$, $\text{amplitude} = A$, $\text{phase} = \phi$.
+- **Exact 2D Phase Unwrapping (`unwrap_phase_2d`)**: Solves the discrete Neumann Poisson equation $\Delta_{\text{2D}} \phi = \nabla \cdot \operatorname{wrap}(\nabla \psi)$ (Ghiglia & Romero, 1994) in $O(MN \log(MN))$ time using orthonormal 2D DCT-II eigenvalues $\lambda_{p,q} = -4\bigl(\sin^2(\pi p / 2M) + \sin^2(\pi q / 2N)\bigr)$.
 
 ## Quick Start
 
 ```moonbit
 fn signal_example() -> Unit raise @numeric.NumericError {
-  let x = @numeric.linspace(0.0, 100.0, 201)
-  let y = x.map(fn(t) {
-    10.0 + 0.1 * t + @signal.gaussian(t, 80.0, 35.0, 3.0) + @signal.lorentzian(t, 50.0, 70.0, 2.5)
+  // 1. Baseline subtraction + peak finding on a synthetic spectrum
+  let y = Array::makei(200, fn(i) {
+    let x = i.to_double()
+    10.0 + 0.05 * x + @signal.voigt(x, 120.0, 80.0, 3.0, 2.0) + @signal.gaussian(x, 80.0, 140.0, 4.0)
   })
-  let bl = @signal.baseline_als(y, lam=1.0e5, p=0.005)
-  let smooth = @signal.savgol_filter(bl.corrected, 9, 2)
-  let peaks = @signal.find_peaks(smooth, prominence=1.0, distance=15)
-  println("found \{peaks.length()} peaks; first width = \{peaks[0].width} samples")
+  let bl = @signal.baseline_arpls(y, lam=1.0e5)
+  let peaks = @signal.find_peaks(bl.corrected, prominence=2.0)
+
+  // 2. High-order zero-phase SOS Butterworth bandpass filtering (v0.3.0)
+  let sos = @signal.butterworth_sos(8, 10.0, 1000.0, kind=@signal.FilterKind::BandPass, high_cutoff=80.0)
+  let filtered = @signal.sosfiltfilt(sos, bl.corrected)
+
+  // 3. Real-time Hampel outlier rejection
+  let (cleaned, spikes) = @signal.hampel_filter(filtered, half_window=3, n_sigma=3.0)
+  println("Peaks found: \{peaks.length()}, spikes rejected: \{spikes.length()}, len=\{cleaned.length()}")
 }
 ```
 
 ---
 
-## Peak & Lineshape Functions
+## Constants & Errors
 
-| Function | Signature | Notes |
-| --- | --- | --- |
-| `gaussian` | `(x, amplitude, center, sigma) -> Double` | Unit-area normalized Gaussian scaled by `amplitude`. |
-| `lorentzian` | `(x, amplitude, center, gamma) -> Double` | Unit-area normalized Lorentzian (HWHM $\gamma$). |
-| `voigt` | `(x, amplitude, center, sigma, gamma) -> Double raise NumericError` | Exact Voigt via Faddeeva `@special.voigt_profile`. |
-| `pseudo_voigt` | `(x, amplitude, center, sigma, fraction) -> Double` | $(1-\eta)G + \eta L$ sharing HWHM `sigma`. |
-| `doniach_sunjic` | `(x, amplitude, center, gamma, alpha) -> Double` | Asymmetric metallic XPS core-level profile ($\alpha \in [0, 1)$). |
+The `signal` package defines no package-local constants or error types. All fallible routines raise `@numeric.NumericError`:
 
----
-
-## Smoothing & Differentiation
-
-| Function | Description |
-| --- | --- |
-| `savgol_coeffs(window_length, polyorder, deriv?, delta?)` | Savitzky–Golay FIR kernel via Vandermonde pseudoinverse. |
-| `savgol_filter(y, window_length, polyorder, deriv?, delta?)` | Polynomial smoothing and $d$-th order derivatives with SciPy `mode='interp'` polynomial edges. |
-| `savgol_filter_xy(x, y, window_length, polyorder, deriv?)` | Local polynomial Savitzky–Golay smoothing and $d$-th order physical-axis derivatives on arbitrarily spaced (or descending) $x$ grids. |
-| `gaussian_filter1d(y, sigma, truncate?)` | 1D Gaussian kernel smoothing. |
-| `median_filter1d(y, kernel_size)` | Spike / cosmic-ray median filter. |
+| Variant | When Raised in `signal` |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | Invalid window lengths (even or `< 1`), `polyorder >= window_length`, invalid `deriv`, non-positive `sigma`/`fs`/wavelet width, empty inputs, `a[0] == 0`, non-finite SOS coefficients, or insufficient baseline length (`< 3`). |
+| `@numeric.InvalidDimension(String)` | Length mismatch between `x` and `y` in `savgol_filter_xy`, odd/too-short DWT lengths, or mismatched `approx`/`detail` lengths in IDWT. |
+| `@numeric.OutOfRange(String)` | Normalized cutoff outside `(0, 1)`, `lowcut >= highcut`, physical cutoff outside `(0, fs/2)`, or `ref_freq` outside `(0, fs/2)`. |
+| `@numeric.NotPositiveDefinite(String)` | Non-positive pivot in Whittaker pentadiagonal $LDL^T$ baseline solver. |
 
 ---
 
-## Baseline Correction (`BaselineResult`)
+## Complete Types Reference
 
-All 7 baseline estimators return `BaselineResult { baseline, corrected, n_iter, converged }`:
+### `ConvolveMode`
 
-| Function | Method & Domain |
-| --- | --- |
-| `baseline_als(y, lam?, p?, max_iter?, tol?)` | Eilers–Boelens Asymmetric Least Squares solved in $O(N)$ per iteration via pentadiagonal Whittaker $LDL^T$. |
-| `baseline_arpls(y, lam?, max_iter?, tol?)` | Baek et al. Asymmetrically Reweighted Penalized Least Squares ($O(N)$). |
-| `baseline_airpls(y, lam?, max_iter?, tol?)` | Zhang et al. Adaptive Iteratively Reweighted PLS ($O(N)$). |
-| `baseline_snip(y, max_half_window?, lls?, decreasing?)` | Ryan et al. SNIP peak clipping with optional LLS compression (XRD / EDS / gamma). |
-| `baseline_shirley(x, y, max_iter?, tol?, endpoint_avg?, smart?)` | Iterative Proctor–Sherwood Shirley background for XPS (handles ascending or descending BE axes, optional endpoint averaging and Smart Shirley clamping). |
-| `baseline_tougaard(x, y, b?, c?, d?, endpoint_avg?)` | Universal Tougaard inelastic cross-section background for XPS ($K(T) = B T / (C + T^2)^2$ for $D=0$, or $B T / [(C - T^2)^2 + D T^2]$ for 3-parameter $D > 0$). |
-| `baseline_modpoly(x, y, poly_order?, max_iter?, tol?)` | Lieber–Mahadevan-Jansen iterative Modified Polynomial baseline (Raman / fluorescence). |
+Output sizing convention for 1D and 2D convolution and correlation.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum ConvolveMode {
+  Full
+  Same
+  Valid
+}
+```
+
+| Variant | Output Size (1D lengths $N_a, N_b$) | Description |
+| :--- | :--- | :--- |
+| `Full` | $N_a + N_b - 1$ | Complete discrete linear convolution/correlation including all boundary overlaps. |
+| `Same` | $N_a$ | Centered output of the same shape as the first operand (`a` or `image`). |
+| `Valid` | $\max(N_a, N_b) - \min(N_a, N_b) + 1$ | Only positions computed without zero-padding (for 2D requires `image >= kernel`). |
+
+### `FilterKind`
+
+Frequency-selectivity mode for `butterworth_sos`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum FilterKind {
+  LowPass
+  HighPass
+  BandPass
+  BandStop
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `LowPass` | Passes frequencies below `cutoff` (Hz). |
+| `HighPass` | Passes frequencies above `cutoff` (Hz). |
+| `BandPass` | Passes frequencies inside `(cutoff, high_cutoff)` (Hz); produces $2 \times \text{order}$ poles. |
+| `BandStop` | Notch/band-reject filter attenuating `(cutoff, high_cutoff)` (Hz). |
+
+### `BaselineResult`
+
+Diagnostic result returned by all seven `baseline_*` functions.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BaselineResult {
+  baseline : Array[Double]
+  corrected : Array[Double]
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `baseline` | `Array[Double]` | Estimated background curve $b[i]$. |
+| `corrected` | `Array[Double]` | Baseline-subtracted signal $y[i] - b[i]$. |
+| `n_iter` | `Int` | Number of iterations performed (`1` for non-iterative Tougaard). |
+| `converged` | `Bool` | `true` if convergence tolerance was reached (always `true` for SNIP and Tougaard). |
+
+### `PeakInfo`
+
+Metadata for each detected peak returned by `find_peaks`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PeakInfo {
+  index : Int
+  height : Double
+  prominence : Double
+  left_base : Int
+  right_base : Int
+  width : Double
+  width_height : Double
+  left_ip : Double
+  right_ip : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `index` | `Int` | Sample index of peak maximum (midpoint for flat plateaus). |
+| `height` | `Double` | Signal value `y[index]`. |
+| `prominence` | `Double` | Topographic prominence above the higher of left/right base saddles. |
+| `left_base` | `Int` | Sample index of the left prominence base minimum. |
+| `right_base` | `Int` | Sample index of the right prominence base minimum. |
+| `width` | `Double` | Sub-sample interpolated peak width `right_ip - left_ip` at `rel_height` (FWHM when `rel_height=0.5`). |
+| `width_height` | `Double` | Evaluation height `height - prominence * rel_height`. |
+| `left_ip` | `Double` | Linearly interpolated left crossing coordinate. |
+| `right_ip` | `Double` | Linearly interpolated right crossing coordinate. |
+
+### `SosSection`
+
+Normalized biquad Second-Order Section with $a_0 = 1$: $H(z) = (b_0 + b_1 z^{-1} + b_2 z^{-2}) / (1 + a_1 z^{-1} + a_2 z^{-2})$.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct SosSection {
+  b0 : Double
+  b1 : Double
+  b2 : Double
+  a1 : Double
+  a2 : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `b0`, `b1`, `b2` | `Double` | Numerator (feedforward) coefficients. |
+| `a1`, `a2` | `Double` | Denominator (feedback) coefficients (normalized so $a_0 = 1$). |
+
+### `SosFilter`
+
+Streaming cascaded SOS IIR filter in Direct Form II Transposed (`step` executes in $O(S)$ with zero heap allocations).
+
+```moonbit
+pub struct SosFilter {
+  sections : Array[SosSection]
+  b0 : FixedArray[Double]
+  b1 : FixedArray[Double]
+  b2 : FixedArray[Double]
+  a1 : FixedArray[Double]
+  a2 : FixedArray[Double]
+  z1 : FixedArray[Double]
+  z2 : FixedArray[Double]
+  n_sections : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `sections` | `Array[SosSection]` | Copy of cascaded biquad section definitions. |
+| `b0`, `b1`, `b2`, `a1`, `a2` | `FixedArray[Double]` | Unboxed SoA coefficient arrays for fast streaming execution. |
+| `z1`, `z2` | `FixedArray[Double]` | Per-section Direct Form II Transposed delay states. |
+| `n_sections` | `Int` | Number of cascaded biquad sections $S$. |
+
+### `LockInSample` & `LockInResult`
+
+Single-sample and batch quadrature demodulation outputs.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct LockInSample {
+  i_ch : Double
+  q_ch : Double
+  amplitude : Double
+  phase : Double
+}
+
+#derive(@debug.Debug)
+pub(all) struct LockInResult {
+  i_ch : Array[Double]
+  q_ch : Array[Double]
+  amplitude : Array[Double]
+  phase : Array[Double]
+}
+```
+
+| Field | Description |
+| :--- | :--- |
+| `i_ch` | In-phase demodulated component $X = A \cos\phi$. |
+| `q_ch` | Quadrature demodulated component $Y = A \sin\phi$. |
+| `amplitude` | Demodulated magnitude $R = \sqrt{I^2 + Q^2}$. |
+| `phase` | Demodulated phase $\phi = \operatorname{atan2}(Q, I) \in [-\pi, \pi]$ (radians). |
+
+### `LockInAmplifier`
+
+Streaming digital dual-phase quadrature lock-in amplifier.
+
+```moonbit
+pub struct LockInAmplifier {
+  cycles_per_sample : Double
+  lpf_i : SosFilter
+  lpf_q : SosFilter
+  mut sample_idx : Int64
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `cycles_per_sample` | `Double` | Normalized reference frequency $f_{\text{ref}} / f_s$. |
+| `lpf_i`, `lpf_q` | `SosFilter` | Matched Butterworth SOS low-pass filters for I and Q channels. |
+| `sample_idx` | `Int64` | 64-bit sample counter (modulo-wrapped phase avoids long-run precision loss). |
+
+### `HampelFilter`
+
+Streaming causal Hampel median/MAD spike-rejection filter with a fixed circular buffer.
+
+```moonbit
+pub struct HampelFilter {
+  window_size : Int
+  n_sigma : Double
+  ring : FixedArray[Double]
+  work : FixedArray[Double]
+  mut head : Int
+  mut count : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `window_size` | `Int` | Circular buffer capacity ($\ge 1$). |
+| `n_sigma` | `Double` | Outlier threshold multiplier against $1.4826 \times \mathrm{MAD}$. |
+| `ring`, `work` | `FixedArray[Double]` | Preallocated ring buffer and scratch sort buffer (zero per-sample allocation). |
+| `head`, `count` | `Int` | Write cursor and active sample count (`0 .. window_size`). |
 
 ---
 
-## Peak Detection
+## Complete Functions & Methods Reference
 
-`find_peaks(y, height?, threshold?, distance?, prominence?, rel_height?) -> Array[PeakInfo]`
+### Spectroscopic Lineshapes
 
-Returns `PeakInfo { index, height, prominence, left_base, right_base, width, width_height, left_ip, right_ip }` with greedy height-ordered distance filtering and linearly interpolated peak widths (FWHM at default `rel_height = 0.5`).
+#### `gaussian`
+
+```moonbit
+pub fn gaussian(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+) -> Double
+```
+
+Area-normalized Gaussian lineshape $\frac{A}{\sigma \sqrt{2\pi}} \exp\bigl(-\frac{(x - x_0)^2}{2\sigma^2}\bigr)$ with integrated area `amplitude`, center `center`, and standard deviation `sigma`.
+
+#### `lorentzian`
+
+```moonbit
+pub fn lorentzian(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  gamma : Double,
+) -> Double
+```
+
+Area-normalized Lorentzian (Cauchy) lineshape $\frac{A \gamma}{\pi ((x - x_0)^2 + \gamma^2)}$ with HWHM `gamma`.
+
+#### `voigt`
+
+```moonbit
+pub fn voigt(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+  gamma : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Exact area-normalized Voigt profile computed via `@special.voigt_profile(x - center, sigma, gamma)` scaled by `amplitude`.
+
+#### `pseudo_voigt`
+
+```moonbit
+pub fn pseudo_voigt(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  sigma : Double,
+  fraction : Double,
+) -> Double
+```
+
+Linear blend $(1 - \eta) G(x) + \eta L(x)$ sharing common HWHM `sigma` ($\text{FWHM} = 2\sigma$) and Lorentzian fraction $\eta = \text{fraction} \in [0, 1]$.
+
+#### `doniach_sunjic`
+
+```moonbit
+pub fn doniach_sunjic(
+  x : Double,
+  amplitude : Double,
+  center : Double,
+  gamma : Double,
+  alpha : Double,
+) -> Double
+```
+
+Doniach–Šunjić asymmetric lineshape for metallic XPS core-level spectra with asymmetry index $\alpha \in [0, 1)$ ($\alpha = 0$ reduces to Lorentzian).
+
+```moonbit
+let v = @signal.voigt(10.0, 100.0, 10.0, 0.5, 0.3)
+let pv = @signal.pseudo_voigt(10.0, 100.0, 10.0, 0.8, 0.4)
+let ds = @signal.doniach_sunjic(284.5, 50.0, 284.2, 0.35, 0.12)
+```
 
 ---
 
-## Convolution, Deconvolution, Digital Filters, PSD & Wavelets
+### Smoothing & Peak Detection
 
-| Category | Functions |
-| --- | --- |
-| **Convolution & Correlation** | `convolve`, `fft_convolve` ($O(N\log N)$), `correlate`, `autocorrelate`, `convolve2d`, `fft_convolve2d` (`ConvolveMode::Full \| Same \| Valid`) |
-| **2D Microscopy Filters (AFM/SEM)** | `gaussian_filter2d(image, sigma_y, sigma_x?, truncate?)`, `median_filter2d(image, kernel_h, kernel_w?)` (reflected boundaries) |
-| **Deconvolution** | `deconvolve_wiener(observed, psf, noise_to_signal)`, `deconvolve_richardson_lucy(observed, psf, iterations?)` |
-| **Digital Filters** | `lfilter(b, a, x)`, `filtfilt(b, a, x)` (zero-phase odd-padded), `butter_lowpass(order, cutoff)`, `butter_highpass(order, cutoff)`, `firwin_lowpass(numtaps, cutoff)` |
-| **Frequency / Time-Frequency** | `welch(x, fs?, nperseg?, noverlap?)`, `stft(x, nperseg?, noverlap?)` |
-| **Wavelets** | `dwt_haar` / `idwt_haar`, `dwt_db4` / `idwt_db4` (Daubechies-4), `cwt_ricker(x, widths)` |
+#### `savgol_coeffs`
+
+```moonbit
+pub fn savgol_coeffs(
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+  delta? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes Savitzky–Golay FIR coefficients for odd `window_length`, polynomial order `0 <= polyorder < window_length`, derivative order `0 <= deriv <= polyorder`, and uniform grid spacing `delta` via unboxed Householder QR.
+
+#### `savgol_filter`
+
+```moonbit
+pub fn savgol_filter(
+  y : Array[Double],
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+  delta? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Savitzky–Golay smoothing and differentiation on uniformly spaced data `y` with SciPy-style `mode='interp'` polynomial edge handling (exact for polynomials up to `polyorder` everywhere including boundaries).
+
+#### `savgol_filter_xy`
+
+```moonbit
+pub fn savgol_filter_xy(
+  x : Array[Double],
+  y : Array[Double],
+  window_length : Int,
+  polyorder : Int,
+  deriv? : Int = 0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Local polynomial Savitzky–Golay smoothing/differentiation on arbitrary physical grids `(x, y)`. Auto-dispatches to the $O(NW)$ uniform fast path when `x` is uniformly spaced, and solves per-window Householder QR (with SVD fallback) on non-uniform grids.
+
+#### `gaussian_filter1d`
+
+```moonbit
+pub fn gaussian_filter1d(
+  y : Array[Double],
+  sigma : Double,
+  truncate? : Double = 4.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+1D Gaussian smoothing filter with mirror boundary handling and kernel radius `max(1, round(truncate * sigma))`.
+
+#### `median_filter1d`
+
+```moonbit
+pub fn median_filter1d(
+  y : Array[Double],
+  kernel_size : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+1D median filter with odd `kernel_size` and nearest-edge padding, using register sorting networks for `3` and `5` and a sliding sorted window for larger kernels.
+
+#### `find_peaks`
+
+```moonbit
+pub fn find_peaks(
+  y : Array[Double],
+  height? : Double,
+  threshold? : Double,
+  distance? : Int,
+  prominence? : Double,
+  rel_height? : Double = 0.5,
+) -> Array[PeakInfo] raise @numeric.NumericError
+```
+
+Detects local maxima (handling flat plateaus by midpoint) filtered by optional minimum `height`, vertical neighbor `threshold`, minimum sample separation `distance` (keeping highest peaks first), and minimum `prominence`. Computes exact prominences via $O(N)$ monotonic stacks and sub-sample interpolated widths at `rel_height` (`0.5` = FWHM).
+
+```moonbit
+let sm = @signal.savgol_filter(raw, 11, 3)
+let dy = @signal.savgol_filter_xy(xs, raw, 11, 3, deriv=1)
+let peaks = @signal.find_peaks(sm, height=1.0, distance=10, prominence=0.5)
+```
+
+---
+
+### Baseline Correction (7 Methods)
+
+#### `baseline_als`
+
+```moonbit
+pub fn baseline_als(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  p? : Double = 0.01,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-5,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Asymmetric Least Squares (Eilers & Boelens, 2005) solving $(W + \lambda D_2^T D_2) z = W y$ iteratively in $O(N)$ per iteration with zero per-iteration allocations (`0 < p < 1`, `lam > 0`).
+
+#### `baseline_arpls`
+
+```moonbit
+pub fn baseline_arpls(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-4,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Asymmetrically Reweighted Penalized Least Squares (Baek et al., 2015) using logistic weights derived from negative residual noise statistics; ideal for Raman/IR spectra without tuning `p`.
+
+#### `baseline_airpls`
+
+```moonbit
+pub fn baseline_airpls(
+  y : Array[Double],
+  lam? : Double = 1.0e5,
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-3,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Adaptive Iteratively Reweighted Penalized Least Squares (Zhang et al., 2010) with exponential negative-residual weights.
+
+#### `baseline_snip`
+
+```moonbit
+pub fn baseline_snip(
+  y : Array[Double],
+  max_half_window? : Int = 40,
+  lls? : Bool = false,
+  decreasing? : Bool = true,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Statistics-sensitive Non-linear Iterative Peak-clipping (Ryan et al., 1988) for XRD, EDS, and gamma-ray spectra. Set `lls=true` to apply $\ln(\ln(\sqrt{y+1}+1)+1)$ dynamic-range compression.
+
+#### `baseline_shirley`
+
+```moonbit
+pub fn baseline_shirley(
+  x : Array[Double],
+  y : Array[Double],
+  max_iter? : Int = 50,
+  tol? : Double = 1.0e-6,
+  endpoint_avg? : Int = 1,
+  smart? : Bool = false,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Iterative Shirley inelastic background for XPS spectra (Proctor & Sherwood, 1982). Automatically handles both ascending and descending binding/kinetic energy axes, endpoint averaging (`endpoint_avg`), and Smart Shirley clamping (`smart=true`) so the background never exceeds the spectrum.
+
+#### `baseline_tougaard`
+
+```moonbit
+pub fn baseline_tougaard(
+  x : Array[Double],
+  y : Array[Double],
+  b? : Double,
+  c? : Double = 1643.0,
+  d? : Double = 0.0,
+  endpoint_avg? : Int = 1,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Universal Tougaard inelastic XPS background (2-parameter $K(T) = B T / (C + T^2)^2$ when `d == 0.0`, or 3-parameter $K(T) = B T / ((C - T^2)^2 + D T^2)$ when `d > 0.0`). Auto-scales `b` to match endpoint step when omitted and uses $O(N \log N)$ FFT causal convolution on uniform grids.
+
+#### `baseline_modpoly`
+
+```moonbit
+pub fn baseline_modpoly(
+  x : Array[Double],
+  y : Array[Double],
+  poly_order? : Int = 3,
+  max_iter? : Int = 100,
+  tol? : Double = 1.0e-4,
+) -> BaselineResult raise @numeric.NumericError
+```
+
+Iterative Modified Polynomial baseline (Lieber & Mahadevan-Jansen, 2003) using a precomputed orthonormal polynomial basis (two-pass MGS QR) for $O(N p)$ zero-allocation iterations.
+
+```moonbit
+let bl_xrd = @signal.baseline_snip(intensity, max_half_window=30, lls=true)
+let bl_xps = @signal.baseline_shirley(be_ev, counts, endpoint_avg=5, smart=true)
+let bl_tou = @signal.baseline_tougaard(be_ev, counts, c=1643.0)
+```
+
+---
+
+### 1D Convolution, Correlation & Deconvolution
+
+#### `convolve`
+
+```moonbit
+pub fn convolve(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double]
+```
+
+1D linear convolution `a * b`; automatically switches to split-buffer $O(N \log N)$ FFT convolution when `min(a.length(), b.length()) >= 64`.
+
+#### `fft_convolve`
+
+```moonbit
+pub fn fft_convolve(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Explicit $O(N \log N)$ split-buffer real-FFT 1D linear convolution.
+
+#### `correlate`
+
+```moonbit
+pub fn correlate(
+  a : Array[Double],
+  b : Array[Double],
+  mode? : ConvolveMode = ConvolveMode::Full,
+) -> Array[Double]
+```
+
+1D discrete cross-correlation of `a` and `b` (auto-dispatches to FFT for length $\ge 64$).
+
+#### `autocorrelate`
+
+```moonbit
+pub fn autocorrelate(
+  x : Array[Double],
+  normalize? : Bool = true,
+) -> Array[Double]
+```
+
+Non-negative-lag autocorrelation $R[0 \dots N-1]$ using $O(N \log N)$ `irfft(|rfft(x_pad)|^2)` for $N \ge 64$. Divides by $R[0]$ when `normalize=true` (default).
+
+#### `deconvolve_wiener`
+
+```moonbit
+pub fn deconvolve_wiener(
+  observed : Array[Double],
+  psf : Array[Double],
+  noise_to_signal : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Frequency-domain Wiener deconvolution $\hat{X} = \frac{H^*}{\lvert H \rvert^2 + \text{NSR}} Y$ with centered PSF wrapping.
+
+#### `deconvolve_richardson_lucy`
+
+```moonbit
+pub fn deconvolve_richardson_lucy(
+  observed : Array[Double],
+  psf : Array[Double],
+  iterations? : Int = 30,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Non-negative iterative Richardson–Lucy deconvolution preserving integrated counts (uses precomputed `FftPlan` for PSF length $\ge 16$).
+
+```moonbit
+let conv = @signal.convolve(sig, psf, mode=@signal.ConvolveMode::Same)
+let rec_w = @signal.deconvolve_wiener(conv, psf, 1.0e-3)
+let rec_rl = @signal.deconvolve_richardson_lucy(conv, psf, iterations=25)
+```
+
+---
+
+### Classic Digital Filters (FIR & Direct-Form IIR)
+
+#### `lfilter`
+
+```moonbit
+pub fn lfilter(
+  b : Array[Double],
+  a : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Causal Direct Form II Transposed FIR/IIR filter: $a_0 y[n] = \sum_k b_k x[n-k] - \sum_{j \ge 1} a_j y[n-j]$. Raises `@numeric.InvalidInput` if `b`/`a` are empty or `a[0] == 0`.
+
+#### `filtfilt`
+
+```moonbit
+pub fn filtfilt(
+  b : Array[Double],
+  a : Array[Double],
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Zero-phase forward-backward digital filter with odd-symmetric reflection edge padding.
+
+#### `butter_lowpass`, `butter_highpass`, `butter_bandpass`
+
+```moonbit
+pub fn butter_lowpass(
+  order : Int,
+  cutoff : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_highpass(
+  order : Int,
+  cutoff : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn butter_bandpass(
+  order : Int,
+  lowcut : Double,
+  highcut : Double,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Bilinear-transform digital Butterworth IIR design returning `(b, a)` where cutoffs are normalized to Nyquist (`(0, 1)`, `1.0` = Nyquist). Note: `butter_bandpass` produces a $2 \times \text{order}$-th order filter. For high orders (`order >= 6`), prefer `butterworth_sos`.
+
+#### `firwin_lowpass`
+
+```moonbit
+pub fn firwin_lowpass(
+  numtaps : Int,
+  cutoff : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Windowed-sinc Hamming FIR lowpass filter of length `numtaps` with normalized cutoff in `(0, 1)` and unit DC gain.
+
+```moonbit
+let (b, a) = @signal.butter_lowpass(4, 0.2)
+let y_zero_phase = @signal.filtfilt(b, a, x)
+let h_fir = @signal.firwin_lowpass(31, 0.25)
+```
+
+---
+
+### Real-Time SOS IIR, Lock-In Demodulation, Hampel & 2D Phase Unwrapping (v0.3.0)
+
+#### `SosSection::new`
+
+```moonbit
+pub fn SosSection::new(
+  b0 : Double,
+  b1 : Double,
+  b2 : Double,
+  a1 : Double,
+  a2 : Double,
+) -> SosSection
+```
+
+Constructs a normalized biquad section with $a_0 = 1$.
+
+#### `SosFilter::new`, `step`, `reset`, `filter_array`
+
+```moonbit
+pub fn SosFilter::new(sections : Array[SosSection]) -> SosFilter
+pub fn SosFilter::step(self : SosFilter, x : Double) -> Double
+pub fn SosFilter::reset(self : SosFilter) -> Unit
+pub fn SosFilter::filter_array(self : SosFilter, xs : Array[Double]) -> Array[Double]
+```
+
+Streaming Direct Form II Transposed SOS filter. `step(x)` processes one sample in $O(S)$ with zero allocations; `filter_array` processes a chunk while preserving state across chunks; `reset()` zeroes all delay states.
+
+#### `butterworth_sos`
+
+```moonbit
+pub fn butterworth_sos(
+  order : Int,
+  cutoff : Double,
+  fs : Double,
+  kind? : FilterKind = LowPass,
+  high_cutoff? : Double = 0.0,
+) -> Array[SosSection] raise @numeric.NumericError
+```
+
+Designs a digital Butterworth filter directly in cascaded SOS form using **physical frequencies in Hz** (`0 < cutoff < fs / 2`; for `BandPass`/`BandStop`, `0 < cutoff < high_cutoff < fs / 2`). Sections are sorted by ascending pole radius for numerical stability even at high orders (`order >= 12`).
+
+#### `sosfilt` & `sosfiltfilt`
+
+```moonbit
+pub fn sosfilt(sections : Array[SosSection], xs : Array[Double]) -> Array[Double]
+
+pub fn sosfiltfilt(
+  sections : Array[SosSection],
+  xs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`sosfilt` applies causal batch SOS filtering; `sosfiltfilt` applies zero-phase forward-backward SOS filtering with odd-symmetric reflection padding and `scipy.signal.sosfilt_zi`-style steady-state edge initialization.
+
+#### `LockInAmplifier::new`, `step`, `reset` & `lock_in_demodulate`
+
+```moonbit
+pub fn LockInAmplifier::new(
+  ref_freq : Double,
+  fs : Double,
+  lpf_cutoff : Double,
+  lpf_order? : Int = 4,
+) -> LockInAmplifier raise @numeric.NumericError
+
+pub fn LockInAmplifier::step(self : LockInAmplifier, x : Double) -> LockInSample
+pub fn LockInAmplifier::reset(self : LockInAmplifier) -> Unit
+
+pub fn lock_in_demodulate(
+  signal : Array[Double],
+  ref_freq : Double,
+  fs : Double,
+  lpf_cutoff : Double,
+  lpf_order? : Int = 4,
+) -> LockInResult raise @numeric.NumericError
+```
+
+Streaming (`LockInAmplifier`) and zero-phase batch (`lock_in_demodulate`, using `sosfiltfilt`) dual-phase quadrature lock-in demodulation at reference frequency `ref_freq` (Hz) with sampling rate `fs` (Hz) and Butterworth SOS low-pass cutoff `lpf_cutoff` (Hz).
+
+```moonbit
+let lia = @signal.LockInAmplifier::new(100.0, 4000.0, 10.0, lpf_order=4)
+let s0 = lia.step(1.0)
+let batch = @signal.lock_in_demodulate(samples, 100.0, 4000.0, 10.0)
+```
+
+#### `hampel_filter` & `HampelFilter` (`new`, `step`, `reset`)
+
+```moonbit
+pub fn hampel_filter(
+  xs : Array[Double],
+  half_window? : Int = 3,
+  n_sigma? : Double = 3.0,
+) -> (Array[Double], Array[Int]) raise @numeric.NumericError
+
+pub fn HampelFilter::new(
+  window_size : Int,
+  n_sigma? : Double = 3.0,
+) -> HampelFilter raise @numeric.NumericError
+
+pub fn HampelFilter::step(self : HampelFilter, x : Double) -> (Double, Bool)
+pub fn HampelFilter::reset(self : HampelFilter) -> Unit
+```
+
+Median + $1.4826 \times \mathrm{MAD}$ spike rejection. Batch `hampel_filter` uses a centered window `[i - half_window .. i + half_window]` and returns `(cleaned_signal, spike_indices)`. Streaming `HampelFilter::step` maintains a causal sliding circular buffer of length `window_size` with zero per-sample allocations and returns `(filtered_value, is_spike)`.
+
+#### `unwrap_phase_2d`
+
+```moonbit
+pub fn unwrap_phase_2d(
+  wrapped : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Exact 2D unweighted least-squares phase unwrapping (Ghiglia & Romero, 1994) via 2D DCT-II Neumann Poisson solve in $O(MN \log(MN))$ time. Recovers smooth 2D wrapped phase maps (interferometry, holography, AFM/SPM phase) to machine precision, anchored at `unwrapped[0, 0] == wrapped[0, 0]`.
+
+```moonbit
+let unwrapped = @signal.unwrap_phase_2d(wrapped_phase_matrix)
+```
+
+---
+
+### Spectral Density, STFT & Wavelets
+
+#### `welch`
+
+```moonbit
+pub fn welch(
+  x : Array[Double],
+  fs? : Double = 1.0,
+  nperseg? : Int = 256,
+  noverlap? : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Welch's averaged Hann-windowed periodogram returning `(frequencies, psd)` (one-sided density in $\text{V}^2/\text{Hz}$). Defaults to 50% overlap (`nperseg / 2`) and removes per-segment mean.
+
+#### `periodogram`
+
+```moonbit
+pub fn periodogram(
+  x : Array[Double],
+  fs? : Double = 1.0,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Rectangular-window one-sided PSD estimate returning `(frequencies, psd)`.
+
+#### `stft`
+
+```moonbit
+pub fn stft(
+  x : Array[Double],
+  nperseg? : Int = 256,
+  noverlap? : Int,
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+```
+
+Short-Time Fourier Transform with Hann window; each frame is the `rfft` complex spectrum of length `nperseg / 2 + 1`.
+
+#### `dwt_haar`, `idwt_haar`, `wavedec_haar`, `waverec_haar`
+
+```moonbit
+pub fn dwt_haar(x : Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+pub fn idwt_haar(approx : Array[Double], detail : Array[Double]) -> Array[Double] raise @numeric.NumericError
+pub fn wavedec_haar(x : Array[Double], level : Int) -> Array[Array[Double]] raise @numeric.NumericError
+pub fn waverec_haar(coeffs : Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+```
+
+Single-level and multi-level orthogonal Haar DWT/IDWT (`wavedec_haar` returns `[cA_L, cD_L, ..., cD_1]`).
+
+#### `dwt_db4`, `idwt_db4`
+
+```moonbit
+pub fn dwt_db4(x : Array[Double]) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+pub fn idwt_db4(approx : Array[Double], detail : Array[Double]) -> Array[Double] raise @numeric.NumericError
+```
+
+Single-level Daubechies-4 (D4 / db2) orthogonal DWT and exact inverse with periodic boundary conditions (even input length $\ge 4$).
+
+#### `cwt_morlet` & `cwt_ricker`
+
+```moonbit
+pub fn cwt_morlet(
+  x : Array[Double],
+  widths : Array[Double],
+  w0? : Double = 5.0,
+) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+
+pub fn cwt_ricker(
+  x : Array[Double],
+  widths : Array[Double],
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+Complex Morlet (central frequency `w0`, default `5.0`) and real Ricker (Mexican hat) Continuous Wavelet Transforms across positive scale array `widths`, accelerated via shared $O(S N \log N)$ split-buffer FFTs for larger widths.
+
+```moonbit
+let (freqs, psd) = @signal.welch(x, fs=1000.0, nperseg=256)
+let (cA, cD) = @signal.dwt_db4(x)
+let scalogram = @signal.cwt_ricker(x, [1.0, 2.0, 4.0, 8.0])
+```
+
+---
+
+### 2D Image & Microscopy Filters
+
+#### `convolve2d` & `fft_convolve2d`
+
+```moonbit
+pub fn convolve2d(
+  image : @matrix.Matrix,
+  kernel : @matrix.Matrix,
+  mode? : ConvolveMode = Full,
+) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn fft_convolve2d(
+  image : @matrix.Matrix,
+  kernel : @matrix.Matrix,
+  mode? : ConvolveMode = Full,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+2D linear convolution matching `scipy.signal.convolve2d` / `fftconvolve` (`Full`, `Same`, `Valid`). `convolve2d` automatically dispatches to split-buffer $O(HW \log(HW))$ `fft_convolve2d` when `kernel.rows() * kernel.cols() >= 49`.
+
+#### `gaussian_filter2d`
+
+```moonbit
+pub fn gaussian_filter2d(
+  image : @matrix.Matrix,
+  sigma_y : Double,
+  sigma_x? : Double,
+  truncate? : Double = 4.0,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Separable 2D Gaussian filter with reflected boundaries (`scipy.ndimage.gaussian_filter(..., mode='reflect')`). Uses isotropic smoothing (`sigma_x = sigma_y`) when `sigma_x` is omitted.
+
+#### `median_filter2d`
+
+```moonbit
+pub fn median_filter2d(
+  image : @matrix.Matrix,
+  kernel_h : Int,
+  kernel_w? : Int,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+2D sliding-window median filter with reflected boundaries for AFM/SEM impulse noise removal (`kernel_w` defaults to `kernel_h`; both must be positive odd integers). Uses optimal 19- and 99-comparator sorting networks for $3 \times 3$ and $5 \times 5$ windows, and unboxed Quickselect for larger kernels.
+
+```moonbit
+let smooth_img = @signal.gaussian_filter2d(afm_map, 1.5)
+let despiked = @signal.median_filter2d(afm_map, 3)
+let conv_img = @signal.convolve2d(afm_map, kernel, mode=@signal.ConvolveMode::Same)
+```
