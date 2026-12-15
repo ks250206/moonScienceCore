@@ -46,8 +46,6 @@ pub fn spherical_jn(n : Int, x : Double) -> Double raise @numeric.NumericError {
     }
     j
   } else {
-    // Miller's downward recurrence normalized by whichever of j_0(ax), j_1(ax) has larger magnitude
-    // (avoids 0/0 cancellation when ax is near k * pi where j_0(ax) == 0!)
     let m = n + 30 + (2.0 * ax).to_int()
     let mut jp = 0.0
     let mut j = 1.0e-100
@@ -175,7 +173,6 @@ pub fn spherical_harmonic(
   let am = m.abs()
   let x = @math.cos(theta)
   let s = @math.sin(theta).abs()
-  // Orthonormalized recurrence: Pbar_0^0 = 1 / sqrt(4*pi)
   let mut pmm = 1.0 / (4.0 * @numeric.PI).sqrt()
   for k = 1; k <= am; k = k + 1 {
     let fk = k.to_double()
@@ -213,8 +210,70 @@ pub fn spherical_harmonic(
 }
 
 ///|
+/// Module-level hoisted 16-point Gauss-Legendre nodes and weights on `[-1, 1]` for `debye`.
+let debye_gl_nodes : FixedArray[Double] = [
+  -0.9894009349916499, -0.9445750230732326, -0.8656312023878318, -0.7554044083550030,
+  -0.6178762444026438, -0.4580167776572274, -0.2816035507792589, -0.0950125098376374,
+  0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
+  0.7554044083550030, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499,
+]
+
+///|
+let debye_gl_weights : FixedArray[Double] = [
+  0.0271524594117541, 0.0622535239386479, 0.0951585116824928, 0.1246289712555339,
+  0.1495959888165767, 0.1691565193950025, 0.1826034150449236, 0.1894506104550685,
+  0.1894506104550685, 0.1826034150449236, 0.1691565193950025, 0.1495959888165767,
+  0.1246289712555339, 0.0951585116824928, 0.0622535239386479, 0.0271524594117541,
+]
+
+///|
+/// Bernoulli series coefficients `B_{2k} / (2k)!` for `k = 1..12` (converges to 1e-16 on `x <= 2.0`).
+let debye_bern_c : FixedArray[Double] = [
+  8.33333333333333287e-02, -1.38888888888888894e-03, 3.30687830687830710e-05, -8.26719576719576754e-07,
+  2.08767569878681002e-08, -5.28419013868749322e-10, 1.33825365306846789e-11, -3.38968029632258272e-13,
+  8.58606205627784517e-15, -2.17486869855806192e-16, 5.50900282836022953e-18, -1.39544646858125223e-19,
+]
+
+///|
+/// Exact asymptotic numerator `n * n! * zeta(n + 1)` for `n = 1..10` (index `n - 1`).
+let debye_asymp_num : FixedArray[Double] = [
+  1.64493406684822641e+00, 4.80822761263837695e+00, 1.94818182068004866e+01, 9.95450644937635190e+01,
+  6.10405837190669558e+02, 4.35606887828990693e+03, 3.54238491266634737e+04, 3.23207827189981064e+05,
+  3.26916820280144317e+06, 3.63059331160662845e+07,
+]
+
+///|
+fn pow_pos_int(t : Double, n : Int) -> Double {
+  if n == 1 {
+    return t
+  }
+  if n == 2 {
+    return t * t
+  }
+  if n == 3 {
+    return t * t * t
+  }
+  if n == 4 {
+    let t2 = t * t
+    return t2 * t2
+  }
+  let mut acc = 1.0
+  let mut base = t
+  let mut e = n
+  while e > 0 {
+    if (e & 1) == 1 {
+      acc *= base
+    }
+    base *= base
+    e = e >> 1
+  }
+  acc
+}
+
+///|
 /// Debye function `D_n(x) = (n / x^n) * int_0^x t^n / (e^t - 1) dt` for `n >= 1`, `x >= 0`.
-/// Used in solid-state lattice heat capacity (`n = 3`), Debye-Waller factors (`n = 1`), and thermal expansion.
+/// Uses Bernoulli series for `x <= 2.0`, exact `n * n! * zeta(n+1) / x^n` for large `x`,
+/// and inlined zero-allocation 16-point Gauss-Legendre quadrature in between.
 pub fn debye(n : Int, x : Double) -> Double raise @numeric.NumericError {
   if n < 1 {
     raise @numeric.InvalidInput("debye: order n must be >= 1")
@@ -226,145 +285,569 @@ pub fn debye(n : Int, x : Double) -> Double raise @numeric.NumericError {
     return 1.0
   }
   let fn_d = n.to_double()
-  // 16-point Gauss-Legendre on [0, 1] scaled by x (exact to ~1e-15 on smooth integrand)
-  // For large x > 40, integrate [0, 40] + [40, x] (tail decays as e^{-t})
-  let gl_nodes : FixedArray[Double] = [
-    -0.9894009349916499, -0.9445750230732326, -0.8656312023878318, -0.7554044083550030,
-    -0.6178762444026438, -0.4580167776572274, -0.2816035507792589, -0.0950125098376374,
-    0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
-    0.7554044083550030, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499,
-  ]
-  let gl_weights : FixedArray[Double] = [
-    0.0271524594117541, 0.0622535239386479, 0.0951585116824928, 0.1246289712555339,
-    0.1495959888165767, 0.1691565193950025, 0.1826034150449236, 0.1894506104550685,
-    0.1894506104550685, 0.1826034150449236, 0.1691565193950025, 0.1495959888165767,
-    0.1246289712555339, 0.0951585116824928, 0.0622535239386479, 0.0271524594117541,
-  ]
-  let integrand = fn(t : Double) -> Double {
-    if t == 0.0 {
-      if n == 1 { 1.0 } else { 0.0 }
-    } else if t > 700.0 {
-      0.0
+  // Small x <= 2.0: fast Bernoulli power series (zero exp/pow calls, ~1e-15 accuracy)
+  if x <= 2.0 {
+    let x2 = x * x
+    let mut sum = 1.0 - fn_d * x / (2.0 * (fn_d + 1.0))
+    let mut xk = x2
+    for k = 0; k < 12; k = k + 1 {
+      let term = fn_d * debye_bern_c.unsafe_get(k) * xk / (2 * (k + 1) + n).to_double()
+      sum += term
+      if term.abs() <= 1.0e-16 * sum.abs() {
+        break
+      }
+      xk *= x2
+    }
+    return sum
+  }
+  // Large x: exact asymptotic n * n! * zeta(n + 1) / x^n (exponentially small tail < 1e-14)
+  let asymp_thresh = 38.0 + 2.0 * fn_d
+  if x > asymp_thresh {
+    let num = if n <= 10 {
+      debye_asymp_num.unsafe_get(n - 1)
     } else {
-      let etm1 = @math.expm1(t)
-      @math.pow(t, fn_d) / etm1
+      // For n > 10, zeta(n + 1) = 1 + 2^{-(n+1)} + 3^{-(n+1)} + ... converges in <= 8 terms
+      let mut zeta = 1.0
+      for k = 2; k <= 12; k = k + 1 {
+        let term = 1.0 / pow_pos_int(k.to_double(), n + 1)
+        zeta += term
+        if term <= 1.0e-16 {
+          break
+        }
+      }
+      fn_d * gamma(fn_d + 1.0) * zeta
     }
+    return num / pow_pos_int(x, n)
   }
-  let quad_seg = fn(a : Double, b : Double) -> Double {
-    let mid = 0.5 * (a + b)
-    let half = 0.5 * (b - a)
-    let mut s = 0.0
-    for i = 0; i < 16; i = i + 1 {
-      s += gl_weights[i] * integrand(mid + half * gl_nodes[i])
-    }
-    s * half
-  }
-  let cap = 45.0 + 4.0 * fn_d
-  let upper = if x > cap { cap } else { x }
-  let n_sub = if upper <= 4.0 { 1 } else if upper <= 16.0 { 2 } else if upper <= 50.0 { 4 } else { 8 }
-  let h = upper / n_sub.to_double()
+  // Intermediate regime (2.0 < x <= asymp_thresh): inlined 16-point GL quadrature (zero closures)
+  let n_sub = if x <= 4.0 { 1 } else if x <= 16.0 { 2 } else if x <= 50.0 { 4 } else { 8 }
+  let h = x / n_sub.to_double()
+  let half = 0.5 * h
   let mut integral = 0.0
   for s = 0; s < n_sub; s = s + 1 {
-    integral += quad_seg(s.to_double() * h, (s + 1).to_double() * h)
+    let mid = (s.to_double() + 0.5) * h
+    let mut seg = 0.0
+    for i = 0; i < 16; i = i + 1 {
+      let t = mid + half * debye_gl_nodes.unsafe_get(i)
+      if t < 700.0 {
+        let val = pow_pos_int(t, n) / @math.expm1(t)
+        seg += debye_gl_weights.unsafe_get(i) * val
+      }
+    }
+    integral += seg * half
   }
-  fn_d * integral / @math.pow(x, fn_d)
+  fn_d * integral / pow_pos_int(x, n)
+}
+
+///|
+/// Sommerfeld expansion coefficients `c_m = 2 * (1 - 2^{1-2m}) * zeta(2m)` for `m = 1..7`.
+let fd_somm_c : FixedArray[Double] = [
+  1.64493406684822618e+00, 1.89406565899449153e+00, 1.97110218259487002e+00,
+  1.99246600370529503e+00, 1.99807901519654263e+00, 1.99951537028771531e+00,
+  1.99987834069195847e+00,
+]
+
+///|
+/// Precomputed static double-exponential quadrature tables for `fermi_dirac` (`h = 0.08`).
+/// Split into non-negative (`k = 0, 1, ...`) and negative (`k = -1, -2, ...`) halves for outward early exit.
+priv struct FdQuadTables {
+  h : Double
+  // Regime 1 (eta <= 1): t = exp(u - exp(-u)), dt = t * (1 + exp(-u))
+  t1_pos : FixedArray[Double]
+  w1_pos : FixedArray[Double]
+  t1_neg : FixedArray[Double]
+  w1_neg : FixedArray[Double]
+  // Regime 2a (eta > 1, [0, eta]): tanh-sinh u, 1-u, du
+  u2_pos : FixedArray[Double]
+  omu2_pos : FixedArray[Double]
+  du2_pos : FixedArray[Double]
+  u2_neg : FixedArray[Double]
+  omu2_neg : FixedArray[Double]
+  du2_neg : FixedArray[Double]
+  // Regime 2b (eta > 1, [eta, inf)): r = exp(u - exp(-u)), w = dr / (exp(r) + 1)
+  r3_pos : FixedArray[Double]
+  w3_pos : FixedArray[Double]
+  r3_neg : FixedArray[Double]
+  w3_neg : FixedArray[Double]
+}
+
+///|
+fn build_fd_tables() -> FdQuadTables {
+  let h = 0.08
+  let n1p = 76
+  let n1n = 65
+  let t1_pos = FixedArray::make(n1p, 0.0)
+  let w1_pos = FixedArray::make(n1p, 0.0)
+  for idx = 0; idx < n1p; idx = idx + 1 {
+    let u = idx.to_double() * h
+    let emu = @math.exp(-u)
+    let arg = u - emu
+    if arg < 500.0 {
+      let t = @math.exp(arg)
+      t1_pos.unsafe_set(idx, t)
+      w1_pos.unsafe_set(idx, t * (1.0 + emu))
+    }
+  }
+  let t1_neg = FixedArray::make(n1n, 0.0)
+  let w1_neg = FixedArray::make(n1n, 0.0)
+  for idx = 0; idx < n1n; idx = idx + 1 {
+    let u = -(idx + 1).to_double() * h
+    let emu = @math.exp(-u)
+    let arg = u - emu
+    if arg > -500.0 {
+      let t = @math.exp(arg)
+      t1_neg.unsafe_set(idx, t)
+      w1_neg.unsafe_set(idx, t * (1.0 + emu))
+    }
+  }
+  let n2 = 56
+  let u2_pos = FixedArray::make(n2, 0.0)
+  let omu2_pos = FixedArray::make(n2, 0.0)
+  let du2_pos = FixedArray::make(n2, 0.0)
+  let u2_neg = FixedArray::make(n2, 0.0)
+  let omu2_neg = FixedArray::make(n2, 0.0)
+  let du2_neg = FixedArray::make(n2, 0.0)
+  for idx = 0; idx < n2; idx = idx + 1 {
+    let z = idx.to_double() * h
+    let sh = @math.sinh(z)
+    let ch = @math.cosh(z)
+    let q = 0.5 * @numeric.PI * sh
+    if q < 80.0 {
+      let em2q = @math.exp(-2.0 * q)
+      let inv = 1.0 / (1.0 + em2q)
+      let u = inv
+      let omu = em2q * inv
+      u2_pos.unsafe_set(idx, u)
+      omu2_pos.unsafe_set(idx, omu)
+      du2_pos.unsafe_set(idx, @numeric.PI * ch * u * omu)
+    }
+    let zn = -(idx + 1).to_double() * h
+    let shn = @math.sinh(zn)
+    let chn = @math.cosh(zn)
+    let qn = 0.5 * @numeric.PI * shn
+    if qn > -80.0 {
+      let e2q = @math.exp(2.0 * qn)
+      let inv = 1.0 / (1.0 + e2q)
+      let u = e2q * inv
+      let omu = inv
+      u2_neg.unsafe_set(idx, u)
+      omu2_neg.unsafe_set(idx, omu)
+      du2_neg.unsafe_set(idx, @numeric.PI * chn * u * omu)
+    }
+  }
+  let n3 = 56
+  let r3_pos = FixedArray::make(n3, 0.0)
+  let w3_pos = FixedArray::make(n3, 0.0)
+  let r3_neg = FixedArray::make(n3, 0.0)
+  let w3_neg = FixedArray::make(n3, 0.0)
+  for idx = 0; idx < n3; idx = idx + 1 {
+    let u = idx.to_double() * h
+    let emu = @math.exp(-u)
+    let arg = u - emu
+    if arg < 500.0 {
+      let r = @math.exp(arg)
+      if r < 500.0 {
+        r3_pos.unsafe_set(idx, r)
+        w3_pos.unsafe_set(idx, r * (1.0 + emu) / (@math.exp(r) + 1.0))
+      }
+    }
+    let un = -(idx + 1).to_double() * h
+    let emun = @math.exp(-un)
+    let argn = un - emun
+    if argn > -500.0 {
+      let r = @math.exp(argn)
+      r3_neg.unsafe_set(idx, r)
+      w3_neg.unsafe_set(idx, r * (1.0 + emun) / (@math.exp(r) + 1.0))
+    }
+  }
+  {
+    h,
+    t1_pos,
+    w1_pos,
+    t1_neg,
+    w1_neg,
+    u2_pos,
+    omu2_pos,
+    du2_pos,
+    u2_neg,
+    omu2_neg,
+    du2_neg,
+    r3_pos,
+    w3_pos,
+    r3_neg,
+    w3_neg,
+  }
+}
+
+///|
+let fd_tables : FdQuadTables = build_fd_tables()
+
+///|
+fn fd_pow(t : Double, j_kind : Int, j : Double) -> Double {
+  match j_kind {
+    0 => 1.0 / t.sqrt()
+    1 => t.sqrt()
+    2 => t
+    3 => t * t.sqrt()
+    4 => t * t
+    5 => t * t * t
+    _ => @math.pow(t, j)
+  }
 }
 
 ///|
 /// Complete Fermi-Dirac integral of order `j > -1`:
 /// `F_j(eta) = (1 / Gamma(j + 1)) * int_0^inf t^j / (exp(t - eta) + 1) dt`.
-/// Matches the standard normalized semiconductor physics convention (`F_j(eta) -> exp(eta)` as `eta -> -inf`).
+/// Uses closed-form `j = 0`, Boltzmann limit `eta < -36`, Sommerfeld asymptotic expansion for
+/// large `eta`, fast algebraic powers for common orders `{-0.5, 0.5, 1.0, 1.5, 2.0, 3.0}`,
+/// and precomputed static double-exponential quadrature tables with early exit.
 pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericError {
   if j <= -1.0 || j.is_nan() || eta.is_nan() {
     raise @numeric.InvalidInput("fermi_dirac: requires j > -1 and finite inputs")
   }
-  // Boltzmann non-degenerate limit: F_j(eta) = e^eta * (1 - 2^{-(j+1)} e^eta + ...)
-  // Exact to IEEE-754 double precision for eta < -36 and avoids underflow down to -745!
+  // Boltzmann non-degenerate limit (overflow/underflow safe down to eta = -700)
   if eta < -36.0 {
     return @math.exp(eta)
   }
-  let norm = 1.0 / gamma(j + 1.0)
-  if eta <= 1.0 {
-    // Double-exponential substitution t = exp(u - exp(-u)) maps (-inf, +inf) -> (0, +inf)
-    let h = 0.04
-    let mut sum = 0.0
-    for k = -130; k <= 150; k = k + 1 {
-      let u = k.to_double() * h
-      let emu = @math.exp(-u)
-      let arg = u - emu
-      if arg > 500.0 || arg < -500.0 {
-        continue
+  // Exact closed form for j == 0.0: F_0(eta) = ln(1 + exp(eta))
+  if j == 0.0 {
+    if eta > 36.0 {
+      return eta
+    }
+    if eta > 0.0 {
+      let em = @math.exp(-eta)
+      return eta + (if em < 1.0e-5 { em * (1.0 - em * (0.5 - em / 3.0)) } else { @math.ln(1.0 + em) })
+    }
+    let ep = @math.exp(eta)
+    return if ep < 1.0e-5 {
+      ep * (1.0 - ep * (0.5 - ep / 3.0))
+    } else {
+      @math.ln(1.0 + ep)
+    }
+  }
+  // Classify common physics orders for fast sqrt/mul power evaluation
+  let j_kind = if j == -0.5 {
+    0
+  } else if j == 0.5 {
+    1
+  } else if j == 1.0 {
+    2
+  } else if j == 1.5 {
+    3
+  } else if j == 2.0 {
+    4
+  } else if j == 3.0 {
+    5
+  } else {
+    -1
+  }
+  // Sommerfeld asymptotic expansion for strongly degenerate regime
+  if eta > 25.0 {
+    if j_kind == 2 {
+      // Exact up to O(e^-eta): F_1(eta) = eta^2 / 2 + pi^2 / 6
+      return 0.5 * eta * eta + 1.64493406684822641
+    }
+    if j_kind == 4 {
+      // Exact up to O(e^-eta): F_2(eta) = eta^3 / 6 + (pi^2 / 6) * eta
+      return eta * (eta * eta / 6.0 + 1.64493406684822641)
+    }
+    if j_kind == 5 {
+      // Exact up to O(e^-eta): F_3(eta) = eta^4 / 24 + (pi^2 / 12) * eta^2 + 7*pi^4 / 360
+      let e2 = eta * eta
+      return e2 * (e2 / 24.0 + 0.82246703342411321) + 1.89406565899449153
+    }
+    if j >= 0.5 || eta > 32.0 {
+      let inv_e2 = 1.0 / (eta * eta)
+      let mut s = 1.0
+      let mut ff = 1.0
+      let mut ep = inv_e2
+      for m = 0; m < 7; m = m + 1 {
+        let two_m = (2 * (m + 1)).to_double()
+        ff *= (j + 3.0 - two_m) * (j + 2.0 - two_m)
+        let term = fd_somm_c.unsafe_get(m) * ff * ep
+        s += term
+        if term.abs() <= 1.0e-16 * s.abs() {
+          break
+        }
+        ep *= inv_e2
       }
-      let t = @math.exp(arg)
-      let dt_du = t * (1.0 + emu)
+      let pref = if j_kind == 1 {
+        // eta^1.5 / Gamma(2.5) = eta * sqrt(eta) / (0.75 * sqrt(pi))
+        eta * eta.sqrt() / (0.75 * @numeric.SQRT_PI)
+      } else if j_kind == 0 {
+        // eta^0.5 / Gamma(1.5) = sqrt(eta) / (0.5 * sqrt(pi))
+        eta.sqrt() / (0.5 * @numeric.SQRT_PI)
+      } else if j_kind == 3 {
+        // eta^2.5 / Gamma(3.5) = eta^2 * sqrt(eta) / (1.875 * sqrt(pi))
+        eta * eta * eta.sqrt() / (1.875 * @numeric.SQRT_PI)
+      } else {
+        @math.pow(eta, j + 1.0) / gamma(j + 2.0)
+      }
+      return pref * s
+    }
+  }
+  let norm = match j_kind {
+    0 => 1.0 / @numeric.SQRT_PI
+    1 => 2.0 / @numeric.SQRT_PI
+    2 => 1.0
+    3 => 4.0 / (3.0 * @numeric.SQRT_PI)
+    4 => 0.5
+    5 => 1.0 / 6.0
+    _ => 1.0 / gamma(j + 1.0)
+  }
+  let tbl = fd_tables
+  if eta <= 1.0 {
+    let t_pos = tbl.t1_pos
+    let w_pos = tbl.w1_pos
+    let t_neg = tbl.t1_neg
+    let w_neg = tbl.w1_neg
+    if j < 0.0 {
+      // Split [0, inf) = [0, 1] U [1, inf):
+      // Part A [0, 1]: t = u^(1/(j+1)) removes t^j singularity at t = 0 cleanly with u in [0, 1]
+      // Part B [1, inf): t = 1 + r has no singularity at r = 0
+      let jp1 = j + 1.0
+      let inv_jp1 = 1.0 / jp1
+      let is_mhalf = j_kind == 0
+      let u2p = tbl.u2_pos
+      let du2p = tbl.du2_pos
+      let u2n = tbl.u2_neg
+      let du2n = tbl.du2_neg
+      let mut sa = 0.0
+      for i = 0; i < u2p.length(); i = i + 1 {
+        let du = du2p.unsafe_get(i)
+        if du == 0.0 {
+          break
+        }
+        let u = u2p.unsafe_get(i)
+        let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = denom_inv * du
+        sa += val
+        if i > 6 && val <= 1.0e-17 * sa {
+          break
+        }
+      }
+      for i = 0; i < u2n.length(); i = i + 1 {
+        let du = du2n.unsafe_get(i)
+        if du == 0.0 {
+          break
+        }
+        let u = u2n.unsafe_get(i)
+        let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = denom_inv * du
+        sa += val
+        if i > 6 && val <= 1.0e-17 * sa {
+          break
+        }
+      }
+      let mut sb = 0.0
+      for i = 0; i < t_pos.length(); i = i + 1 {
+        let w = w_pos.unsafe_get(i)
+        if w == 0.0 {
+          break
+        }
+        let t = 1.0 + t_pos.unsafe_get(i)
+        let diff = t - eta
+        if diff > 500.0 {
+          break
+        }
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = fd_pow(t, j_kind, j) * denom_inv * w
+        sb += val
+        if i > 6 && val <= 1.0e-17 * sb {
+          break
+        }
+      }
+      for i = 0; i < t_neg.length(); i = i + 1 {
+        let w = w_neg.unsafe_get(i)
+        if w == 0.0 {
+          break
+        }
+        let t = 1.0 + t_neg.unsafe_get(i)
+        let diff = t - eta
+        let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+        let val = fd_pow(t, j_kind, j) * denom_inv * w
+        sb += val
+        if i > 6 && val <= 1.0e-17 * sb {
+          break
+        }
+      }
+      return norm * (sa / jp1 + sb) * tbl.h
+    }
+    let mut sum = 0.0
+    for i = 0; i < t_pos.length(); i = i + 1 {
+      let w = w_pos.unsafe_get(i)
+      if w == 0.0 {
+        break
+      }
+      let t = t_pos.unsafe_get(i)
       let diff = t - eta
       if diff > 500.0 {
-        continue
+        break
       }
       let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
-      let val = @math.pow(t, j) * denom_inv * dt_du
-      if @numeric.is_finite(val) {
-        sum += val
+      let val = fd_pow(t, j_kind, j) * denom_inv * w
+      sum += val
+      if i > 6 && val <= 1.0e-17 * sum {
+        break
       }
     }
-    return norm * sum * h
+    for i = 0; i < t_neg.length(); i = i + 1 {
+      let w = w_neg.unsafe_get(i)
+      if w == 0.0 {
+        break
+      }
+      let t = t_neg.unsafe_get(i)
+      let diff = t - eta
+      let denom_inv = if diff < -500.0 { 1.0 } else { 1.0 / (@math.exp(diff) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * w
+      sum += val
+      if i > 6 && val <= 1.0e-17 * sum {
+        break
+      }
+    }
+    return norm * sum * tbl.h
   }
-  // Degenerate regime (eta > 1): split at Fermi edge t = eta
-  // Part 1: [0, eta] via cancellation-free tanh-sinh quadrature
-  let h1 = 0.04
-  let mut s1 = 0.0
-  for k = -120; k <= 120; k = k + 1 {
-    let z = k.to_double() * h1
-    let sh = @math.sinh(z)
-    let ch = @math.cosh(z)
-    let q = 0.5 * @numeric.PI * sh
-    if q.abs() > 40.0 {
-      continue
+  // Degenerate regime (1 < eta <= 25/32): split at Fermi edge t = eta
+  // Part 1: [0, eta] via precomputed tanh-sinh table
+  let u2p = tbl.u2_pos
+  let omu2p = tbl.omu2_pos
+  let du2p = tbl.du2_pos
+  let u2n = tbl.u2_neg
+  let omu2n = tbl.omu2_neg
+  let du2n = tbl.du2_neg
+  let mut s1_val = 0.0
+  if j < 0.0 {
+    // Isolate t^j singularity on [0, 1] via t = u^(1/(j+1)), and Fermi edge on [1, eta] via t = 1 + (eta - 1) * u
+    let jp1 = j + 1.0
+    let inv_jp1 = 1.0 / jp1
+    let is_mhalf = j_kind == 0
+    let mut sa = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let u = u2p.unsafe_get(i)
+      let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+      let d = t - eta
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = denom_inv * du
+      sa += val
+      if i > 6 && val <= 1.0e-17 * sa {
+        break
+      }
     }
-    let (u, om_u) = if q >= 0.0 {
-      let em2q = @math.exp(-2.0 * q)
-      let inv = 1.0 / (1.0 + em2q)
-      (inv, em2q * inv)
-    } else {
-      let e2q = @math.exp(2.0 * q)
-      let inv = 1.0 / (1.0 + e2q)
-      (e2q * inv, inv)
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let u = u2n.unsafe_get(i)
+      let t = if is_mhalf { u * u } else { @math.pow(u, inv_jp1) }
+      let d = t - eta
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = denom_inv * du
+      sa += val
+      if i > 6 && val <= 1.0e-17 * sa {
+        break
+      }
     }
-    if u <= 0.0 || om_u <= 0.0 {
-      continue
+    let span = eta - 1.0
+    let mut sb = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = 1.0 + span * u2p.unsafe_get(i)
+      let d = -span * omu2p.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      sb += val
+      if i > 6 && val <= 1.0e-17 * sb {
+        break
+      }
     }
-    let du = @numeric.PI * ch * u * om_u
-    let t = eta * u
-    let d = -eta * om_u
-    let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
-    let val = @math.pow(t, j) * denom_inv * (eta * du)
-    if @numeric.is_finite(val) {
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = 1.0 + span * u2n.unsafe_get(i)
+      let d = -span * omu2n.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      sb += val
+      if i > 6 && val <= 1.0e-17 * sb {
+        break
+      }
+    }
+    s1_val = sa / jp1 + span * sb
+  } else {
+    let mut s1 = 0.0
+    for i = 0; i < u2p.length(); i = i + 1 {
+      let du = du2p.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = eta * u2p.unsafe_get(i)
+      let d = -eta * omu2p.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
       s1 += val
+      if i > 6 && val <= 1.0e-17 * s1 {
+        break
+      }
     }
+    for i = 0; i < u2n.length(); i = i + 1 {
+      let du = du2n.unsafe_get(i)
+      if du == 0.0 {
+        break
+      }
+      let t = eta * u2n.unsafe_get(i)
+      let d = -eta * omu2n.unsafe_get(i)
+      let denom_inv = if d < -500.0 { 1.0 } else { 1.0 / (@math.exp(d) + 1.0) }
+      let val = fd_pow(t, j_kind, j) * denom_inv * du
+      s1 += val
+      if i > 6 && val <= 1.0e-17 * s1 {
+        break
+      }
+    }
+    s1_val = eta * s1
   }
-  // Part 2: [eta, +inf) via t = eta + r, r = exp(u - exp(-u))
-  let h2 = 0.04
+  // Part 2: [eta, +inf) via precomputed r and w = dr / (exp(r) + 1) -> ZERO exp calls!
+  let r3p = tbl.r3_pos
+  let w3p = tbl.w3_pos
+  let r3n = tbl.r3_neg
+  let w3n = tbl.w3_neg
   let mut s2 = 0.0
-  for k = -110; k <= 110; k = k + 1 {
-    let u = k.to_double() * h2
-    let emu = @math.exp(-u)
-    let arg = u - emu
-    if arg > 500.0 || arg < -500.0 {
-      continue
+  for i = 0; i < r3p.length(); i = i + 1 {
+    let w = w3p.unsafe_get(i)
+    if w == 0.0 {
+      break
     }
-    let r = @math.exp(arg)
-    if r > 500.0 {
-      continue
-    }
-    let dr = r * (1.0 + emu)
-    let t = eta + r
-    let denom_inv = 1.0 / (@math.exp(r) + 1.0)
-    let val = @math.pow(t, j) * denom_inv * dr
-    if @numeric.is_finite(val) {
-      s2 += val
+    let val = fd_pow(eta + r3p.unsafe_get(i), j_kind, j) * w
+    s2 += val
+    if i > 6 && val <= 1.0e-17 * s2 {
+      break
     }
   }
-  norm * (s1 * h1 + s2 * h2)
+  for i = 0; i < r3n.length(); i = i + 1 {
+    let w = w3n.unsafe_get(i)
+    if w == 0.0 {
+      break
+    }
+    let val = fd_pow(eta + r3n.unsafe_get(i), j_kind, j) * w
+    s2 += val
+    if i > 6 && val <= 1.0e-17 * s2 {
+      break
+    }
+  }
+  norm * (s1_val + s2) * tbl.h
 }
 
 ///|
@@ -385,7 +868,6 @@ pub fn lambert_w0(x : Double) -> Double raise @numeric.NumericError {
     let p = (2.0 * (@numeric.E * x + 1.0)).sqrt()
     -1.0 + p * (1.0 - p / 3.0 + 11.0 * p * p / 72.0)
   } else if x < 2.5 {
-    // Smooth, strictly finite initializer across [-0.25, 2.5] including x = 1.0
     @math.ln(1.0 + x)
   } else {
     let l1 = @math.ln(x)

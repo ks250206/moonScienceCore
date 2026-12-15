@@ -1,4 +1,5 @@
 import {
+  "ks250206/moonScienceCore/internal/accel",
   "ks250206/moonScienceCore/numeric",
   "ks250206/moonScienceCore/matrix",
   "moonbitlang/core/cmp",

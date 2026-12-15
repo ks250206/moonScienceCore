@@ -231,13 +231,56 @@ pub fn Rng::normal_array(
   mean? : Double = 0.0,
   std? : Double = 1.0,
 ) -> Array[Double] {
-  Array::makei(n, fn(_) { self.normal(mean~, std~) })
+  if n <= 0 {
+    return []
+  }
+  let out = Array::make(n, 0.0)
+  let mut i = 0
+  match self.spare_normal {
+    Some(z) => {
+      out.unsafe_set(0, mean + std * z)
+      self.spare_normal = None
+      i = 1
+    }
+    None => ()
+  }
+  while i + 1 < n {
+    let mut u1 = self.uniform()
+    while u1 <= 1.0e-300 {
+      u1 = self.uniform()
+    }
+    let u2 = self.uniform()
+    let r = (-2.0 * @math.ln(u1)).sqrt()
+    let theta = @numeric.TAU * u2
+    out.unsafe_set(i, mean + std * r * @math.cos(theta))
+    out.unsafe_set(i + 1, mean + std * (r * @math.sin(theta)))
+    i += 2
+  }
+  if i < n {
+    let mut u1 = self.uniform()
+    while u1 <= 1.0e-300 {
+      u1 = self.uniform()
+    }
+    let u2 = self.uniform()
+    let r = (-2.0 * @math.ln(u1)).sqrt()
+    let theta = @numeric.TAU * u2
+    self.spare_normal = Some(r * @math.sin(theta))
+    out.unsafe_set(i, mean + std * r * @math.cos(theta))
+  }
+  out
 }
 
 ///|
 /// Generates `n` uniform `[0, 1)` samples.
 pub fn Rng::uniform_array(self : Rng, n : Int) -> Array[Double] {
-  Array::makei(n, fn(_) { self.uniform() })
+  if n <= 0 {
+    return []
+  }
+  let out = Array::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    out.unsafe_set(i, self.uniform())
+  }
+  out
 }
 
 ///|
@@ -281,6 +324,7 @@ pub struct SobolSeq {
   mut index : UInt
   x : FixedArray[UInt]
   v : Array[FixedArray[UInt]]
+  priv v_flat : FixedArray[UInt] // flattened 32 * dim, indexed c * dim + d
 }
 
 ///|
@@ -303,56 +347,55 @@ pub fn SobolSeq::new(dim : Int) -> SobolSeq raise @numeric.NumericError {
   if dim < 1 || dim > 10 {
     raise @numeric.OutOfRange("SobolSeq::new: supports 1 <= dim <= 10")
   }
-  let v : Array[FixedArray[UInt]] = []
+  let v_flat = FixedArray::make(32 * dim, 0U)
+  let v = Array::makei(dim, fn(_) { FixedArray::make(32, 0U) })
   // Dimension 0: standard Van der Corput base-2 direction numbers
-  let v0 = FixedArray::make(32, 0U)
   for i = 0; i < 32; i = i + 1 {
-    v0[i] = 1U << (31 - i)
+    let val = 1U << (31 - i)
+    v[0].unsafe_set(i, val)
+    v_flat.unsafe_set(i * dim, val)
   }
-  v.push(v0)
+  let m = FixedArray::make(32, 0U)
   for d = 1; d < dim; d = d + 1 {
     let (s, a, m_init) = sobol_polys[d]
-    let m = FixedArray::make(32, 0U)
     for i = 0; i < s; i = i + 1 {
-      m[i] = m_init[i]
+      m.unsafe_set(i, m_init[i])
     }
     for i = s; i < 32; i = i + 1 {
-      let mut val = m[i - s] ^ (m[i - s] << s)
+      let mut val = m.unsafe_get(i - s) ^ (m.unsafe_get(i - s) << s)
       for k = 1; k < s; k = k + 1 {
         if ((a >> (s - 1 - k)) & 1U) != 0U {
-          val = val ^ (m[i - k] << k)
+          val = val ^ (m.unsafe_get(i - k) << k)
         }
       }
-      m[i] = val
+      m.unsafe_set(i, val)
     }
-    let vd = FixedArray::make(32, 0U)
     for i = 0; i < 32; i = i + 1 {
-      vd[i] = m[i] << (31 - i)
+      let vd = m.unsafe_get(i) << (31 - i)
+      v[d].unsafe_set(i, vd)
+      v_flat.unsafe_set(i * dim + d, vd)
     }
-    v.push(vd)
   }
-  { dim, index: 0U, x: FixedArray::make(dim, 0U), v }
+  { dim, index: 0U, x: FixedArray::make(dim, 0U), v, v_flat }
 }
 
 ///|
 /// Returns the next `dim`-dimensional quasi-random point in `[0, 1)^dim`.
 pub fn SobolSeq::next(self : SobolSeq) -> Array[Double] {
   let inv_2_32 = 1.0 / 4294967296.0
+  let dim = self.dim
   if self.index == 0U {
     self.index = 1U
-    return Array::make(self.dim, 0.0)
+    return Array::make(dim, 0.0)
   }
-  // Rightmost zero bit of (index - 1)
-  let mut c = 0
-  let mut val = self.index - 1U
-  while (val & 1U) != 0U {
-    val = val >> 1
-    c += 1
-  }
-  let out = Array::make(self.dim, 0.0)
-  for d = 0; d < self.dim; d = d + 1 {
-    self.x[d] = self.x[d] ^ self.v[d][c]
-    out[d] = self.x[d].to_double() * inv_2_32
+  // Rightmost zero bit of (index - 1) via hardware ctz on bitwise NOT
+  let c = (self.index - 1U).lnot().ctz()
+  let base = c * dim
+  let out = Array::make(dim, 0.0)
+  for d = 0; d < dim; d = d + 1 {
+    let xd = self.x.unsafe_get(d) ^ self.v_flat.unsafe_get(base + d)
+    self.x.unsafe_set(d, xd)
+    out.unsafe_set(d, xd.to_double() * inv_2_32)
   }
   self.index = self.index + 1U
   out

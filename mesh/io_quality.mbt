@@ -17,41 +17,56 @@ pub fn TriMesh2D::quality(self : TriMesh2D) -> MeshQuality {
   if nt == 0 {
     return { min_angle_deg: 0.0, max_aspect_ratio: 0.0, mean_aspect_ratio: 0.0 }
   }
-  let mut min_ang = 180.0
+  let verts = self.vertices
+  let tris = self.triangles
+  let inv_2sqrt3 = 1.0 / (2.0 * (3.0 : Double).sqrt())
+  let mut max_cos = -1.0
   let mut max_ar = 0.0
   let mut sum_ar = 0.0
   for t = 0; t < nt; t = t + 1 {
-    let (i, j, k) = self.triangles[t]
-    let p0 = self.vertices[i]
-    let p1 = self.vertices[j]
-    let p2 = self.vertices[k]
-    let a = p1.distance(p2)
-    let b = p2.distance(p0)
-    let c = p0.distance(p1)
-    let area = self.triangle_area(t)
+    let (i, j, k) = tris.unsafe_get(t)
+    let p0 = verts.unsafe_get(i)
+    let p1 = verts.unsafe_get(j)
+    let p2 = verts.unsafe_get(k)
+    let ax = p2.x - p1.x
+    let ay = p2.y - p1.y
+    let bx = p0.x - p2.x
+    let by = p0.y - p2.y
+    let cx = p1.x - p0.x
+    let cy = p1.y - p0.y
+    let a2 = ax * ax + ay * ay
+    let b2 = bx * bx + by * by
+    let c2 = cx * cx + cy * cy
+    let a = a2.sqrt()
+    let b = b2.sqrt()
+    let c = c2.sqrt()
+    let area = 0.5 * (cx * (p2.y - p0.y) - cy * (p2.x - p0.x)).abs()
     let s = 0.5 * (a + b + c)
     let inradius = if s > 1.0e-18 { area / s } else { 1.0e-18 }
     let lmax = if a >= b && a >= c { a } else if b >= c { b } else { c }
     // Normalized aspect ratio: 1.0 for equilateral triangle
-    let ar = lmax / (2.0 * (3.0).sqrt() * inradius)
-    if ar > max_ar { max_ar = ar }
-    sum_ar += ar
-    // Smallest angle via law of cosines (opposite shortest edge)
-    let (s_short, o1, o2) = if a <= b && a <= c {
-      (a, b, c)
-    } else if b <= c {
-      (b, a, c)
-    } else {
-      (c, a, b)
+    let ar = lmax * inv_2sqrt3 / inradius
+    if ar > max_ar {
+      max_ar = ar
     }
-    let cos_ang = @numeric.clamp(
-      (o1 * o1 + o2 * o2 - s_short * s_short) / (2.0 * o1 * o2),
-      -1.0,
-      1.0,
-    )
-    let ang_deg = @math.acos(cos_ang) * 180.0 / @numeric.PI
-    if ang_deg < min_ang { min_ang = ang_deg }
+    sum_ar += ar
+    // Smallest angle has maximum cosine (opposite shortest edge)
+    let cos_ang = if a2 <= b2 && a2 <= c2 {
+      let denom = 2.0 * b * c
+      if denom > 0.0 { (b2 + c2 - a2) / denom } else { 1.0 }
+    } else if b2 <= c2 {
+      let denom = 2.0 * a * c
+      if denom > 0.0 { (a2 + c2 - b2) / denom } else { 1.0 }
+    } else {
+      let denom = 2.0 * a * b
+      if denom > 0.0 { (a2 + b2 - c2) / denom } else { 1.0 }
+    }
+    if cos_ang > max_cos {
+      max_cos = cos_ang
+    }
   }
+  let clamped = @numeric.clamp(max_cos, -1.0, 1.0)
+  let min_ang = @math.acos(clamped) * (180.0 / @numeric.PI)
   {
     min_angle_deg: min_ang,
     max_aspect_ratio: max_ar,

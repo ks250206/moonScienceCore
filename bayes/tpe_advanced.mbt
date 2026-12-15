@@ -107,20 +107,33 @@ fn fit_mv_kde_chol(
     let h = @math.pow(nf, -1.0 / (d + 4).to_double())
     let h2 = 1.25 * h * h
     let small_n_floor = 0.03 / nf
-    for i = 0; i < d; i = i + 1 {
-      for j = 0; j <= i; j = j + 1 {
-        let mut s = 0.0
-        for c in centers {
-          s += (c[i] - mean[i]) * (c[j] - mean[j])
+    let cov_raw = cov.raw_data()
+    let diff = FixedArray::make(d, 0.0)
+    for k = 0; k < n; k = k + 1 {
+      let c = centers.unsafe_get(k)
+      for i = 0; i < d; i = i + 1 {
+        diff.unsafe_set(i, c.unsafe_get(i) - mean.unsafe_get(i))
+      }
+      for i = 0; i < d; i = i + 1 {
+        let di = diff.unsafe_get(i)
+        let row_i = i * d
+        for j = 0; j <= i; j = j + 1 {
+          cov_raw.unsafe_set(row_i + j, cov_raw.unsafe_get(row_i + j) + di * diff.unsafe_get(j))
         }
-        let val = h2 * (s / nf)
-        cov.unsafe_set(i, j, val)
-        cov.unsafe_set(j, i, val)
       }
     }
+    let scale = h2 / nf
     for i = 0; i < d; i = i + 1 {
-      let cur = cov.unsafe_get(i, i)
-      cov.unsafe_set(i, i, cur + @cmp.maximum(dim_floors[i], small_n_floor))
+      let row_i = i * d
+      for j = 0; j < i; j = j + 1 {
+        let val = cov_raw.unsafe_get(row_i + j) * scale
+        cov_raw.unsafe_set(row_i + j, val)
+        cov_raw.unsafe_set(j * d + i, val)
+      }
+      cov_raw.unsafe_set(
+        row_i + i,
+        cov_raw.unsafe_get(row_i + i) * scale + @cmp.maximum(dim_floors[i], small_n_floor),
+      )
     }
   }
   let fac = @linalg.cholesky(cov)
@@ -133,43 +146,99 @@ fn fit_mv_kde_chol(
 }
 
 ///|
-/// Evaluate multivariate Gaussian KDE log-density (mixed with unit-hypercube uniform prior)
-/// for normalized point `x` in `[0, 1]^d`.
-fn mv_kde_log_density(
-  x : Array[Double],
+/// Pre-whitened multivariate Gaussian KDE evaluator (`W_k = L^{-1} c_k` computed once per trial).
+/// Reduces per-candidate evaluation from `O(N D^2)` triangular solves to a single `O(D^2)`
+/// whitening solve plus `O(N D)` squared distances on flat `FixedArray`s with zero heap allocs.
+priv struct WhitenedMvKde {
+  d : Int
+  n : Int
+  l_raw : FixedArray[Double]
+  inv_diag : FixedArray[Double]
+  w_centers : FixedArray[Double] // n * d, row k = L^{-1} centers[k]
+  const_term : Double
+  log_n1 : Double
+  wx_buf : FixedArray[Double]
+  lt_buf : FixedArray[Double]
+}
+
+///|
+fn WhitenedMvKde::new(
   centers : Array[Array[Double]],
   chol_l : @matrix.Matrix,
   log_det_l : Double,
-) -> Double {
-  let d = x.length()
+) -> WhitenedMvKde {
+  let d = chol_l.rows()
   let n = centers.length()
-  let log_2pi = @math.ln(@numeric.TAU)
-  let const_term = -0.5 * d.to_double() * log_2pi - log_det_l
-  let diff = Array::make(d, 0.0)
-  let z = Array::make(d, 0.0)
-  // Uniform prior on [0, 1]^d has density 1.0 => log_density = 0.0
-  let log_terms = Array::make(n + 1, 0.0)
-  log_terms[0] = 0.0
+  let l_raw = chol_l.raw_data()
+  let inv_diag = FixedArray::makei(d, fn(i) { 1.0 / l_raw.unsafe_get(i * d + i) })
+  let w_centers = FixedArray::make(n * d, 0.0)
   for k = 0; k < n; k = k + 1 {
-    let ck = centers[k]
+    let ck = centers.unsafe_get(k)
+    let w_off = k * d
     for i = 0; i < d; i = i + 1 {
-      diff[i] = x[i] - ck[i]
+      let l_row = i * d
+      let mut s = ck.unsafe_get(i)
+      for j = 0; j < i; j = j + 1 {
+        s -= l_raw.unsafe_get(l_row + j) * w_centers.unsafe_get(w_off + j)
+      }
+      w_centers.unsafe_set(w_off + i, s * inv_diag.unsafe_get(i))
     }
-    // Forward solve L * z = diff
+  }
+  let log_2pi = @math.ln(@numeric.TAU)
+  {
+    d,
+    n,
+    l_raw,
+    inv_diag,
+    w_centers,
+    const_term: -0.5 * d.to_double() * log_2pi - log_det_l,
+    log_n1: @math.ln((n + 1).to_double()),
+    wx_buf: FixedArray::make(d, 0.0),
+    lt_buf: FixedArray::make(n + 1, 0.0),
+  }
+}
+
+///|
+/// Zero-allocation multivariate Gaussian KDE log-density (mixed with unit-hypercube uniform prior).
+fn WhitenedMvKde::log_density(self : WhitenedMvKde, x : Array[Double]) -> Double {
+  let d = self.d
+  let n = self.n
+  let l_raw = self.l_raw
+  let inv_diag = self.inv_diag
+  let wx = self.wx_buf
+  let w_centers = self.w_centers
+  let lt_buf = self.lt_buf
+  // Whiten candidate once: L * wx = x (O(D^2))
+  for i = 0; i < d; i = i + 1 {
+    let l_row = i * d
+    let mut s = x.unsafe_get(i)
+    for j = 0; j < i; j = j + 1 {
+      s -= l_raw.unsafe_get(l_row + j) * wx.unsafe_get(j)
+    }
+    wx.unsafe_set(i, s * inv_diag.unsafe_get(i))
+  }
+  // Uniform prior on [0, 1]^d has density 1.0 => log_density = 0.0
+  lt_buf.unsafe_set(0, 0.0)
+  let mut max_lt = 0.0
+  let ct = self.const_term
+  for k = 0; k < n; k = k + 1 {
+    let w_off = k * d
     let mut q = 0.0
     for i = 0; i < d; i = i + 1 {
-      let mut s = diff[i]
-      for j = 0; j < i; j = j + 1 {
-        s -= chol_l.unsafe_get(i, j) * z[j]
-      }
-      let zi = s / chol_l.unsafe_get(i, i)
-      z[i] = zi
-      q += zi * zi
+      let diff = wx.unsafe_get(i) - w_centers.unsafe_get(w_off + i)
+      q += diff * diff
     }
-    log_terms[k + 1] = const_term - 0.5 * q
+    let lt = ct - 0.5 * q
+    lt_buf.unsafe_set(k + 1, lt)
+    if lt > max_lt {
+      max_lt = lt
+    }
   }
-  let lse = try { @numeric.log_sum_exp(log_terms) } catch { _ => 0.0 }
-  lse - @math.ln((n + 1).to_double())
+  let mut sum_e = 0.0
+  for k = 0; k <= n; k = k + 1 {
+    sum_e += @math.exp(lt_buf.unsafe_get(k) - max_lt)
+  }
+  max_lt + @math.ln(sum_e) - self.log_n1
 }
 
 ///|
@@ -225,6 +294,8 @@ pub fn tpe_optimize_multivariate(
       let bad_u = Array::makei(n_obs - n_good_c, fn(i) { u_hist[order[n_good_c + i]] })
       let (l_good, ld_good) = fit_mv_kde_chol(good_u, d, good_floors)
       let (l_bad, ld_bad) = fit_mv_kde_chol(bad_u, d, bad_floors)
+      let kde_good = WhitenedMvKde::new(good_u, l_good, ld_good)
+      let kde_bad = WhitenedMvKde::new(bad_u, l_bad, ld_bad)
       let mut best_score = -1.0e300
       let mut best_u = good_u[0]
       let p_prior = @cmp.maximum(0.15, 1.0 / (n_good_c + 1).to_double())
@@ -242,8 +313,7 @@ pub fn tpe_optimize_multivariate(
             @numeric.clamp(base[i] + delta, 0.0, 1.0)
           })
         }
-        let score = mv_kde_log_density(u, good_u, l_good, ld_good) -
-          mv_kde_log_density(u, bad_u, l_bad, ld_bad)
+        let score = kde_good.log_density(u) - kde_bad.log_density(u)
         if score > best_score {
           best_score = score
           best_u = u
@@ -433,7 +503,7 @@ fn propose_mixed_tpe(
     if multivariate {
       let (lg, ldg) = fit_mv_kde_chol(good_u, dn, good_floors)
       let (lb, ldb) = fit_mv_kde_chol(bad_u, dn, bad_floors)
-      Some((lg, ldg, lb, ldb))
+      Some((lg, WhitenedMvKde::new(good_u, lg, ldg), WhitenedMvKde::new(bad_u, lb, ldb)))
     } else {
       // Diagonal-only independent KDE
       let diag_chol = fn(cs : Array[Array[Double]], floors : Array[Double]) -> (@matrix.Matrix, Double) raise @numeric.NumericError {
@@ -455,7 +525,7 @@ fn propose_mixed_tpe(
       }
       let (lg, ldg) = diag_chol(good_u, good_floors)
       let (lb, ldb) = diag_chol(bad_u, bad_floors)
-      Some((lg, ldg, lb, ldb))
+      Some((lg, WhitenedMvKde::new(good_u, lg, ldg), WhitenedMvKde::new(bad_u, lb, ldb)))
     }
   } else {
     None
@@ -467,7 +537,7 @@ fn propose_mixed_tpe(
     let cand = Array::make(d, ParamValue::FloatVal(0.0))
     let mut score = 0.0
     match chol_opt {
-      Some((lg, ldg, lb, ldb)) => {
+      Some((lg, kde_good, kde_bad)) => {
         let p_prior = @cmp.maximum(0.15, 1.0 / (n_good + 1).to_double())
         let u = if rng.uniform() < p_prior {
           Array::makei(dn, fn(_) { rng.uniform() })
@@ -482,8 +552,7 @@ fn propose_mixed_tpe(
             @numeric.clamp(base[i] + delta, 0.0, 1.0)
           })
         }
-        score += mv_kde_log_density(u, good_u, lg, ldg) -
-          mv_kde_log_density(u, bad_u, lb, ldb)
+        score += kde_good.log_density(u) - kde_bad.log_density(u)
         for k = 0; k < dn; k = k + 1 {
           let dim_idx = num_dims[k]
           cand[dim_idx] = decode_numeric_dim(space[dim_idx], u[k])

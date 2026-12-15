@@ -1,14 +1,6 @@
 import {
+  "ks250206/moonScienceCore/internal/accel",
   "ks250206/moonScienceCore/numeric",
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/linalg",
-  "moonbitlang/core/encoding/utf8",
 }
-
-options(
-  "native-stub": [ "blas_stub.c" ],
-  targets: {
-    "blas_native.mbt": [ "native", "llvm" ],
-    "blas_pure.mbt": [ "wasm", "wasm-gc", "js" ],
-  },
-)

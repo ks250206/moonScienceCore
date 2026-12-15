@@ -79,6 +79,69 @@ pub fn simpson_fn(
 }
 
 ///|
+/// Evaluates Legendre polynomials `(P_n(z), P_{n-1}(z))` in a single three-term recurrence pass.
+fn legendre_p_and_prev(n : Int, z : Double) -> (Double, Double) {
+  if n <= 0 {
+    return (1.0, 0.0)
+  }
+  if n == 1 {
+    return (z, 1.0)
+  }
+  let mut p_prev = 1.0
+  let mut p_curr = z
+  for k = 2; k <= n; k = k + 1 {
+    let kf = k.to_double()
+    let p_next = ((2.0 * kf - 1.0) * z * p_curr - (kf - 1.0) * p_prev) / kf
+    p_prev = p_curr
+    p_curr = p_next
+  }
+  (p_curr, p_prev)
+}
+
+///|
+fn compute_gl_nodes_fixed(n : Int) -> (FixedArray[Double], FixedArray[Double]) {
+  let xs = FixedArray::make(n, 0.0)
+  let ws = FixedArray::make(n, 0.0)
+  let m = (n + 1) / 2
+  let nf = n.to_double()
+  for i = 0; i < m; i = i + 1 {
+    // Asymptotic initial guess for i-th root
+    let mut z = @math.cos(@numeric.PI * (i.to_double() + 0.75) / (nf + 0.5))
+    let mut dp = 0.0
+    for _it = 0; _it < 20; _it = _it + 1 {
+      let (pn, pnm1) = legendre_p_and_prev(n, z)
+      dp = nf * (z * pn - pnm1) / (z * z - 1.0)
+      let dz = pn / dp
+      z -= dz
+      if dz.abs() <= 1.0e-15 {
+        break
+      }
+    }
+    let w = 2.0 / ((1.0 - z * z) * dp * dp)
+    xs[i] = -z
+    xs[n - 1 - i] = z
+    ws[i] = w
+    ws[n - 1 - i] = w
+  }
+  (xs, ws)
+}
+
+let gl12_cache : (FixedArray[Double], FixedArray[Double]) = compute_gl_nodes_fixed(12)
+
+let gl16_cache : (FixedArray[Double], FixedArray[Double]) = compute_gl_nodes_fixed(16)
+
+let gl32_cache : (FixedArray[Double], FixedArray[Double]) = compute_gl_nodes_fixed(32)
+
+fn get_gl_nodes_fixed(n : Int) -> (FixedArray[Double], FixedArray[Double]) {
+  match n {
+    12 => gl12_cache
+    16 => gl16_cache
+    32 => gl32_cache
+    _ => compute_gl_nodes_fixed(n)
+  }
+}
+
+///|
 /// Computes n-point Gauss-Legendre nodes and weights on `[-1, 1]` to machine precision
 /// via Newton refinement on Legendre polynomials `P_n(x)`.
 pub fn gauss_legendre_nodes(
@@ -87,32 +150,9 @@ pub fn gauss_legendre_nodes(
   if n < 1 {
     raise @numeric.InvalidInput("gauss_legendre_nodes: n must be >= 1")
   }
-  let xs = Array::make(n, 0.0)
-  let ws = Array::make(n, 0.0)
-  let m = (n + 1) / 2
-  let nf = n.to_double()
-  for i = 0; i < m; i = i + 1 {
-    // Asymptotic initial guess for i-th root
-    let mut z = @math.cos(@numeric.PI * (i.to_double() + 0.75) / (nf + 0.5))
-    for _it = 0; _it < 20; _it = _it + 1 {
-      let pn = @special.legendre_p(n, z)
-      let pnm1 = @special.legendre_p(n - 1, z)
-      let dp = nf * (z * pn - pnm1) / (z * z - 1.0)
-      let dz = pn / dp
-      z -= dz
-      if dz.abs() <= 1.0e-15 {
-        break
-      }
-    }
-    let pn = @special.legendre_p(n, z)
-    let pnm1 = @special.legendre_p(n - 1, z)
-    let dp = nf * (z * pn - pnm1) / (z * z - 1.0)
-    let w = 2.0 / ((1.0 - z * z) * dp * dp)
-    xs[i] = -z
-    xs[n - 1 - i] = z
-    ws[i] = w
-    ws[n - 1 - i] = w
-  }
+  let (xs_f, ws_f) = get_gl_nodes_fixed(n)
+  let xs = Array::makei(n, fn(i) { xs_f[i] })
+  let ws = Array::makei(n, fn(i) { ws_f[i] })
   (xs, ws)
 }
 
@@ -124,7 +164,10 @@ pub fn gauss_legendre(
   b : Double,
   n? : Int = 16,
 ) -> Double raise @numeric.NumericError {
-  let (nodes, weights) = gauss_legendre_nodes(n)
+  if n < 1 {
+    raise @numeric.InvalidInput("gauss_legendre_nodes: n must be >= 1")
+  }
+  let (nodes, weights) = get_gl_nodes_fixed(n)
   let mid = 0.5 * (a + b)
   let half = 0.5 * (b - a)
   let mut sum = 0.0
@@ -187,6 +230,75 @@ fn gk15_panel(f : (Double) -> Double, a : Double, b : Double) -> (Double, Double
 }
 
 ///|
+fn quad_heap_sift_down(
+  ha : Array[Double],
+  hb : Array[Double],
+  hv : Array[Double],
+  he : Array[Double],
+  start : Int,
+) -> Unit {
+  let n = he.length()
+  let mut i = start
+  let sa = ha[i]
+  let sb = hb[i]
+  let sv = hv[i]
+  let se = he[i]
+  while true {
+    let left = 2 * i + 1
+    if left >= n {
+      break
+    }
+    let right = left + 1
+    let mut largest = left
+    if right < n && he[right] > he[left] {
+      largest = right
+    }
+    if he[largest] <= se {
+      break
+    }
+    ha[i] = ha[largest]
+    hb[i] = hb[largest]
+    hv[i] = hv[largest]
+    he[i] = he[largest]
+    i = largest
+  }
+  ha[i] = sa
+  hb[i] = sb
+  hv[i] = sv
+  he[i] = se
+}
+
+///|
+fn quad_heap_sift_up(
+  ha : Array[Double],
+  hb : Array[Double],
+  hv : Array[Double],
+  he : Array[Double],
+  start : Int,
+) -> Unit {
+  let mut i = start
+  let sa = ha[i]
+  let sb = hb[i]
+  let sv = hv[i]
+  let se = he[i]
+  while i > 0 {
+    let parent = (i - 1) / 2
+    if he[parent] >= se {
+      break
+    }
+    ha[i] = ha[parent]
+    hb[i] = hb[parent]
+    hv[i] = hv[parent]
+    he[i] = he[parent]
+    i = parent
+  }
+  ha[i] = sa
+  hb[i] = sb
+  hv[i] = sv
+  he[i] = se
+}
+
+///|
 /// Adaptive 15-point Gauss-Kronrod quadrature (`quad`) on `[a, b]`.
 /// Subdivides the interval with largest local error until `err <= max(epsabs, epsrel * |I|)`.
 pub fn quad(
@@ -201,7 +313,10 @@ pub fn quad(
     return { value: 0.0, abs_error: 0.0, n_eval: 0, n_subdivisions: 0, converged: true }
   }
   let (v0, e0) = gk15_panel(f, a, b)
-  let segs : Array[(Double, Double, Double, Double)] = [(a, b, v0, e0)]
+  let ha : Array[Double] = [a]
+  let hb : Array[Double] = [b]
+  let hv : Array[Double] = [v0]
+  let he : Array[Double] = [e0]
   let mut total_val = v0
   let mut total_err = e0
   let mut n_eval = 15
@@ -217,14 +332,11 @@ pub fn quad(
         converged: true,
       }
     }
-    // Find segment with largest error
-    let mut worst = 0
-    for i = 1; i < segs.length(); i = i + 1 {
-      if segs[i].3 > segs[worst].3 {
-        worst = i
-      }
-    }
-    let (sa, sb, sv, se) = segs[worst]
+    // Root of max-heap is always the segment with largest error
+    let sa = ha[0]
+    let sb = hb[0]
+    let sv = hv[0]
+    let se = he[0]
     if (sb - sa).abs() <= 1.0e-14 * @cmp.maximum(1.0, sa.abs() + sb.abs()) {
       break
     }
@@ -234,8 +346,17 @@ pub fn quad(
     n_eval += 30
     total_val = total_val - sv + v1 + v2
     total_err = total_err - se + e1 + e2
-    segs[worst] = (sa, mid, v1, e1)
-    segs.push((mid, sb, v2, e2))
+    // Replace root with child 1 and sift down, then push child 2 and sift up
+    ha[0] = sa
+    hb[0] = mid
+    hv[0] = v1
+    he[0] = e1
+    quad_heap_sift_down(ha, hb, hv, he, 0)
+    ha.push(mid)
+    hb.push(sb)
+    hv.push(v2)
+    he.push(e2)
+    quad_heap_sift_up(ha, hb, hv, he, he.length() - 1)
     n_sub += 1
   }
   let tol = @cmp.maximum(epsabs, epsrel * total_val.abs())
@@ -258,7 +379,10 @@ pub fn dblquad(
   by : Double,
   n? : Int = 12,
 ) -> Double raise @numeric.NumericError {
-  let (nodes, weights) = gauss_legendre_nodes(n)
+  if n < 1 {
+    raise @numeric.InvalidInput("gauss_legendre_nodes: n must be >= 1")
+  }
+  let (nodes, weights) = get_gl_nodes_fixed(n)
   let mx = 0.5 * (ax + bx)
   let hx = 0.5 * (bx - ax)
   let my = 0.5 * (ay + by)

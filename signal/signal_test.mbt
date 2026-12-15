@@ -209,3 +209,155 @@ test "signal: savgol_filter_xy on non-uniform grid and baseline_shirley endpoint
     assert_true(sh.baseline[i] <= iy[i] + 1.0e-9)
   }
 }
+
+///|
+test "signal fast-paths: large convolve/correlate/autocorrelate, FFT CWT, Tougaard, ModPoly, RL, monotonic find_peaks, median1d" {
+  // 1. Large convolve/correlate/autocorrelate (N >= 64 triggers FFT path) vs direct sums
+  let na = 85
+  let nb = 70
+  let a = Array::makei(na, fn(i) { @math.sin(0.23 * i.to_double()) + 0.05 * (i % 7).to_double() })
+  let b = Array::makei(nb, fn(j) { @math.cos(0.31 * j.to_double()) - 0.1 })
+  let conv_got = @signal.convolve(a, b, mode=@signal.ConvolveMode::Full)
+  let conv_ref = Array::make(na + nb - 1, 0.0)
+  for i = 0; i < na; i = i + 1 {
+    for j = 0; j < nb; j = j + 1 {
+      conv_ref[i + j] += a[i] * b[j]
+    }
+  }
+  assert_true(@numeric.all_close(conv_got, conv_ref, rtol=1.0e-11, atol=1.0e-11))
+  let corr_got = @signal.correlate(a, b, mode=@signal.ConvolveMode::Same)
+  let b_rev = Array::makei(nb, fn(j) { b[nb - 1 - j] })
+  let corr_ref = @signal.fft_convolve(a, b_rev, mode=@signal.ConvolveMode::Same)
+  assert_true(@numeric.all_close(corr_got, corr_ref, rtol=1.0e-11, atol=1.0e-11))
+  let ac_got = @signal.autocorrelate(a, normalize=false)
+  for lag = 0; lag < na; lag = lag + 1 {
+    let mut s = 0.0
+    for i = 0; i < na - lag; i = i + 1 {
+      s += a[i + lag] * a[i]
+    }
+    assert_true(@numeric.approx_eq(ac_got[lag], s, rtol=1.0e-11, atol=1.0e-11))
+  }
+
+  // 2. CWT Morlet & Ricker on large width (m >= 48 -> FFT path) vs direct convolution
+  let sig = Array::makei(128, fn(i) { @math.sin(0.19 * i.to_double()) + 0.5 * @math.cos(0.47 * i.to_double()) })
+  let m_cwt = @signal.cwt_morlet(sig, [6.0, 10.0], w0=5.0)
+  let r_cwt = @signal.cwt_ricker(sig, [6.0, 10.0])
+  let pi_neg025 = @math.pow(@numeric.PI, -0.25)
+  let pi_pos025 = @math.pow(@numeric.PI, 0.25)
+  for si = 0; si < 2; si = si + 1 {
+    let w = if si == 0 { 6.0 } else { 10.0 }
+    let m = @cmp.minimum(128, @cmp.maximum(3, (10.0 * w).to_int() | 1))
+    let mid = 0.5 * (m - 1).to_double()
+    let wr = Array::makei(m, fn(i) {
+      let t = (i.to_double() - mid) / w
+      (pi_neg025 / w.sqrt()) * @math.exp(-0.5 * t * t) * @math.cos(5.0 * t)
+    })
+    let wi = Array::makei(m, fn(i) {
+      let t = (i.to_double() - mid) / w
+      -(pi_neg025 / w.sqrt()) * @math.exp(-0.5 * t * t) * @math.sin(5.0 * t)
+    })
+    let cr_ref = @signal.fft_convolve(sig, wr, mode=@signal.ConvolveMode::Same)
+    let ci_ref = @signal.fft_convolve(sig, wi, mode=@signal.ConvolveMode::Same)
+    for i = 0; i < 128; i = i + 1 {
+      assert_true((m_cwt[si][i].re - cr_ref[i]).abs() < 1.0e-11)
+      assert_true((m_cwt[si][i].im - ci_ref[i]).abs() < 1.0e-11)
+    }
+    let rk = Array::makei(m, fn(i) {
+      let t = (i.to_double() - mid) / w
+      (2.0 / ((3.0 * w).sqrt() * pi_pos025)) * (1.0 - t * t) * @math.exp(-0.5 * t * t)
+    })
+    let rk_ref = @signal.fft_convolve(sig, rk, mode=@signal.ConvolveMode::Same)
+    assert_true(@numeric.all_close(r_cwt[si], rk_ref, rtol=1.0e-11, atol=1.0e-11))
+  }
+
+  // 3. Tougaard FFT fast path (uniform N=81) vs exact O(N^2) trapezoidal integral
+  let tx = @numeric.linspace(280.0, 320.0, 81)
+  let ty = tx.map(fn(e) { 5.0 + @signal.gaussian(e, 100.0, 290.0, 1.5) })
+  let tg = @signal.baseline_tougaard(tx, ty, b=1200.0, c=1643.0, d=0.0)
+  for i = 1; i < 81; i = i + 1 {
+    let mut acc = 0.0
+    for j = 0; j < i; j = j + 1 {
+      let t0 = tx[i] - tx[j]
+      let t1 = tx[i] - tx[j + 1]
+      let k0 = if t0 > 0.0 { t0 / ((1643.0 + t0 * t0) * (1643.0 + t0 * t0)) } else { 0.0 }
+      let k1 = if t1 > 0.0 { t1 / ((1643.0 + t1 * t1) * (1643.0 + t1 * t1)) } else { 0.0 }
+      acc += 0.5 * ((ty[j] - ty[0]) * k0 + (ty[j + 1] - ty[0]) * k1) * (tx[j + 1] - tx[j])
+    }
+    let expected = ty[0] + 1200.0 * acc
+    assert_true(@numeric.approx_eq(tg.baseline[i], expected, rtol=1.0e-11, atol=1.0e-11))
+  }
+
+  // 4. ModPoly baseline recovery & ALS on tiny n=3, 4
+  let mx = @numeric.linspace(0.0, 10.0, 101)
+  let mbg = mx.map(fn(t) { 3.0 + 0.5 * t - 0.02 * t * t })
+  let msig = Array::makei(101, fn(i) { mbg[i] + @signal.gaussian(mx[i], 25.0, 5.0, 0.5) })
+  let mp = @signal.baseline_modpoly(mx, msig, poly_order=2)
+  assert_true(mp.converged)
+  assert_true((mp.baseline[50] - mbg[50]).abs() < 0.6)
+  // Exact polynomial input is preserved to machine precision by ModPoly
+  let mp_exact = @signal.baseline_modpoly(mx, mbg, poly_order=2)
+  assert_true(@numeric.all_close(mp_exact.baseline, mbg, rtol=1.0e-12, atol=1.0e-12))
+  let als3 = @signal.baseline_als([1.0, 2.0, 1.0], lam=10.0, p=0.1)
+  assert_eq(als3.baseline.length(), 3)
+  let als4 = @signal.baseline_als([1.0, 3.0, 2.0, 1.0], lam=10.0, p=0.1)
+  assert_eq(als4.baseline.length(), 4)
+
+  // 5. find_peaks monotonic-stack path (P > 16 peaks) vs brute-force prominence & bases
+  let pn = 400
+  let py = Array::makei(pn, fn(i) {
+    let t = i.to_double()
+    @math.sin(0.6 * t) + 0.4 * @math.sin(0.13 * t) + 0.2 * @math.cos(0.07 * t)
+  })
+  let peaks = @signal.find_peaks(py, distance=4)
+  assert_true(peaks.length() > 20)
+  for pk in peaks {
+    let idx = pk.index
+    let h = py[idx]
+    let mut lmin = h
+    let mut lbase = idx
+    let mut l = idx - 1
+    while l >= 0 {
+      if py[l] < lmin { lmin = py[l]; lbase = l }
+      if py[l] > h { break }
+      l -= 1
+    }
+    let mut rmin = h
+    let mut rbase = idx
+    let mut r = idx + 1
+    while r < pn {
+      if py[r] < rmin { rmin = py[r]; rbase = r }
+      if py[r] > h { break }
+      r += 1
+    }
+    assert_eq(pk.left_base, lbase)
+    assert_eq(pk.right_base, rbase)
+    assert_true(@numeric.approx_eq(pk.prominence, h - @cmp.maximum(lmin, rmin), atol=1.0e-12))
+  }
+
+  // 6. median_filter1d sliding sorted window (K=3, 5, 7, 11) vs naive sort
+  let m1_in = Array::makei(40, fn(i) { @math.sin(1.3 * i.to_double()) * (i % 5).to_double() })
+  for k in [3, 5, 7, 11] {
+    let got = @signal.median_filter1d(m1_in, k)
+    let half = k / 2
+    for i = 0; i < 40; i = i + 1 {
+      let win = Array::makei(k, fn(d) {
+        m1_in[@cmp.maximum(0, @cmp.minimum(39, i + d - half))]
+      })
+      win.sort_by(fn(u, v) { if u < v { -1 } else if u > v { 1 } else { 0 } })
+      assert_true((got[i] - win[half]).abs() < 1.0e-14)
+    }
+  }
+
+  // 7. Richardson-Lucy with large PSF (m=19 -> FFT path) and STFT pow2
+  let psf19 = Array::makei(19, fn(i) {
+    let d = (i - 9).to_double()
+    @math.exp(-0.15 * d * d)
+  })
+  let clean = Array::makei(64, fn(i) { if i == 32 { 10.0 } else { 0.1 } })
+  let obs = @signal.convolve(clean, psf19, mode=@signal.ConvolveMode::Same)
+  let rec = @signal.deconvolve_richardson_lucy(obs, psf19, iterations=10)
+  assert_true(rec[32] > rec[20] && rec[32] > rec[44])
+  let frames = @signal.stft(sig, nperseg=64, noverlap=32)
+  assert_eq(frames.length(), 3)
+  assert_eq(frames[0].length(), 33)
+}

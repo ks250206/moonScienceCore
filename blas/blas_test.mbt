@@ -107,4 +107,18 @@ test "blas: dgemm safely handles aliased C == A or C == B" {
   let c2 = b.copy()
   @blas.dgemm(1.0, a, c2, 0.0, c2)
   assert_true(c2.approx_eq(expected, rtol=1.0e-12, atol=1.0e-12))
+
+  // Also test pure fallback (set_enabled(false)) with aliasing and non-zero beta
+  let prev = @blas.is_enabled()
+  @blas.set_enabled(false)
+  let c3 = a.copy()
+  @blas.dgemm(2.0, c3, b, 0.5, c3)
+  let expected3 = expected.scale(2.0).add(a.scale(0.5))
+  assert_true(c3.approx_eq(expected3, rtol=1.0e-12, atol=1.0e-12))
+  let big_a = @matrix.Matrix::from_fn(36, 32, fn(i, j) { ((i + j) % 7 - 3).to_double() * 0.2 })
+  let big_b = @matrix.Matrix::from_fn(32, 30, fn(i, j) { ((i * 2 - j) % 5 - 2).to_double() * 0.2 })
+  let big_pure = @blas.mat_mul(big_a, big_b)
+  @blas.set_enabled(prev)
+  let big_fast = @blas.mat_mul(big_a, big_b)
+  assert_true(big_fast.approx_eq(big_pure, rtol=1.0e-12, atol=1.0e-12))
 }

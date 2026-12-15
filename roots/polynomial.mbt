@@ -240,58 +240,193 @@ pub fn poly_roots(
     }
     return roots
   }
-  // Build d x d Frobenius companion matrix and compute initial roots via @linalg.eig_values
-  let comp = @matrix.Matrix::zeros(d, d)
-  for i = 1; i < d; i = i + 1 {
-    comp.unsafe_set(i, i - 1, 1.0)
+  // Compute Bini (1996) upper convex hull (Newton polygon) radii for initial root estimates
+  let hull_k : Array[Int] = []
+  let hull_y : Array[Double] = []
+  for k = 0; k <= d; k = k + 1 {
+    let ak = p[k].abs()
+    if ak > 0.0 {
+      let yk = @math.ln(ak)
+      while hull_k.length() >= 2 {
+        let len = hull_k.length()
+        let k1 = hull_k[len - 2].to_double()
+        let y1 = hull_y[len - 2]
+        let k2 = hull_k[len - 1].to_double()
+        let y2 = hull_y[len - 1]
+        let k3 = k.to_double()
+        // Keep upper hull: remove middle point if (k2, y2) lies on or below segment (k1, y1)-(k3, y3)
+        if (y2 - y1) * (k3 - k1) <= (yk - y1) * (k2 - k1) {
+          let _ = hull_k.pop()
+          let _ = hull_y.pop()
+        } else {
+          break
+        }
+      }
+      hull_k.push(k)
+      hull_y.push(yk)
+    }
   }
-  for i = 0; i < d; i = i + 1 {
-    comp.unsafe_set(i, d - 1, -p[i])
+  let zr = FixedArray::make(d, 0.0)
+  let zi = FixedArray::make(d, 0.0)
+  let mut idx = 0
+  let two_pi = 2.0 * @numeric.PI
+  for h = 0; h < hull_k.length() - 1; h = h + 1 {
+    let k0 = hull_k[h]
+    let k1 = hull_k[h + 1]
+    let m = k1 - k0
+    let radius = @math.exp((hull_y[h] - hull_y[h + 1]) / m.to_double())
+    let phase = 0.1234567 + 0.6180339887 * h.to_double()
+    let mf = m.to_double()
+    for j = 0; j < m; j = j + 1 {
+      let ang = two_pi * j.to_double() / mf + phase
+      zr[idx] = radius * @math.cos(ang)
+      zi[idx] = radius * @math.sin(ang)
+      idx += 1
+    }
   }
-  let z = @linalg.eig_values(comp)
-  // Polish all roots simultaneously with Aberth-Ehrlich iterations
-  let dp = poly_deriv(p)
-  for _iter = 0; _iter < 40; _iter = _iter + 1 {
-    let mut max_step = 0.0
+  // Fallback if hull did not fill all d entries
+  while idx < d {
+    let ang = two_pi * idx.to_double() / d.to_double() + 0.1234567
+    zr[idx] = @math.cos(ang)
+    zi[idx] = @math.sin(ang)
+    idx += 1
+  }
+  // Polish all roots simultaneously with Aberth-Ehrlich cubic iterations
+  // using fused (p(z), p'(z)) Horner evaluation and 1/z reversal for |z| > 1.
+  let df = d.to_double()
+  let mut converged = false
+  for _iter = 0; _iter < 200; _iter = _iter + 1 {
+    let mut max_step_sq = 0.0
     for i = 0; i < d; i = i + 1 {
-      let zi = z[i]
-      let pv = poly_eval_complex(p, zi)
-      if pv.norm() <= 1.0e-15 {
-        continue
+      let x = zr[i]
+      let y = zi[i]
+      let r2 = x * x + y * y
+      let mut ratio_r = 0.0
+      let mut ratio_i = 0.0
+      if r2 <= 1.0 {
+        let mut pr = p[d]
+        let mut pi = 0.0
+        let mut dpr = 0.0
+        let mut dpi = 0.0
+        for k = d - 1; k >= 0; k = k - 1 {
+          let ndpr = dpr * x - dpi * y + pr
+          let ndpi = dpr * y + dpi * x + pi
+          dpr = ndpr
+          dpi = ndpi
+          let npr = pr * x - pi * y + p[k]
+          let npi = pr * y + pi * x
+          pr = npr
+          pi = npi
+        }
+        let p2 = pr * pr + pi * pi
+        if p2 <= 1.0e-30 {
+          continue
+        }
+        let dp2 = dpr * dpr + dpi * dpi
+        if dp2 <= 1.0e-60 {
+          continue
+        }
+        ratio_r = (pr * dpr + pi * dpi) / dp2
+        ratio_i = (pi * dpr - pr * dpi) / dp2
+      } else {
+        // Reversed polynomial q(w) = sum p[d - k] w^k where w = 1/z
+        let wr = x / r2
+        let wi = -y / r2
+        let mut qr = p[0]
+        let mut qi = 0.0
+        let mut dqr = 0.0
+        let mut dqi = 0.0
+        for k = 1; k <= d; k = k + 1 {
+          let ndqr = dqr * wr - dqi * wi + qr
+          let ndqi = dqr * wi + dqi * wr + qi
+          dqr = ndqr
+          dqi = ndqi
+          let nqr = qr * wr - qi * wi + p[k]
+          let nqi = qr * wi + qi * wr
+          qr = nqr
+          qi = nqi
+        }
+        let q2 = qr * qr + qi * qi
+        if q2 <= 1.0e-30 {
+          continue
+        }
+        // p(z)/p'(z) = z * q(w) / (d * q(w) - w * q'(w))
+        let wdq_r = wr * dqr - wi * dqi
+        let wdq_i = wr * dqi + wi * dqr
+        let dr = df * qr - wdq_r
+        let di = df * qi - wdq_i
+        let d2 = dr * dr + di * di
+        if d2 <= 1.0e-60 {
+          continue
+        }
+        // num = z * q(w)
+        let nr = x * qr - y * qi
+        let ni = x * qi + y * qr
+        ratio_r = (nr * dr + ni * di) / d2
+        ratio_i = (ni * dr - nr * di) / d2
       }
-      let dpv = poly_eval_complex(dp, zi)
-      if dpv.norm() <= 1.0e-30 {
-        continue
-      }
-      let ratio = pv / dpv
-      let mut sum_inv = @complex.Complex::zero()
+      let mut sum_r = 0.0
+      let mut sum_i = 0.0
       for j = 0; j < d; j = j + 1 {
         if j != i {
-          let diff = zi - z[j]
-          if diff.norm() > 1.0e-30 {
-            sum_inv = sum_inv + @complex.Complex::one() / diff
+          let dx = x - zr[j]
+          let dy = y - zi[j]
+          let d2 = dx * dx + dy * dy
+          if d2 > 1.0e-60 {
+            sum_r += dx / d2
+            sum_i -= dy / d2
           }
         }
       }
-      let denom = @complex.Complex::one() - ratio * sum_inv
-      let step = if denom.norm() > 1.0e-30 { ratio / denom } else { ratio }
-      z[i] = zi - step
-      let sa = step.norm() / @cmp.maximum(1.0, zi.norm())
-      if sa > max_step {
-        max_step = sa
+      // denom = 1 - ratio * sum
+      let denom_r = 1.0 - (ratio_r * sum_r - ratio_i * sum_i)
+      let denom_i = -(ratio_r * sum_i + ratio_i * sum_r)
+      let denom2 = denom_r * denom_r + denom_i * denom_i
+      let (step_r, step_i) = if denom2 > 1.0e-60 {
+        (
+          (ratio_r * denom_r + ratio_i * denom_i) / denom2,
+          (ratio_i * denom_r - ratio_r * denom_i) / denom2,
+        )
+      } else {
+        (ratio_r, ratio_i)
+      }
+      zr[i] = x - step_r
+      zi[i] = y - step_i
+      let scale2 = if r2 > 1.0 { r2 } else { 1.0 }
+      let step_rel_sq = (step_r * step_r + step_i * step_i) / scale2
+      if step_rel_sq > max_step_sq {
+        max_step_sq = step_rel_sq
       }
     }
-    if max_step <= 1.0e-14 {
+    if max_step_sq <= 1.0e-28 {
+      converged = true
       break
     }
   }
-  for zi in z {
-    let clean_im = if zi.im.abs() < 1.0e-13 * @cmp.maximum(1.0, zi.re.abs()) {
+  if !converged {
+    // Fallback to companion matrix eigenvalues if Aberth-Ehrlich did not fully converge
+    let comp = @matrix.Matrix::zeros(d, d)
+    for i = 1; i < d; i = i + 1 {
+      comp.unsafe_set(i, i - 1, 1.0)
+    }
+    for i = 0; i < d; i = i + 1 {
+      comp.unsafe_set(i, d - 1, -p[i])
+    }
+    let eig = @linalg.eig_values(comp)
+    for i = 0; i < d; i = i + 1 {
+      zr[i] = eig[i].re
+      zi[i] = eig[i].im
+    }
+  }
+  for i = 0; i < d; i = i + 1 {
+    let re = zr[i]
+    let im = zi[i]
+    let clean_im = if im.abs() < 1.0e-13 * @cmp.maximum(1.0, re.abs()) {
       0.0
     } else {
-      zi.im
+      im
     }
-    roots.push(@complex.Complex::new(zi.re, clean_im))
+    roots.push(@complex.Complex::new(re, clean_im))
   }
   roots
 }
@@ -319,18 +454,45 @@ pub fn chebyshev_fit(
     let theta = @numeric.PI * (k.to_double() + 0.5) / nf
     fvals[k] = f(mid + half * @math.cos(theta))
   }
-  let coeffs = Array::make(n, 0.0)
-  let scale = 2.0 / nf
-  for j = 0; j < n; j = j + 1 {
-    let fj = j.to_double()
-    let mut sum = 0.0
-    for k = 0; k < n; k = k + 1 {
-      let theta = @numeric.PI * (k.to_double() + 0.5) / nf
-      sum += fvals[k] * @math.cos(fj * theta)
-    }
-    coeffs[j] = if j == 0 { 0.5 * scale * sum } else { scale * sum }
+  if n == 1 {
+    return [fvals[0]]
   }
-  coeffs
+  if n <= 16 {
+    // Angle-addition recurrence avoids FFT setup for small n while calling cos only once per j
+    let coeffs = Array::make(n, 0.0)
+    let scale = 2.0 / nf
+    let mut sum0 = 0.0
+    for k = 0; k < n; k = k + 1 {
+      sum0 += fvals[k]
+    }
+    coeffs[0] = 0.5 * scale * sum0
+    for j = 1; j < n; j = j + 1 {
+      let delta = @numeric.PI * j.to_double() / nf
+      let c_step = @math.cos(delta)
+      let s_step = @math.sin(delta)
+      let mut ck = @math.cos(0.5 * delta)
+      let mut sk = @math.sin(0.5 * delta)
+      let mut sum = 0.0
+      for k = 0; k < n; k = k + 1 {
+        sum += fvals[k] * ck
+        let next_c = ck * c_step - sk * s_step
+        let next_s = sk * c_step + ck * s_step
+        ck = next_c
+        sk = next_s
+      }
+      coeffs[j] = scale * sum
+    }
+    return coeffs
+  }
+  // O(N log N) DCT-II via @fft.dct:
+  // dct[j] = 2 * sum_{k=0}^{n-1} fvals[k] * cos(pi * j * (k + 0.5) / n)
+  let spec = @fft.dct(fvals, ortho=false)
+  let inv_n = 1.0 / nf
+  spec[0] = 0.5 * inv_n * spec[0]
+  for j = 1; j < n; j = j + 1 {
+    spec[j] = inv_n * spec[j]
+  }
+  spec
 }
 
 ///|

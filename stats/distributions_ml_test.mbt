@@ -89,4 +89,29 @@ test "ridge, lasso, elastic_net, pls_regression, kmeans, dbscan, gmm" {
   assert_true(gmm_p[0] != gmm_p[1])
   let gmm_sc = gmm.score_samples([[0.05, 0.05], [50.0, 50.0]])
   assert_true(gmm_sc[0] > gmm_sc[1])
+
+  // Verify Hamerly KMeans exactness on 4 clusters in 3D (n = 80, k = 4) + k = 1 edge case
+  let pts3d : Array[Array[Double]] = []
+  let centers = [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]]
+  for c = 0; c < 4; c = c + 1 {
+    for i = 0; i < 20; i = i + 1 {
+      let fi = i.to_double() * 0.05
+      pts3d.push([
+        centers[c][0] + @math.sin(fi) * 0.3,
+        centers[c][1] + @math.cos(fi) * 0.3,
+        centers[c][2] + (fi - 0.5) * 0.2,
+      ])
+    }
+  }
+  let km4 = @stats.kmeans(pts3d, 4, seed=11UL)
+  assert_true(km4.inertia < 15.0)
+  for c = 0; c < 4; c = c + 1 {
+    let lbl = km4.labels[c * 20]
+    for i = 1; i < 20; i = i + 1 {
+      assert_eq(km4.labels[c * 20 + i], lbl)
+    }
+  }
+  let km1 = @stats.kmeans(pts3d, 1, seed=11UL)
+  assert_eq(km1.centroids.length(), 1)
+  assert_eq(km1.labels[0], 0)
 }

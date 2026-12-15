@@ -116,6 +116,18 @@ pub fn ComplexMatrix::cols(self : ComplexMatrix) -> Int {
 }
 
 ///|
+/// Direct reference to the underlying row-major real-part storage.
+pub fn ComplexMatrix::raw_re(self : ComplexMatrix) -> FixedArray[Double] {
+  self.re
+}
+
+///|
+/// Direct reference to the underlying row-major imaginary-part storage.
+pub fn ComplexMatrix::raw_im(self : ComplexMatrix) -> FixedArray[Double] {
+  self.im
+}
+
+///|
 pub fn ComplexMatrix::copy(self : ComplexMatrix) -> ComplexMatrix {
   let n = self.rows * self.cols
   let re = FixedArray::make(n, 0.0)
@@ -298,43 +310,72 @@ pub fn ComplexMatrix::conj(self : ComplexMatrix) -> ComplexMatrix {
 }
 
 ///|
-/// Non-conjugate transpose `A^T`.
+/// Non-conjugate transpose `A^T` (32x32 cache-tiled).
 pub fn ComplexMatrix::transpose(self : ComplexMatrix) -> ComplexMatrix {
   let r = self.rows
   let c = self.cols
   let re = FixedArray::make(r * c, 0.0)
   let im = FixedArray::make(r * c, 0.0)
-  for i = 0; i < r; i = i + 1 {
-    for j = 0; j < c; j = j + 1 {
-      let src = i * c + j
-      let dst = j * r + i
-      re.unsafe_set(dst, self.re.unsafe_get(src))
-      im.unsafe_set(dst, self.im.unsafe_get(src))
+  let s_re = self.re
+  let s_im = self.im
+  let tile = 32
+  let mut i0 = 0
+  while i0 < r {
+    let i_end = if i0 + tile < r { i0 + tile } else { r }
+    let mut j0 = 0
+    while j0 < c {
+      let j_end = if j0 + tile < c { j0 + tile } else { c }
+      for i = i0; i < i_end; i = i + 1 {
+        let row_off = i * c
+        for j = j0; j < j_end; j = j + 1 {
+          let src = row_off + j
+          let dst = j * r + i
+          re.unsafe_set(dst, s_re.unsafe_get(src))
+          im.unsafe_set(dst, s_im.unsafe_get(src))
+        }
+      }
+      j0 += tile
     }
+    i0 += tile
   }
   { rows: c, cols: r, re, im }
 }
 
 ///|
-/// Hermitian conjugate transpose `A^H = conj(A)^T`.
+/// Hermitian conjugate transpose `A^H = conj(A)^T` (32x32 cache-tiled).
 pub fn ComplexMatrix::adjoint(self : ComplexMatrix) -> ComplexMatrix {
   let r = self.rows
   let c = self.cols
   let re = FixedArray::make(r * c, 0.0)
   let im = FixedArray::make(r * c, 0.0)
-  for i = 0; i < r; i = i + 1 {
-    for j = 0; j < c; j = j + 1 {
-      let src = i * c + j
-      let dst = j * r + i
-      re.unsafe_set(dst, self.re.unsafe_get(src))
-      im.unsafe_set(dst, -self.im.unsafe_get(src))
+  let s_re = self.re
+  let s_im = self.im
+  let tile = 32
+  let mut i0 = 0
+  while i0 < r {
+    let i_end = if i0 + tile < r { i0 + tile } else { r }
+    let mut j0 = 0
+    while j0 < c {
+      let j_end = if j0 + tile < c { j0 + tile } else { c }
+      for i = i0; i < i_end; i = i + 1 {
+        let row_off = i * c
+        for j = j0; j < j_end; j = j + 1 {
+          let src = row_off + j
+          let dst = j * r + i
+          re.unsafe_set(dst, s_re.unsafe_get(src))
+          im.unsafe_set(dst, -s_im.unsafe_get(src))
+        }
+      }
+      j0 += tile
     }
+    i0 += tile
   }
   { rows: c, cols: r, re, im }
 }
 
 ///|
-/// Complex matrix-matrix multiplication `self * other` (i-k-j cache-friendly loop).
+/// Complex matrix-matrix multiplication `self * other` via 4 exact real GEMMs on SoA `re`/`im`
+/// with zero temporary matrices (`o_re = a_re*b_re - a_im*b_im`, `o_im = a_re*b_im + a_im*b_re`).
 pub fn ComplexMatrix::mat_mul(
   self : ComplexMatrix,
   other : ComplexMatrix,
@@ -352,25 +393,10 @@ pub fn ComplexMatrix::mat_mul(
   let a_im = self.im
   let b_re = other.re
   let b_im = other.im
-  for i = 0; i < m; i = i + 1 {
-    let i_a = i * k_len
-    let i_o = i * n
-    for k = 0; k < k_len; k = k + 1 {
-      let ar = a_re.unsafe_get(i_a + k)
-      let ai = a_im.unsafe_get(i_a + k)
-      if ar == 0.0 && ai == 0.0 {
-        continue
-      }
-      let k_b = k * n
-      for j = 0; j < n; j = j + 1 {
-        let br = b_re.unsafe_get(k_b + j)
-        let bi = b_im.unsafe_get(k_b + j)
-        let idx = i_o + j
-        o_re.unsafe_set(idx, o_re.unsafe_get(idx) + ar * br - ai * bi)
-        o_im.unsafe_set(idx, o_im.unsafe_get(idx) + ar * bi + ai * br)
-      }
-    }
-  }
+  dgemm_raw(m, n, k_len, 1.0, a_re, b_re, 0.0, o_re)
+  dgemm_raw(m, n, k_len, -1.0, a_im, b_im, 1.0, o_re)
+  dgemm_raw(m, n, k_len, 1.0, a_re, b_im, 0.0, o_im)
+  dgemm_raw(m, n, k_len, 1.0, a_im, b_re, 1.0, o_im)
   out
 }
 

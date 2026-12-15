@@ -48,4 +48,21 @@ test "signal::gaussian_filter2d and median_filter2d AFM/SEM denoising" {
   assert_true(@numeric.approx_eq(mass, 1.0, atol=1.0e-4))
   assert_true(@numeric.approx_eq(blurred.get(3, 4), blurred.get(4, 3), atol=1.0e-14))
   assert_true(blurred.get(4, 4) > blurred.get(4, 5))
+
+  // 5x5 sorting network and 7x7 Quickselect median_filter2d vs impulse denoising
+  let big_flat = @matrix.Matrix::new(15, 15, Array::make(225, 3.0))
+  let big_noisy = big_flat.copy()
+  big_noisy.unsafe_set(7, 7, 999.0)
+  big_noisy.unsafe_set(7, 8, -999.0)
+  let clean5 = @signal.median_filter2d(big_noisy, 5)
+  assert_true(clean5.approx_eq(big_flat, atol=1.0e-12))
+  let clean7 = @signal.median_filter2d(big_noisy, 7)
+  assert_true(clean7.approx_eq(big_flat, atol=1.0e-12))
+
+  // Large 9x9 kernel convolve2d (auto-FFT dispatch) matches fft_convolve2d
+  let img16 = @matrix.Matrix::new(16, 16, Array::makei(256, fn(i) { @math.sin(0.3 * i.to_double()) }))
+  let ker9 = @matrix.Matrix::new(9, 9, Array::makei(81, fn(i) { @math.cos(0.2 * i.to_double()) }))
+  let c2d = @signal.convolve2d(img16, ker9, mode=@signal.ConvolveMode::Same)
+  let f2d = @signal.fft_convolve2d(img16, ker9, mode=@signal.ConvolveMode::Same)
+  assert_true(c2d.approx_eq(f2d, atol=1.0e-11))
 }

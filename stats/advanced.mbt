@@ -71,8 +71,9 @@ pub struct OlsResult {
 }
 
 ///|
-/// Fits multiple linear regression `y = X * beta + eps` via SVD least squares,
-/// computing standard errors, t-statistics, R^2, adjusted R^2, and overall F-test.
+/// Fits multiple linear regression `y = X * beta + eps` via a single SVD of `X`,
+/// computing `beta`, `(X^T X)^+` diagonals (standard errors), t-statistics, R^2, adjusted R^2,
+/// and overall F-test without forming `X^T X` or running a second SVD.
 pub fn ols(
   x_design : @matrix.Matrix,
   y : Array[Double],
@@ -82,8 +83,44 @@ pub fn ols(
   if y.length() != n || n <= p || p == 0 {
     raise @numeric.InvalidDimension("stats::ols: requires n > p >= 1 and y.length() == n")
   }
-  let ls = @linalg.lstsq(x_design, y)
-  let beta = ls.x
+  let dec = @linalg.svd(x_design)
+  let s_max = if dec.s.length() > 0 { dec.s.unsafe_get(0) } else { 0.0 }
+  let cutoff = s_max * 1.0e-12
+  // Compute u^T * y in row-major order over U (n x p)
+  let u_raw = dec.u.raw_data()
+  let u_cols = dec.u.cols()
+  let uty = FixedArray::make(p, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let yi = y.unsafe_get(i)
+    let u_off = i * u_cols
+    for j = 0; j < p; j = j + 1 {
+      uty.unsafe_set(j, uty.unsafe_get(j) + u_raw.unsafe_get(u_off + j) * yi)
+    }
+  }
+  let inv_s = FixedArray::make(p, 0.0)
+  let c_vec = FixedArray::make(p, 0.0)
+  for k = 0; k < p; k = k + 1 {
+    let sk = dec.s.unsafe_get(k)
+    if sk > cutoff {
+      let isv = 1.0 / sk
+      inv_s.unsafe_set(k, isv)
+      c_vec.unsafe_set(k, uty.unsafe_get(k) * isv)
+    }
+  }
+  // beta = V * c = Vt^T * c, and diag((X^T X)^+)_j = sum_k (Vt[k, j] * inv_s[k])^2
+  let vt_raw = dec.vt.raw_data()
+  let beta = Array::make(p, 0.0)
+  let xtx_inv_diag = FixedArray::make(p, 0.0)
+  for k = 0; k < p; k = k + 1 {
+    let ck = c_vec.unsafe_get(k)
+    let is2 = inv_s.unsafe_get(k) * inv_s.unsafe_get(k)
+    let vt_off = k * p
+    for j = 0; j < p; j = j + 1 {
+      let vkj = vt_raw.unsafe_get(vt_off + j)
+      beta.unsafe_set(j, beta.unsafe_get(j) + vkj * ck)
+      xtx_inv_diag.unsafe_set(j, xtx_inv_diag.unsafe_get(j) + vkj * vkj * is2)
+    }
+  }
   let y_hat = x_design.mat_vec(beta)
   let y_mean = mean(y)
   let mut ss_res = 0.0
@@ -98,9 +135,8 @@ pub fn ols(
   let mse = ss_res / dof_res
   let r2 = if ss_tot > 1.0e-30 { 1.0 - ss_res / ss_tot } else { 1.0 }
   let adj_r2 = 1.0 - (1.0 - r2) * (n - 1).to_double() / dof_res
-  let xtx_inv = @linalg.pinv(x_design.transpose().mat_mul(x_design))
   let se = Array::makei(p, fn(j) {
-    @cmp.maximum(0.0, mse * xtx_inv.unsafe_get(j, j)).sqrt()
+    @cmp.maximum(0.0, mse * xtx_inv_diag.unsafe_get(j)).sqrt()
   })
   let t_stats = Array::makei(p, fn(j) {
     if se[j] > 1.0e-30 { beta[j] / se[j] } else { 0.0 }
@@ -215,7 +251,19 @@ pub fn ks_2samp(
 }
 
 ///|
+fn quantile_from_sorted(sorted : Array[Double], q : Double) -> Double {
+  let n = sorted.length()
+  let pos = q * (n - 1).to_double()
+  let lo = @math.floor(pos).to_int()
+  let hi = @cmp.minimum(n - 1, lo + 1)
+  let frac = pos - lo.to_double()
+  sorted.unsafe_get(lo) + frac * (sorted.unsafe_get(hi) - sorted.unsafe_get(lo))
+}
+
+///|
 /// 1D Gaussian Kernel Density Estimation (KDE) with Silverman's automatic bandwidth rule.
+/// Sorts samples once and binary-searches the `[x - 8.5*bw, x + 8.5*bw]` kernel support window
+/// (`exp(-0.5 * 8.5^2) < 2e-16`) for `O(N log N + M (log N + k))` evaluation.
 pub fn kde_1d(
   samples : Array[Double],
   eval_xs : Array[Double],
@@ -225,6 +273,8 @@ pub fn kde_1d(
   if n < 2 {
     raise @numeric.InvalidInput("kde_1d: requires at least 2 samples")
   }
+  let sorted = samples.copy()
+  sorted.sort()
   let bw = match bandwidth {
     Some(h) =>
       if h <= 0.0 {
@@ -234,20 +284,50 @@ pub fn kde_1d(
       }
     None => {
       let sd = std_dev(samples)
-      let iqr = quantile(samples, 0.75) - quantile(samples, 0.25)
+      let iqr = quantile_from_sorted(sorted, 0.75) - quantile_from_sorted(sorted, 0.25)
       let scale = if iqr > 0.0 { @cmp.minimum(sd, iqr / 1.34) } else { sd }
       @cmp.maximum(1.0e-6, 0.9 * scale * @math.pow(n.to_double(), -0.2))
     }
   }
+  let s_flat = FixedArray::makei(n, fn(i) { sorted.unsafe_get(i) })
+  let s_min = s_flat.unsafe_get(0)
+  let s_max = s_flat.unsafe_get(n - 1)
   let inv_bw = 1.0 / bw
+  let half_inv_bw2 = -0.5 * inv_bw * inv_bw
+  let radius = 8.5 * bw
   let norm = inv_bw / (n.to_double() * @numeric.SQRT_2 * @numeric.SQRT_PI)
-  Array::makei(eval_xs.length(), fn(i) {
-    let x = eval_xs[i]
-    let mut acc = 0.0
-    for s in samples {
-      let z = (x - s) * inv_bw
-      acc += @math.exp(-0.5 * z * z)
+  let m = eval_xs.length()
+  let out = Array::make(m, 0.0)
+  for i = 0; i < m; i = i + 1 {
+    let x = eval_xs.unsafe_get(i)
+    let lo_val = x - radius
+    let hi_val = x + radius
+    if lo_val > s_max || hi_val < s_min {
+      continue
     }
-    acc * norm
-  })
+    // Binary search first index j with s_flat[j] >= lo_val
+    let mut lo = 0
+    let mut hi = n
+    while lo < hi {
+      let mid = (lo + hi) >> 1
+      if s_flat.unsafe_get(mid) < lo_val {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    let mut acc = 0.0
+    let mut j = lo
+    while j < n {
+      let sj = s_flat.unsafe_get(j)
+      if sj > hi_val {
+        break
+      }
+      let d = x - sj
+      acc += @math.exp(half_inv_bw2 * d * d)
+      j += 1
+    }
+    out.unsafe_set(i, acc * norm)
+  }
+  out
 }

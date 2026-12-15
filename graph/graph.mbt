@@ -93,68 +93,102 @@ pub fn ShortestPathResult::reconstruct_path(
 }
 
 ///|
-/// Binary min-heap storing `(priority, node)` pairs for `O((V + E) log V)` Dijkstra & A*.
+/// Binary min-heap storing `(priority, node)` pairs in parallel `FixedArray`s with hole-sifting
+/// for low-overhead `O((V + E) log V)` Dijkstra & A*.
 priv struct MinHeap {
-  keys : Array[Double]
-  vals : Array[Int]
+  mut keys : FixedArray[Double]
+  mut vals : FixedArray[Int]
+  mut len : Int
 }
 
 ///|
-fn MinHeap::new() -> MinHeap {
-  { keys: [], vals: [] }
-}
-
-///|
-fn MinHeap::is_empty(self : MinHeap) -> Bool {
-  self.keys.is_empty()
-}
-
-///|
-fn MinHeap::push(self : MinHeap, key : Double, val : Int) -> Unit {
-  self.keys.push(key)
-  self.vals.push(val)
-  let mut i = self.keys.length() - 1
-  while i > 0 {
-    let p = (i - 1) / 2
-    if self.keys[p] <= self.keys[i] {
-      break
-    }
-    let tk = self.keys[p]
-    self.keys[p] = self.keys[i]
-    self.keys[i] = tk
-    let tv = self.vals[p]
-    self.vals[p] = self.vals[i]
-    self.vals[i] = tv
-    i = p
+fn MinHeap::new(init_cap : Int) -> MinHeap {
+  let cap = if init_cap < 16 { 16 } else { init_cap }
+  {
+    keys: FixedArray::make(cap, 0.0),
+    vals: FixedArray::make(cap, 0),
+    len: 0,
   }
 }
 
 ///|
-fn MinHeap::pop(self : MinHeap) -> (Double, Int) {
-  let k0 = self.keys[0]
-  let v0 = self.vals[0]
-  let last_k = self.keys.pop().unwrap()
-  let last_v = self.vals.pop().unwrap()
-  let n = self.keys.length()
-  if n > 0 {
-    self.keys[0] = last_k
-    self.vals[0] = last_v
-    let mut i = 0
-    while true {
-      let l = 2 * i + 1
-      let r = l + 1
-      let mut best = i
-      if l < n && self.keys[l] < self.keys[best] { best = l }
-      if r < n && self.keys[r] < self.keys[best] { best = r }
-      if best == i { break }
-      let tk = self.keys[i]
-      self.keys[i] = self.keys[best]
-      self.keys[best] = tk
-      let tv = self.vals[i]
-      self.vals[i] = self.vals[best]
-      self.vals[best] = tv
-      i = best
+fn MinHeap::is_empty(self : MinHeap) -> Bool {
+  self.len == 0
+}
+
+///|
+fn MinHeap::grow(self : MinHeap) -> Unit {
+  let old_cap = self.keys.length()
+  let new_cap = old_cap * 2
+  let new_keys = FixedArray::make(new_cap, 0.0)
+  let new_vals = FixedArray::make(new_cap, 0)
+  let old_keys = self.keys
+  let old_vals = self.vals
+  for i = 0; i < old_cap; i = i + 1 {
+    new_keys.unsafe_set(i, old_keys.unsafe_get(i))
+    new_vals.unsafe_set(i, old_vals.unsafe_get(i))
+  }
+  self.keys = new_keys
+  self.vals = new_vals
+}
+
+///|
+fn MinHeap::push(self : MinHeap, key : Double, val : Int) -> Unit {
+  let n = self.len
+  if n == self.keys.length() {
+    self.grow()
+  }
+  self.len = n + 1
+  let keys = self.keys
+  let vals = self.vals
+  let mut i = n
+  while i > 0 {
+    let p = (i - 1) >> 1
+    let pk = keys.unsafe_get(p)
+    if pk <= key {
+      break
     }
+    keys.unsafe_set(i, pk)
+    vals.unsafe_set(i, vals.unsafe_get(p))
+    i = p
+  }
+  keys.unsafe_set(i, key)
+  vals.unsafe_set(i, val)
+}
+
+///|
+fn MinHeap::pop(self : MinHeap) -> (Double, Int) {
+  let keys = self.keys
+  let vals = self.vals
+  let k0 = keys.unsafe_get(0)
+  let v0 = vals.unsafe_get(0)
+  let n = self.len - 1
+  self.len = n
+  if n > 0 {
+    let last_k = keys.unsafe_get(n)
+    let last_v = vals.unsafe_get(n)
+    let mut i = 0
+    let half = n >> 1
+    while i < half {
+      let mut child = (i << 1) + 1
+      let right = child + 1
+      let mut ck = keys.unsafe_get(child)
+      if right < n {
+        let rk = keys.unsafe_get(right)
+        if rk < ck {
+          child = right
+          ck = rk
+        }
+      }
+      if last_k <= ck {
+        break
+      }
+      keys.unsafe_set(i, ck)
+      vals.unsafe_set(i, vals.unsafe_get(child))
+      i = child
+    }
+    keys.unsafe_set(i, last_k)
+    vals.unsafe_set(i, last_v)
   }
   (k0, v0)
 }
@@ -172,7 +206,7 @@ pub fn dijkstra(
   let dist = Array::make(g.n_nodes, inf)
   let pred = Array::make(g.n_nodes, -1)
   dist[source] = 0.0
-  let heap = MinHeap::new()
+  let heap = MinHeap::new(g.n_nodes)
   heap.push(0.0, source)
   while !heap.is_empty() {
     let (d, u) = heap.pop()
@@ -209,11 +243,16 @@ pub fn astar(
   let inf = 1.0 / 0.0
   let g_score = Array::make(g.n_nodes, inf)
   let pred = Array::make(g.n_nodes, -1)
+  let closed = FixedArray::make(g.n_nodes, false)
   g_score[source] = 0.0
-  let heap = MinHeap::new()
+  let heap = MinHeap::new(g.n_nodes)
   heap.push(heuristic(source), source)
   while !heap.is_empty() {
-    let (f_cur, u) = heap.pop()
+    let (_, u) = heap.pop()
+    if closed.unsafe_get(u) {
+      continue
+    }
+    closed.unsafe_set(u, true)
     if u == goal {
       let rev : Array[Int] = []
       let mut cur = goal
@@ -224,18 +263,20 @@ pub fn astar(
       let m = rev.length()
       return Some((g_score[goal], Array::makei(m, fn(i) { rev[m - 1 - i] })))
     }
-    if f_cur > g_score[u] + heuristic(u) + 1.0e-12 {
-      continue
-    }
+    let gu = g_score[u]
     for e in g.adj[u] {
       if e.weight < 0.0 {
         raise @numeric.InvalidInput("astar: negative edge weight encountered")
       }
-      let cand = g_score[u] + e.weight
-      if cand < g_score[e.to] {
-        g_score[e.to] = cand
-        pred[e.to] = u
-        heap.push(cand + heuristic(e.to), e.to)
+      let v = e.to
+      if closed.unsafe_get(v) {
+        continue
+      }
+      let cand = gu + e.weight
+      if cand < g_score[v] {
+        g_score[v] = cand
+        pred[v] = u
+        heap.push(cand + heuristic(v), v)
       }
     }
   }
@@ -247,34 +288,55 @@ pub fn astar(
 /// Returns `(n_components, labels)` where `labels[i]` is the 0-based component ID of node `i`.
 pub fn connected_components(g : Graph) -> (Int, Array[Int]) {
   let n = g.n_nodes
-  // Build undirected adjacency for weakly connected components if graph is directed
-  let undir : Array[Array[Int]] = Array::makei(n, fn(_) { [] })
-  for u = 0; u < n; u = u + 1 {
-    for e in g.adj[u] {
-      undir[u].push(e.to)
-      if g.directed {
+  let labels = Array::make(n, -1)
+  let mut comp = 0
+  let stack : Array[Int] = []
+  if !g.directed {
+    // Undirected graph: traverse g.adj directly with zero graph copy
+    for start = 0; start < n; start = start + 1 {
+      if labels[start] != -1 {
+        continue
+      }
+      labels[start] = comp
+      stack.push(start)
+      while !stack.is_empty() {
+        let u = stack.pop().unwrap()
+        for e in g.adj[u] {
+          let v = e.to
+          if labels[v] == -1 {
+            labels[v] = comp
+            stack.push(v)
+          }
+        }
+      }
+      comp += 1
+    }
+  } else {
+    // Directed graph: build undirected adjacency for weakly connected components
+    let undir : Array[Array[Int]] = Array::makei(n, fn(_) { [] })
+    for u = 0; u < n; u = u + 1 {
+      for e in g.adj[u] {
+        undir[u].push(e.to)
         undir[e.to].push(u)
       }
     }
-  }
-  let labels = Array::make(n, -1)
-  let mut comp = 0
-  for start = 0; start < n; start = start + 1 {
-    if labels[start] != -1 {
-      continue
-    }
-    labels[start] = comp
-    let stack : Array[Int] = [start]
-    while !stack.is_empty() {
-      let u = stack.pop().unwrap()
-      for v in undir[u] {
-        if labels[v] == -1 {
-          labels[v] = comp
-          stack.push(v)
+    for start = 0; start < n; start = start + 1 {
+      if labels[start] != -1 {
+        continue
+      }
+      labels[start] = comp
+      stack.push(start)
+      while !stack.is_empty() {
+        let u = stack.pop().unwrap()
+        for v in undir[u] {
+          if labels[v] == -1 {
+            labels[v] = comp
+            stack.push(v)
+          }
         }
       }
+      comp += 1
     }
-    comp += 1
   }
   (comp, labels)
 }

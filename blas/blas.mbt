@@ -1,52 +1,51 @@
 ///|
 /// Optional OpenBLAS / LAPACK native acceleration layer with automatic Pure MoonBit fallback.
 ///
-/// On `native` and `llvm` targets, dynamically loads OpenBLAS / MKL / Apple Accelerate /
-/// Netlib LAPACK (via `MOONSCI_BLAS_LIB`, explicit `load(path)`, or standard OS library paths).
-/// On `wasm-gc`, `wasm`, and `js` — or whenever no native BLAS library is found or `set_enabled(false)`
-/// is set — all functions transparently delegate to Pure MoonBit `@matrix` and `@linalg`.
-
-///|
-let enabled_flag : Ref[Bool] = Ref(true)
+/// Delegates to `ks250206/moonScienceCore/internal/accel`:
+/// - On `native` and `llvm` targets, dynamically loads OpenBLAS / MKL / Apple Accelerate /
+///   Netlib LAPACK (via `MOONSCI_BLAS_LIB`, explicit `load(path)`, or standard OS library paths),
+///   and accelerates `mat_mul` / `dgemm` with built-in SIMD-packed `dgemm_fast` even when no
+///   external BLAS library is installed.
+/// - On `wasm-gc`, `wasm`, and `js` — or whenever `set_enabled(false)` is active — all functions
+///   transparently run Pure MoonBit BLIS GEMM and `@linalg`.
 
 ///|
 /// Explicitly loads an OpenBLAS / LAPACK shared library from `path` (native/llvm only).
 /// Returns `true` if BLAS symbols were successfully resolved.
 pub fn load(path : String) -> Bool {
-  let bytes = @utf8.encode(path)
-  ffi_blas_load(bytes, bytes.length()) != 0
+  @accel.load(path)
 }
 
 ///|
 /// Enables or disables native BLAS/LAPACK dispatch (useful for A/B benchmarking and debugging).
 pub fn set_enabled(enabled : Bool) -> Unit {
-  enabled_flag.val = enabled
+  @accel.set_enabled(enabled)
 }
 
 ///|
 /// Returns whether native BLAS/LAPACK dispatch is currently enabled.
 pub fn is_enabled() -> Bool {
-  enabled_flag.val
+  @accel.is_enabled()
 }
 
 ///|
-/// Returns `true` if a native BLAS library is loaded and enabled.
+/// Returns `true` if an external native BLAS library is loaded and enabled.
 pub fn is_available() -> Bool {
-  enabled_flag.val && ffi_blas_is_available() != 0
+  @accel.is_blas_available()
 }
 
 ///|
 /// Returns `true` if native LAPACK routines (`dgesv`, `dsyevd`, `dgesdd`, `dpotrf`, `dgeqrf`) are available and enabled.
 pub fn has_lapack() -> Bool {
-  enabled_flag.val && ffi_blas_has_lapack() != 0
+  @accel.has_lapack()
 }
 
 ///|
 /// Human-readable active backend identifier (`"openblas/lapack"`, `"openblas/blas-only"`, or `"pure-moonbit"`).
 pub fn backend_name() -> String {
-  if !enabled_flag.val || ffi_blas_is_available() == 0 {
+  if !@accel.is_blas_available() {
     "pure-moonbit"
-  } else if ffi_blas_has_lapack() != 0 {
+  } else if @accel.has_lapack() {
     "openblas/lapack"
   } else {
     "openblas/blas-only"
@@ -55,8 +54,8 @@ pub fn backend_name() -> String {
 
 ///|
 /// Accelerated dense matrix multiplication `C = A * B`.
-/// Dispatches directly to `cblas_dgemm` / `dgemm_` with zero copy when available,
-/// falling back to Pure MoonBit `@matrix.Matrix::mat_mul`.
+/// Dispatches directly to `@accel.dgemm_fast` (OpenBLAS or built-in SIMD GEMM) when enabled,
+/// falling back to Pure MoonBit BLIS GEMM.
 pub fn mat_mul(
   a : @matrix.Matrix,
   b : @matrix.Matrix,
@@ -66,12 +65,12 @@ pub fn mat_mul(
       "blas::mat_mul: incompatible shapes (\{a.rows()}x\{a.cols()}) and (\{b.rows()}x\{b.cols()})",
     )
   }
-  if is_available() {
-    let m = a.rows()
-    let k = a.cols()
-    let n = b.cols()
-    let out = @matrix.Matrix::zeros(m, n)
-    let rc = ffi_blas_dgemm(
+  let m = a.rows()
+  let k = a.cols()
+  let n = b.cols()
+  let out = @matrix.Matrix::zeros(m, n)
+  if @accel.is_enabled() {
+    let rc = @accel.dgemm_fast(
       m,
       n,
       k,
@@ -85,11 +84,25 @@ pub fn mat_mul(
       return out
     }
   }
-  a.mat_mul(b)
+  @matrix.dgemm_pure_offset(
+    m,
+    n,
+    k,
+    1.0,
+    a.raw_data(),
+    0,
+    b.raw_data(),
+    0,
+    0.0,
+    out.raw_data(),
+    0,
+  )
+  out
 }
 
 ///|
 /// In-place BLAS Level 3 GEMM: `c = alpha * a * b + beta * c`.
+/// Scales `c` in-place without allocating a temporary product matrix and safely handles aliased `c == a` or `c == b`.
 pub fn dgemm(
   alpha : Double,
   a : @matrix.Matrix,
@@ -105,37 +118,24 @@ pub fn dgemm(
   let m = a.rows()
   let k = a.cols()
   let n = b.cols()
-  if is_available() {
-    let c_raw = c.raw_data()
-    let a_raw = if physical_equal(a.raw_data(), c_raw) {
-      a.raw_data().copy()
-    } else {
-      a.raw_data()
-    }
-    let b_raw = if physical_equal(b.raw_data(), c_raw) {
-      b.raw_data().copy()
-    } else {
-      b.raw_data()
-    }
-    let rc = ffi_blas_dgemm(m, n, k, alpha, a_raw, b_raw, beta, c_raw)
+  let c_raw = c.raw_data()
+  let a_raw = if physical_equal(a.raw_data(), c_raw) {
+    a.raw_data().copy()
+  } else {
+    a.raw_data()
+  }
+  let b_raw = if physical_equal(b.raw_data(), c_raw) {
+    b.raw_data().copy()
+  } else {
+    b.raw_data()
+  }
+  if @accel.is_enabled() {
+    let rc = @accel.dgemm_fast(m, n, k, alpha, a_raw, b_raw, beta, c_raw)
     if rc == 0 {
       return
     }
   }
-  // Pure MoonBit fallback
-  let prod = a.mat_mul(b)
-  let p_raw = prod.raw_data()
-  let c_raw = c.raw_data()
-  let total = m * n
-  if beta == 0.0 {
-    for i = 0; i < total; i = i + 1 {
-      c_raw.unsafe_set(i, alpha * p_raw.unsafe_get(i))
-    }
-  } else {
-    for i = 0; i < total; i = i + 1 {
-      c_raw.unsafe_set(i, alpha * p_raw.unsafe_get(i) + beta * c_raw.unsafe_get(i))
-    }
-  }
+  @matrix.dgemm_pure_offset(m, n, k, alpha, a_raw, 0, b_raw, 0, beta, c_raw, 0)
 }
 
 ///|
@@ -151,10 +151,10 @@ pub fn solve(
     )
   }
   let n = a.rows()
-  if has_lapack() && n > 0 {
+  if @accel.has_lapack() && n > 0 {
     let b_fix = FixedArray::makei(n, fn(i) { b.unsafe_get(i) })
     let x_fix = FixedArray::make(n, 0.0)
-    let rc = ffi_lapack_dgesv(n, a.raw_data(), b_fix, x_fix)
+    let rc = @accel.lapack_dgesv(n, a.raw_data(), b_fix, x_fix)
     if rc == 0 {
       return Array::makei(n, fn(i) { x_fix.unsafe_get(i) })
     } else if rc > 0 {
@@ -174,9 +174,9 @@ pub fn cholesky(
     raise @numeric.InvalidDimension("blas::cholesky: matrix must be square")
   }
   let n = a.rows()
-  if has_lapack() && n > 0 {
+  if @accel.has_lapack() && n > 0 {
     let l_mat = @matrix.Matrix::zeros(n, n)
-    let rc = ffi_lapack_dpotrf(n, a.raw_data(), l_mat.raw_data())
+    let rc = @accel.lapack_dpotrf(n, a.raw_data(), l_mat.raw_data())
     if rc == 0 {
       return @linalg.CholeskyResult::new(l_mat)
     } else if rc > 0 {
@@ -196,11 +196,11 @@ pub fn qr(
 ) -> @linalg.QrResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
-  if has_lapack() && m > 0 && n > 0 {
+  if @accel.has_lapack() && m > 0 && n > 0 {
     let k = if m < n { m } else { n }
     let q_mat = @matrix.Matrix::zeros(m, k)
     let r_mat = @matrix.Matrix::zeros(k, n)
-    let rc = ffi_lapack_qr(m, n, a.raw_data(), q_mat.raw_data(), r_mat.raw_data())
+    let rc = @accel.lapack_qr(m, n, a.raw_data(), q_mat.raw_data(), r_mat.raw_data())
     if rc == 0 {
       return @linalg.QrResult::new(q_mat, r_mat)
     }
@@ -218,10 +218,10 @@ pub fn eigh(
     raise @numeric.InvalidDimension("blas::eigh: matrix must be square")
   }
   let n = a.rows()
-  if has_lapack() && n > 0 {
+  if @accel.has_lapack() && n > 0 {
     let w_fix = FixedArray::make(n, 0.0)
     let v_mat = @matrix.Matrix::zeros(n, n)
-    let rc = ffi_lapack_dsyevd(n, a.raw_data(), w_fix, v_mat.raw_data())
+    let rc = @accel.lapack_dsyevd(n, a.raw_data(), w_fix, v_mat.raw_data())
     if rc == 0 {
       let w = Array::makei(n, fn(i) { w_fix.unsafe_get(i) })
       return @linalg.EighResult::new(w, v_mat)
@@ -238,12 +238,12 @@ pub fn svd(
 ) -> @linalg.SvdResult raise @numeric.NumericError {
   let m = a.rows()
   let n = a.cols()
-  if has_lapack() && m > 0 && n > 0 {
+  if @accel.has_lapack() && m > 0 && n > 0 {
     let k = if m < n { m } else { n }
     let u_mat = @matrix.Matrix::zeros(m, k)
     let s_fix = FixedArray::make(k, 0.0)
     let vt_mat = @matrix.Matrix::zeros(k, n)
-    let rc = ffi_lapack_dgesdd(
+    let rc = @accel.lapack_dgesdd(
       m,
       n,
       a.raw_data(),

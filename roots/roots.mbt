@@ -305,6 +305,8 @@ pub fn broyden(
   } catch {
     _ => @linalg.pinv(j0)
   }
+  let u = FixedArray::make(n, 0.0)
+  let st_b = FixedArray::make(n, 0.0)
   for iter = 1; iter <= max_iter; iter = iter + 1 {
     if rnorm <= tol {
       return { x, fval: fx, residual_norm: rnorm, n_iter: iter - 1, converged: true }
@@ -322,18 +324,25 @@ pub fn broyden(
       denom += s[i] * by[i]
     }
     if denom.abs() > 1.0e-18 {
-      let u = Array::makei(n, fn(i) { (s[i] - by[i]) / denom })
-      let st_b = Array::make(n, 0.0)
-      for j = 0; j < n; j = j + 1 {
-        let mut acc = 0.0
-        for i = 0; i < n; i = i + 1 {
-          acc += s[i] * b_inv.unsafe_get(i, j)
+      for i = 0; i < n; i = i + 1 {
+        u[i] = (s[i] - by[i]) / denom
+        st_b[i] = 0.0
+      }
+      // Row-major accumulation of st_b = s^T * B^{-1}
+      for i = 0; i < n; i = i + 1 {
+        let si = s[i]
+        if si != 0.0 {
+          for j = 0; j < n; j = j + 1 {
+            st_b[j] = st_b[j] + si * b_inv.unsafe_get(i, j)
+          }
         }
-        st_b[j] = acc
       }
       for i = 0; i < n; i = i + 1 {
-        for j = 0; j < n; j = j + 1 {
-          b_inv.unsafe_set(i, j, b_inv.unsafe_get(i, j) + u[i] * st_b[j])
+        let ui = u[i]
+        if ui != 0.0 {
+          for j = 0; j < n; j = j + 1 {
+            b_inv.unsafe_set(i, j, b_inv.unsafe_get(i, j) + ui * st_b[j])
+          }
         }
       }
     } else {

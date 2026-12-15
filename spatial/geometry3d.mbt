@@ -56,7 +56,45 @@ fn orient_face_away(
 }
 
 ///|
-/// 3D Convex Hull via exact incremental horizon algorithm.
+priv struct HullFace3D {
+  a : Int
+  b : Int
+  c : Int
+  nx : Double
+  ny : Double
+  nz : Double
+  offset : Double
+  outside : Array[Int]
+}
+
+///|
+fn make_hull_face(
+  px : FixedArray[Double],
+  py : FixedArray[Double],
+  pz : FixedArray[Double],
+  a : Int,
+  b : Int,
+  c : Int,
+) -> HullFace3D {
+  let ax = px.unsafe_get(a)
+  let ay = py.unsafe_get(a)
+  let az = pz.unsafe_get(a)
+  let ux = px.unsafe_get(b) - ax
+  let uy = py.unsafe_get(b) - ay
+  let uz = pz.unsafe_get(b) - az
+  let vx = px.unsafe_get(c) - ax
+  let vy = py.unsafe_get(c) - ay
+  let vz = pz.unsafe_get(c) - az
+  let nx = uy * vz - uz * vy
+  let ny = uz * vx - ux * vz
+  let nz = ux * vy - uy * vx
+  let offset = nx * ax + ny * ay + nz * az
+  { a, b, c, nx, ny, nz, offset, outside: [] }
+}
+
+///|
+/// 3D Convex Hull via Quickhull conflict lists with cached face planes `(nx, ny, nz, offset)`
+/// and O(E log E) canonical horizon edge sorting.
 /// Returns outward-oriented triangular faces, unique hull vertex indices,
 /// surface area, and enclosed volume.
 pub fn convex_hull_3d(
@@ -66,21 +104,36 @@ pub fn convex_hull_3d(
   if n < 4 {
     raise @numeric.InvalidInput("convex_hull_3d: need at least 4 points")
   }
+  let px = FixedArray::make(n, 0.0)
+  let py = FixedArray::make(n, 0.0)
+  let pz = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let pt = points.unsafe_get(i)
+    px.unsafe_set(i, pt.x)
+    py.unsafe_set(i, pt.y)
+    pz.unsafe_set(i, pt.z)
+  }
   // 1. Find initial non-degenerate seed tetrahedron (i0, i1, i2, i3)
   let mut i0 = 0
   for i = 1; i < n; i = i + 1 {
-    if points[i].x < points[i0].x ||
-      (points[i].x == points[i0].x && points[i].y < points[i0].y) {
+    if px.unsafe_get(i) < px.unsafe_get(i0) ||
+      (px.unsafe_get(i) == px.unsafe_get(i0) && py.unsafe_get(i) < py.unsafe_get(i0)) {
       i0 = i
     }
   }
   let mut i1 = -1
   let mut max_d2 = -1.0
+  let x0 = px.unsafe_get(i0)
+  let y0 = py.unsafe_get(i0)
+  let z0 = pz.unsafe_get(i0)
   for i = 0; i < n; i = i + 1 {
     if i == i0 {
       continue
     }
-    let d2 = (points[i] - points[i0]).norm_sq()
+    let dx = px.unsafe_get(i) - x0
+    let dy = py.unsafe_get(i) - y0
+    let dz = pz.unsafe_get(i) - z0
+    let d2 = dx * dx + dy * dy + dz * dz
     if d2 > max_d2 {
       max_d2 = d2
       i1 = i
@@ -121,66 +174,148 @@ pub fn convex_hull_3d(
     raise @numeric.InvalidInput("convex_hull_3d: points are coplanar")
   }
   let center = (points[i0] + points[i1] + points[i2] + points[i3]).scale(0.25)
-  let mut faces : Array[(Int, Int, Int)] = [
-    orient_face_away(points, i0, i1, i2, center),
-    orient_face_away(points, i0, i1, i3, center),
-    orient_face_away(points, i1, i2, i3, center),
-    orient_face_away(points, i2, i0, i3, center),
+  let f0 = orient_face_away(points, i0, i1, i2, center)
+  let f1 = orient_face_away(points, i0, i1, i3, center)
+  let f2 = orient_face_away(points, i1, i2, i3, center)
+  let f3 = orient_face_away(points, i2, i0, i3, center)
+  let active : Array[HullFace3D] = [
+    make_hull_face(px, py, pz, f0.0, f0.1, f0.2),
+    make_hull_face(px, py, pz, f1.0, f1.1, f1.2),
+    make_hull_face(px, py, pz, f2.0, f2.1, f2.2),
+    make_hull_face(px, py, pz, f3.0, f3.1, f3.2),
   ]
   let scale = max_d2.sqrt()
   let eps = 1.0e-11 * scale * scale * scale
-  // 2. Incrementally add remaining points
+  // Partition remaining points into initial face conflict lists (interior points discarded immediately)
   for p = 0; p < n; p = p + 1 {
     if p == i0 || p == i1 || p == i2 || p == i3 {
       continue
     }
-    let pt = points[p]
-    let visible : Array[(Int, Int, Int)] = []
-    let kept : Array[(Int, Int, Int)] = []
-    for f in faces {
-      let nrm = face_normal(points[f.0], points[f.1], points[f.2])
-      if nrm.dot(pt - points[f.0]) > eps {
-        visible.push(f)
-      } else {
-        kept.push(f)
+    let x = px.unsafe_get(p)
+    let y = py.unsafe_get(p)
+    let z = pz.unsafe_get(p)
+    for fi = 0; fi < 4; fi = fi + 1 {
+      let fc = active[fi]
+      if fc.nx * x + fc.ny * y + fc.nz * z - fc.offset > eps {
+        fc.outside.push(p)
+        break
       }
     }
-    if visible.is_empty() {
+  }
+  // Reusable edge scratch arrays for O(E log E) horizon detection
+  let vis_edges : Array[(Int, Int, Int, Int)] = []
+  let orphans : Array[Int] = []
+  let new_faces : Array[HullFace3D] = []
+  // 2. Quickhull loop: expand furthest conflict point until all conflict lists are empty
+  while true {
+    // Pick an active face with non-empty conflict list
+    let mut seed_fi = -1
+    for fi = 0; fi < active.length(); fi = fi + 1 {
+      if !active[fi].outside.is_empty() {
+        seed_fi = fi
+        break
+      }
+    }
+    if seed_fi < 0 {
+      break
+    }
+    let seed = active[seed_fi]
+    // Find furthest point p in seed.outside
+    let mut best_p = seed.outside[0]
+    let mut best_dist = -1.0e300
+    for q in seed.outside {
+      let d = seed.nx * px.unsafe_get(q) +
+        seed.ny * py.unsafe_get(q) +
+        seed.nz * pz.unsafe_get(q) -
+        seed.offset
+      if d > best_dist {
+        best_dist = d
+        best_p = q
+      }
+    }
+    let bpx = px.unsafe_get(best_p)
+    let bpy = py.unsafe_get(best_p)
+    let bpz = pz.unsafe_get(best_p)
+    vis_edges.clear()
+    orphans.clear()
+    // Find all visible faces in active via in-place swap-remove
+    let mut idx = 0
+    while idx < active.length() {
+      let fc = active[idx]
+      if fc.nx * bpx + fc.ny * bpy + fc.nz * bpz - fc.offset > eps {
+        let a = fc.a
+        let b = fc.b
+        let c = fc.c
+        vis_edges.push(if a < b { (a, b, a, b) } else { (b, a, a, b) })
+        vis_edges.push(if b < c { (b, c, b, c) } else { (c, b, b, c) })
+        vis_edges.push(if c < a { (c, a, c, a) } else { (a, c, c, a) })
+        for q in fc.outside {
+          if q != best_p {
+            orphans.push(q)
+          }
+        }
+        let last = active.pop().unwrap()
+        if idx < active.length() {
+          active[idx] = last
+        }
+      } else {
+        idx += 1
+      }
+    }
+    if vis_edges.is_empty() {
+      seed.outside.clear()
       continue
     }
-    // Collect directed horizon edges: edges (u, v) in visible whose reverse (v, u) is not in visible
-    let vis_edges : Array[(Int, Int)] = []
-    for f in visible {
-      vis_edges.push((f.0, f.1))
-      vis_edges.push((f.1, f.2))
-      vis_edges.push((f.2, f.0))
+    // Sort canonical edges in O(E log E); edges appearing once form the horizon
+    vis_edges.sort_by(fn(e1, e2) {
+      if e1.0 != e2.0 { e1.0 - e2.0 } else { e1.1 - e2.1 }
+    })
+    new_faces.clear()
+    let ne = vis_edges.length()
+    let mut ei = 0
+    while ei < ne {
+      let cur = vis_edges[ei]
+      let mut ej = ei + 1
+      while ej < ne && vis_edges[ej].0 == cur.0 && vis_edges[ej].1 == cur.1 {
+        ej += 1
+      }
+      if ej == ei + 1 {
+        let nf = make_hull_face(px, py, pz, cur.2, cur.3, best_p)
+        new_faces.push(nf)
+        active.push(nf)
+      }
+      ei = ej
     }
-    for e in vis_edges {
-      let mut has_twin = false
-      for o in vis_edges {
-        if o.0 == e.1 && o.1 == e.0 {
-          has_twin = true
+    // Reassign orphaned conflict points exclusively to the newly created cone faces
+    for q in orphans {
+      let qx = px.unsafe_get(q)
+      let qy = py.unsafe_get(q)
+      let qz = pz.unsafe_get(q)
+      for nf in new_faces {
+        if nf.nx * qx + nf.ny * qy + nf.nz * qz - nf.offset > eps {
+          nf.outside.push(q)
           break
         }
       }
-      if !has_twin {
-        kept.push((e.0, e.1, p))
-      }
     }
-    faces = kept
   }
   // 3. Gather unique vertices, surface area, and enclosed volume
-  let used = Array::make(n, false)
+  let used = FixedArray::make(n, false)
+  let faces : Array[(Int, Int, Int)] = Array(capacity=active.length())
   let mut area = 0.0
   let mut vol6 = 0.0
-  for f in faces {
-    used[f.0] = true
-    used[f.1] = true
-    used[f.2] = true
-    let pa = points[f.0]
-    let pb = points[f.1]
-    let pc = points[f.2]
-    area += 0.5 * (pb - pa).cross(pc - pa).norm()
+  for fc in active {
+    let a = fc.a
+    let b = fc.b
+    let c = fc.c
+    faces.push((a, b, c))
+    used[a] = true
+    used[b] = true
+    used[c] = true
+    area += 0.5 * (fc.nx * fc.nx + fc.ny * fc.ny + fc.nz * fc.nz).sqrt()
+    let pa = points[a]
+    let pb = points[b]
+    let pc = points[c]
     vol6 += pa.dot(pb.cross(pc))
   }
   let vertices : Array[Int] = []
@@ -193,81 +328,9 @@ pub fn convex_hull_3d(
 }
 
 ///|
-/// Ensure tetrahedron `(i, j, k, l)` has positive signed volume (`orient3d > 0`).
-fn orient_tet_positive(
-  pts : Array[@vector.Vec3],
-  i : Int,
-  j : Int,
-  k : Int,
-  l : Int,
-) -> (Int, Int, Int, Int) {
-  if orient3d(pts[i], pts[j], pts[k], pts[l]) < 0.0 {
-    (i, k, j, l)
-  } else {
-    (i, j, k, l)
-  }
-}
-
-///|
-/// Canonical unordered triple key for triangular face matching in 3D Bowyer-Watson.
-fn sorted_face_key(a : Int, b : Int, c : Int) -> (Int, Int, Int) {
-  let mut x = a
-  let mut y = b
-  let mut z = c
-  if x > y { let t = x; x = y; y = t }
-  if y > z { let t = y; y = z; z = t }
-  if x > y { let t = x; x = y; y = t }
-  (x, y, z)
-}
-
-///|
-/// Cached tetrahedron record storing precomputed circumsphere `(ox, oy, oz, r2, max_x)`
-/// for sweepline-pruned 3D Bowyer-Watson tetrahedralization.
-priv struct Tet3DCache {
-  a : Int
-  b : Int
-  c : Int
-  d : Int
-  ox : Double
-  oy : Double
-  oz : Double
-  r2 : Double
-  max_x : Double
-  valid : Bool
-}
-
-///|
-fn make_tet3d_cache(
-  pts : Array[@vector.Vec3],
-  i : Int,
-  j : Int,
-  k : Int,
-  l : Int,
-) -> Tet3DCache {
-  let (a, b, c, d) = orient_tet_positive(pts, i, j, k, l)
-  let pa = pts.unsafe_get(a)
-  let u = pts.unsafe_get(b) - pa
-  let v = pts.unsafe_get(c) - pa
-  let w = pts.unsafe_get(d) - pa
-  let det = u.dot(v.cross(w))
-  if det.abs() <= 1.0e-30 {
-    return { a, b, c, d, ox: 0.0, oy: 0.0, oz: 0.0, r2: 0.0, max_x: 1.0e300, valid: false }
-  }
-  let num = v.cross(w).scale(u.norm_sq()) +
-    w.cross(u).scale(v.norm_sq()) +
-    u.cross(v).scale(w.norm_sq())
-  let o = num.scale(0.5 / det)
-  let r2 = o.norm_sq()
-  let ox = pa.x + o.x
-  let oy = pa.y + o.y
-  let oz = pa.z + o.z
-  { a, b, c, d, ox, oy, oz, r2, max_x: ox + r2.sqrt(), valid: true }
-}
-
-///|
-/// 3D Delaunay Tetrahedralization via sweepline-pruned Bowyer-Watson incremental insertion:
-/// caches circumspheres per tetrahedron, retires completed tetrahedra once `p.x > ox + r`,
-/// and deduplicates cavity faces in O(F log F).
+/// 3D Delaunay Tetrahedralization via sweepline-pruned Bowyer-Watson incremental insertion
+/// on flat SoA arrays with in-place swap-remove (zero copying of surviving tetrahedra)
+/// and reusable cavity-face scratch buffers.
 /// Returns positively oriented tetrahedra `(i, j, k, l)`.
 pub fn delaunay_3d(
   points : Array[@vector.Vec3],
@@ -301,98 +364,286 @@ pub fn delaunay_3d(
     raise @numeric.InvalidInput("delaunay_3d: degenerate coincident points")
   }
   let j_scale = 1.0e-10 * span
-  let work_pts : Array[@vector.Vec3] = Array::makei(n, fn(i) {
+  let wx = FixedArray::make(n + 4, 0.0)
+  let wy = FixedArray::make(n + 4, 0.0)
+  let wz = FixedArray::make(n + 4, 0.0)
+  for i = 0; i < n; i = i + 1 {
     let fi = (i + 1).to_double()
-    let jx = j_scale * @math.sin(12.9898 * fi + 1.0)
-    let jy = j_scale * @math.sin(78.233 * fi + 2.0)
-    let jz = j_scale * @math.sin(37.719 * fi + 3.0)
-    @vector.Vec3::new(points[i].x + jx, points[i].y + jy, points[i].z + jz)
-  })
+    let pt = points.unsafe_get(i)
+    wx.unsafe_set(i, pt.x + j_scale * @math.sin(12.9898 * fi + 1.0))
+    wy.unsafe_set(i, pt.y + j_scale * @math.sin(78.233 * fi + 2.0))
+    wz.unsafe_set(i, pt.z + j_scale * @math.sin(37.719 * fi + 3.0))
+  }
   // Sort insertion order by jittered x ascending for sweepline retirement
   let order = Array::makei(n, fn(i) { i })
   order.sort_by(fn(i, j) {
-    let xi = work_pts.unsafe_get(i).x
-    let xj = work_pts.unsafe_get(j).x
+    let xi = wx.unsafe_get(i)
+    let xj = wx.unsafe_get(j)
     if xi < xj { -1 } else if xi > xj { 1 } else { 0 }
   })
   let cx = 0.5 * (min_x + max_x)
   let cy = 0.5 * (min_y + max_y)
   let cz = 0.5 * (min_z + max_z)
   let big = 50.0 * span
-  work_pts.push(@vector.Vec3::new(cx - big, cy - big, cz - big))
-  work_pts.push(@vector.Vec3::new(cx + 3.0 * big, cy - big, cz - big))
-  work_pts.push(@vector.Vec3::new(cx - big, cy + 3.0 * big, cz - big))
-  work_pts.push(@vector.Vec3::new(cx - big, cy - big, cz + 3.0 * big))
-  let mut active : Array[Tet3DCache] = [
-    make_tet3d_cache(work_pts, n, n + 1, n + 2, n + 3),
-  ]
+  wx.unsafe_set(n, cx - big)
+  wy.unsafe_set(n, cy - big)
+  wz.unsafe_set(n, cz - big)
+  wx.unsafe_set(n + 1, cx + 3.0 * big)
+  wy.unsafe_set(n + 1, cy - big)
+  wz.unsafe_set(n + 1, cz - big)
+  wx.unsafe_set(n + 2, cx - big)
+  wy.unsafe_set(n + 2, cy + 3.0 * big)
+  wz.unsafe_set(n + 2, cz - big)
+  wx.unsafe_set(n + 3, cx - big)
+  wy.unsafe_set(n + 3, cy - big)
+  wz.unsafe_set(n + 3, cz + 3.0 * big)
+  // Flat SoA active tetrahedra with in-place swap-remove
+  let cap = 6 * n + 32
+  let ta : Array[Int] = Array(capacity=cap)
+  let tb : Array[Int] = Array(capacity=cap)
+  let tc : Array[Int] = Array(capacity=cap)
+  let td : Array[Int] = Array(capacity=cap)
+  let tox : Array[Double] = Array(capacity=cap)
+  let toy : Array[Double] = Array(capacity=cap)
+  let toz : Array[Double] = Array(capacity=cap)
+  let tr2 : Array[Double] = Array(capacity=cap)
+  let tmax_x : Array[Double] = Array(capacity=cap)
+  let tvalid : Array[Bool] = Array(capacity=cap)
+  let mut n_act = 0
+  let push_tet = fn(i : Int, j : Int, k : Int, l : Int) {
+    let pax = wx.unsafe_get(i)
+    let pay = wy.unsafe_get(i)
+    let paz = wz.unsafe_get(i)
+    let mut ux = wx.unsafe_get(j) - pax
+    let mut uy = wy.unsafe_get(j) - pay
+    let mut uz = wz.unsafe_get(j) - paz
+    let mut vx = wx.unsafe_get(k) - pax
+    let mut vy = wy.unsafe_get(k) - pay
+    let mut vz = wz.unsafe_get(k) - paz
+    let wxv = wx.unsafe_get(l) - pax
+    let wyv = wy.unsafe_get(l) - pay
+    let wzv = wz.unsafe_get(l) - paz
+    let a = i
+    let mut b = j
+    let mut c = k
+    let d = l
+    // det = (u x v) . w
+    let mut det = (uy * vz - uz * vy) * wxv +
+      (uz * vx - ux * vz) * wyv +
+      (ux * vy - uy * vx) * wzv
+    if det < 0.0 {
+      b = k
+      c = j
+      let tx = ux; ux = vx; vx = tx
+      let ty = uy; uy = vy; vy = ty
+      let tz = uz; uz = vz; vz = tz
+      det = -det
+    }
+    let (ox, oy, oz, r2, mx, valid) = if det <= 1.0e-30 {
+      (0.0, 0.0, 0.0, 0.0, 1.0e300, false)
+    } else {
+      let u2 = ux * ux + uy * uy + uz * uz
+      let v2 = vx * vx + vy * vy + vz * vz
+      let w2 = wxv * wxv + wyv * wyv + wzv * wzv
+      let vcw_x = vy * wzv - vz * wyv
+      let vcw_y = vz * wxv - vx * wzv
+      let vcw_z = vx * wyv - vy * wxv
+      let wcu_x = wyv * uz - wzv * uy
+      let wcu_y = wzv * ux - wxv * uz
+      let wcu_z = wxv * uy - wyv * ux
+      let ucv_x = uy * vz - uz * vy
+      let ucv_y = uz * vx - ux * vz
+      let ucv_z = ux * vy - uy * vx
+      let inv = 0.5 / det
+      let rx = (vcw_x * u2 + wcu_x * v2 + ucv_x * w2) * inv
+      let ry = (vcw_y * u2 + wcu_y * v2 + ucv_y * w2) * inv
+      let rz = (vcw_z * u2 + wcu_z * v2 + ucv_z * w2) * inv
+      let rr2 = rx * rx + ry * ry + rz * rz
+      let ox0 = pax + rx
+      (ox0, pay + ry, paz + rz, rr2, ox0 + rr2.sqrt(), true)
+    }
+    if n_act < ta.length() {
+      ta[n_act] = a
+      tb[n_act] = b
+      tc[n_act] = c
+      td[n_act] = d
+      tox[n_act] = ox
+      toy[n_act] = oy
+      toz[n_act] = oz
+      tr2[n_act] = r2
+      tmax_x[n_act] = mx
+      tvalid[n_act] = valid
+    } else {
+      ta.push(a)
+      tb.push(b)
+      tc.push(c)
+      td.push(d)
+      tox.push(ox)
+      toy.push(oy)
+      toz.push(oz)
+      tr2.push(r2)
+      tmax_x.push(mx)
+      tvalid.push(valid)
+    }
+    n_act += 1
+  }
+  push_tet(n, n + 1, n + 2, n + 3)
   let completed : Array[(Int, Int, Int, Int)] = []
+  let fk0 : Array[Int] = Array(capacity=128)
+  let fk1 : Array[Int] = Array(capacity=128)
+  let fk2 : Array[Int] = Array(capacity=128)
+  let ff0 : Array[Int] = Array(capacity=128)
+  let ff1 : Array[Int] = Array(capacity=128)
+  let ff2 : Array[Int] = Array(capacity=128)
   let retire_eps = 1.0e-8 * span
   for oi = 0; oi < n; oi = oi + 1 {
     let p = order.unsafe_get(oi)
-    let pt = work_pts.unsafe_get(p)
-    let px = pt.x
-    let py = pt.y
-    let pz = pt.z
-    let next_active : Array[Tet3DCache] = []
-    // (k0, k1, k2, f0, f1, f2)
-    let faces : Array[(Int, Int, Int, Int, Int, Int)] = []
-    for t in active {
-      if t.valid && px > t.max_x + retire_eps {
-        if t.a < n && t.b < n && t.c < n && t.d < n {
-          completed.push((t.a, t.b, t.c, t.d))
+    let px = wx.unsafe_get(p)
+    let py = wy.unsafe_get(p)
+    let pz = wz.unsafe_get(p)
+    let mut nf = 0
+    let mut idx = 0
+    while idx < n_act {
+      let valid = tvalid.unsafe_get(idx)
+      if valid && px > tmax_x.unsafe_get(idx) + retire_eps {
+        let a = ta.unsafe_get(idx)
+        let b = tb.unsafe_get(idx)
+        let c = tc.unsafe_get(idx)
+        let d = td.unsafe_get(idx)
+        if a < n && b < n && c < n && d < n {
+          completed.push((a, b, c, d))
+        }
+        n_act -= 1
+        if idx < n_act {
+          ta[idx] = ta.unsafe_get(n_act)
+          tb[idx] = tb.unsafe_get(n_act)
+          tc[idx] = tc.unsafe_get(n_act)
+          td[idx] = td.unsafe_get(n_act)
+          tox[idx] = tox.unsafe_get(n_act)
+          toy[idx] = toy.unsafe_get(n_act)
+          toz[idx] = toz.unsafe_get(n_act)
+          tr2[idx] = tr2.unsafe_get(n_act)
+          tmax_x[idx] = tmax_x.unsafe_get(n_act)
+          tvalid[idx] = tvalid.unsafe_get(n_act)
         }
         continue
       }
-      if t.valid {
-        let ddx = px - t.ox
-        let ddy = py - t.oy
-        let ddz = pz - t.oz
-        if ddx * ddx + ddy * ddy + ddz * ddz < t.r2 * (1.0 - 1.0e-12) {
-          let f0 = sorted_face_key(t.a, t.b, t.c)
-          let f1 = sorted_face_key(t.a, t.b, t.d)
-          let f2 = sorted_face_key(t.a, t.c, t.d)
-          let f3 = sorted_face_key(t.b, t.c, t.d)
-          faces.push((f0.0, f0.1, f0.2, t.a, t.b, t.c))
-          faces.push((f1.0, f1.1, f1.2, t.a, t.b, t.d))
-          faces.push((f2.0, f2.1, f2.2, t.a, t.c, t.d))
-          faces.push((f3.0, f3.1, f3.2, t.b, t.c, t.d))
+      if valid {
+        let ddx = px - tox.unsafe_get(idx)
+        let ddy = py - toy.unsafe_get(idx)
+        let ddz = pz - toz.unsafe_get(idx)
+        if ddx * ddx + ddy * ddy + ddz * ddz < tr2.unsafe_get(idx) * (1.0 - 1.0e-12) {
+          let a = ta.unsafe_get(idx)
+          let b = tb.unsafe_get(idx)
+          let c = tc.unsafe_get(idx)
+          let d = td.unsafe_get(idx)
+          let add_face = fn(u : Int, v : Int, w : Int) {
+            let mut k0 = u
+            let mut k1 = v
+            let mut k2 = w
+            if k0 > k1 { let t = k0; k0 = k1; k1 = t }
+            if k1 > k2 { let t = k1; k1 = k2; k2 = t }
+            if k0 > k1 { let t = k0; k0 = k1; k1 = t }
+            if nf < fk0.length() {
+              fk0[nf] = k0
+              fk1[nf] = k1
+              fk2[nf] = k2
+              ff0[nf] = u
+              ff1[nf] = v
+              ff2[nf] = w
+            } else {
+              fk0.push(k0)
+              fk1.push(k1)
+              fk2.push(k2)
+              ff0.push(u)
+              ff1.push(v)
+              ff2.push(w)
+            }
+            nf += 1
+          }
+          add_face(a, b, c)
+          add_face(a, b, d)
+          add_face(a, c, d)
+          add_face(b, c, d)
+          n_act -= 1
+          if idx < n_act {
+            ta[idx] = ta.unsafe_get(n_act)
+            tb[idx] = tb.unsafe_get(n_act)
+            tc[idx] = tc.unsafe_get(n_act)
+            td[idx] = td.unsafe_get(n_act)
+            tox[idx] = tox.unsafe_get(n_act)
+            toy[idx] = toy.unsafe_get(n_act)
+            toz[idx] = toz.unsafe_get(n_act)
+            tr2[idx] = tr2.unsafe_get(n_act)
+            tmax_x[idx] = tmax_x.unsafe_get(n_act)
+            tvalid[idx] = tvalid.unsafe_get(n_act)
+          }
           continue
         }
       }
-      next_active.push(t)
+      idx += 1
     }
-    // Sort cavity faces in O(F log F) and keep boundary faces (count == 1)
-    faces.sort_by(fn(x, y) {
-      if x.0 != y.0 {
-        x.0 - y.0
-      } else if x.1 != y.1 {
-        x.1 - y.1
-      } else {
-        x.2 - y.2
+    // Sort cavity faces in-place via Shell sort (fast, zero allocations)
+    let mut gap = nf / 2
+    while gap > 0 {
+      for i = gap; i < nf; i = i + 1 {
+        let c0 = fk0.unsafe_get(i)
+        let c1 = fk1.unsafe_get(i)
+        let c2 = fk2.unsafe_get(i)
+        let u0 = ff0.unsafe_get(i)
+        let u1 = ff1.unsafe_get(i)
+        let u2 = ff2.unsafe_get(i)
+        let mut j = i - gap
+        while j >= 0 {
+          let j0 = fk0.unsafe_get(j)
+          let j1 = fk1.unsafe_get(j)
+          let j2 = fk2.unsafe_get(j)
+          if j0 > c0 || (j0 == c0 && (j1 > c1 || (j1 == c1 && j2 > c2))) {
+            fk0[j + gap] = j0
+            fk1[j + gap] = j1
+            fk2[j + gap] = j2
+            ff0[j + gap] = ff0.unsafe_get(j)
+            ff1[j + gap] = ff1.unsafe_get(j)
+            ff2[j + gap] = ff2.unsafe_get(j)
+            j -= gap
+          } else {
+            break
+          }
+        }
+        fk0[j + gap] = c0
+        fk1[j + gap] = c1
+        fk2[j + gap] = c2
+        ff0[j + gap] = u0
+        ff1[j + gap] = u1
+        ff2[j + gap] = u2
       }
-    })
-    let nf = faces.length()
+      gap = gap / 2
+    }
     let mut i = 0
     while i < nf {
-      let cur = faces.unsafe_get(i)
+      let c0 = fk0.unsafe_get(i)
+      let c1 = fk1.unsafe_get(i)
+      let c2 = fk2.unsafe_get(i)
       let mut j = i + 1
       while j < nf &&
-        faces.unsafe_get(j).0 == cur.0 &&
-        faces.unsafe_get(j).1 == cur.1 &&
-        faces.unsafe_get(j).2 == cur.2 {
+        fk0.unsafe_get(j) == c0 &&
+        fk1.unsafe_get(j) == c1 &&
+        fk2.unsafe_get(j) == c2 {
         j += 1
       }
       if j == i + 1 {
-        next_active.push(make_tet3d_cache(work_pts, cur.3, cur.4, cur.5, p))
+        push_tet(ff0.unsafe_get(i), ff1.unsafe_get(i), ff2.unsafe_get(i), p)
       }
       i = j
     }
-    active = next_active
   }
-  for t in active {
-    if t.a < n && t.b < n && t.c < n && t.d < n {
-      completed.push((t.a, t.b, t.c, t.d))
+  for idx = 0; idx < n_act; idx = idx + 1 {
+    let a = ta.unsafe_get(idx)
+    let b = tb.unsafe_get(idx)
+    let c = tc.unsafe_get(idx)
+    let d = td.unsafe_get(idx)
+    if a < n && b < n && c < n && d < n {
+      completed.push((a, b, c, d))
     }
   }
   // Filter zero-volume slivers against original unjittered coordinates

@@ -45,28 +45,102 @@ pub fn std_dev(
 }
 
 ///|
-/// Linear-interpolated quantile for `q in [0, 1]`.
+/// In-place `O(N)` expected-time 3-way Hoare Quickselect with median-of-three pivot.
+/// Postcondition: `a[k]` holds the `k`-th smallest element, every element in `a[0..k-1]` is `<= a[k]`,
+/// and every element in `a[k+1..n-1]` is `>= a[k]`.
+fn quickselect_inplace(a : FixedArray[Double], k : Int) -> Double {
+  let mut left = 0
+  let mut right = a.length() - 1
+  while left < right {
+    let mid = left + ((right - left) >> 1)
+    let al = a.unsafe_get(left)
+    let am = a.unsafe_get(mid)
+    let ar = a.unsafe_get(right)
+    let pivot = if al <= am {
+      if am <= ar { am } else if al <= ar { ar } else { al }
+    } else if al <= ar {
+      al
+    } else if am <= ar {
+      ar
+    } else {
+      am
+    }
+    let mut lt = left
+    let mut i = left
+    let mut gt = right
+    while i <= gt {
+      let v = a.unsafe_get(i)
+      if v < pivot {
+        a.unsafe_set(i, a.unsafe_get(lt))
+        a.unsafe_set(lt, v)
+        lt += 1
+        i += 1
+      } else if v > pivot {
+        a.unsafe_set(i, a.unsafe_get(gt))
+        a.unsafe_set(gt, v)
+        gt -= 1
+      } else {
+        i += 1
+      }
+    }
+    if k < lt {
+      right = lt - 1
+    } else if k > gt {
+      left = gt + 1
+    } else {
+      return pivot
+    }
+  }
+  a.unsafe_get(k)
+}
+
+///|
+/// Linear-interpolated quantile for `q in [0, 1]` using `O(N)` Quickselect.
 pub fn quantile(
   xs : Array[Double],
   q : Double,
 ) -> Double raise @numeric.NumericError {
-  if xs.is_empty() {
+  let n = xs.length()
+  if n == 0 {
     raise @numeric.InvalidInput("stats::quantile: empty array")
   }
   if q < 0.0 || q > 1.0 {
     raise @numeric.OutOfRange("stats::quantile: q must be in [0, 1]")
   }
-  let sorted = xs.copy()
-  sorted.sort()
-  let n = sorted.length()
   if n == 1 {
-    return sorted[0]
+    return xs.unsafe_get(0)
+  }
+  if q == 0.0 {
+    let mut m = xs.unsafe_get(0)
+    for i = 1; i < n; i = i + 1 {
+      let v = xs.unsafe_get(i)
+      if v < m { m = v }
+    }
+    return m
+  }
+  if q == 1.0 {
+    let mut m = xs.unsafe_get(0)
+    for i = 1; i < n; i = i + 1 {
+      let v = xs.unsafe_get(i)
+      if v > m { m = v }
+    }
+    return m
   }
   let pos = q * (n - 1).to_double()
   let lo = @math.floor(pos).to_int()
   let hi = @cmp.minimum(n - 1, lo + 1)
   let frac = pos - lo.to_double()
-  sorted[lo] + frac * (sorted[hi] - sorted[lo])
+  let buf = FixedArray::makei(n, fn(i) { xs.unsafe_get(i) })
+  let val_lo = quickselect_inplace(buf, lo)
+  if hi == lo || frac == 0.0 {
+    return val_lo
+  }
+  let mut val_hi = buf.unsafe_get(lo + 1)
+  for i = lo + 2; i < n; i = i + 1 {
+    let v = buf.unsafe_get(i)
+    if v < val_hi { val_hi = v }
+  }
+  val_lo + frac * (val_hi - val_lo)
 }
 
 ///|
@@ -108,7 +182,7 @@ pub fn pearson_r(
 }
 
 ///|
-/// Sample covariance matrix of an `n_samples x n_features` data matrix.
+/// Sample covariance matrix of an `n_samples x n_features` data matrix (row-major sequential access).
 pub fn cov_matrix(
   data : @matrix.Matrix,
   ddof? : Int = 1,
@@ -118,25 +192,45 @@ pub fn cov_matrix(
   if n <= ddof || p == 0 {
     raise @numeric.InvalidDimension("stats::cov_matrix: insufficient samples")
   }
-  let means = Array::make(p, 0.0)
-  for j = 0; j < p; j = j + 1 {
-    let mut s = 0.0
-    for i = 0; i < n; i = i + 1 {
-      s += data.unsafe_get(i, j)
+  let raw = data.raw_data()
+  let means = FixedArray::make(p, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
+    for j = 0; j < p; j = j + 1 {
+      means.unsafe_set(j, means.unsafe_get(j) + raw.unsafe_get(row_off + j))
     }
-    means[j] = s / n.to_double()
+  }
+  let inv_n = 1.0 / n.to_double()
+  for j = 0; j < p; j = j + 1 {
+    means.unsafe_set(j, means.unsafe_get(j) * inv_n)
   }
   let out = @matrix.Matrix::zeros(p, p)
-  let denom = (n - ddof).to_double()
-  for j = 0; j < p; j = j + 1 {
-    for k = j; k < p; k = k + 1 {
-      let mut s = 0.0
-      for i = 0; i < n; i = i + 1 {
-        s += (data.unsafe_get(i, j) - means[j]) * (data.unsafe_get(i, k) - means[k])
+  let out_raw = out.raw_data()
+  let diff = FixedArray::make(p, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
+    for j = 0; j < p; j = j + 1 {
+      diff.unsafe_set(j, raw.unsafe_get(row_off + j) - means.unsafe_get(j))
+    }
+    for j = 0; j < p; j = j + 1 {
+      let dj = diff.unsafe_get(j)
+      let out_row = j * p
+      for k = j; k < p; k = k + 1 {
+        out_raw.unsafe_set(
+          out_row + k,
+          out_raw.unsafe_get(out_row + k) + dj * diff.unsafe_get(k),
+        )
       }
-      let c = s / denom
-      out.unsafe_set(j, k, c)
-      out.unsafe_set(k, j, c)
+    }
+  }
+  let inv_denom = 1.0 / (n - ddof).to_double()
+  for j = 0; j < p; j = j + 1 {
+    let out_row = j * p
+    out_raw.unsafe_set(out_row + j, out_raw.unsafe_get(out_row + j) * inv_denom)
+    for k = j + 1; k < p; k = k + 1 {
+      let c = out_raw.unsafe_get(out_row + k) * inv_denom
+      out_raw.unsafe_set(out_row + k, c)
+      out_raw.unsafe_set(k * p + j, c)
     }
   }
   out
@@ -292,7 +386,8 @@ pub struct PcaResult {
 }
 
 ///|
-/// Principal Component Analysis via SVD of mean-centered `n_samples x n_features` matrix.
+/// Principal Component Analysis via SVD (or symmetric eigendecomposition of `Xc^T Xc` when `n >= 4 * p`)
+/// of mean-centered `n_samples x n_features` matrix.
 pub fn pca(
   data : @matrix.Matrix,
   n_components? : Int,
@@ -312,27 +407,99 @@ pub fn pca(
       }
     None => max_k
   }
+  let raw = data.raw_data()
   let col_means = Array::make(p, 0.0)
-  for j = 0; j < p; j = j + 1 {
-    let mut s = 0.0
-    for i = 0; i < n; i = i + 1 {
-      s += data.unsafe_get(i, j)
+  for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
+    for j = 0; j < p; j = j + 1 {
+      col_means.unsafe_set(j, col_means.unsafe_get(j) + raw.unsafe_get(row_off + j))
     }
-    col_means[j] = s / n.to_double()
+  }
+  let inv_n = 1.0 / n.to_double()
+  for j = 0; j < p; j = j + 1 {
+    col_means.unsafe_set(j, col_means.unsafe_get(j) * inv_n)
   }
   let centered = @matrix.Matrix::zeros(n, p)
+  let c_raw = centered.raw_data()
   for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
     for j = 0; j < p; j = j + 1 {
-      centered.unsafe_set(i, j, data.unsafe_get(i, j) - col_means[j])
+      c_raw.unsafe_set(row_off + j, raw.unsafe_get(row_off + j) - col_means.unsafe_get(j))
+    }
+  }
+  let inv_denom = 1.0 / (n - 1).to_double()
+  if n >= 4 * p {
+    // Tall matrix fast path: O(n p^2 + p^3) via symmetric eigh(Xc^T Xc)
+    let gram = @matrix.Matrix::zeros(p, p)
+    let g_raw = gram.raw_data()
+    for i = 0; i < n; i = i + 1 {
+      let row_off = i * p
+      for a = 0; a < p; a = a + 1 {
+        let ca = c_raw.unsafe_get(row_off + a)
+        let g_row = a * p
+        for b = a; b < p; b = b + 1 {
+          g_raw.unsafe_set(g_row + b, g_raw.unsafe_get(g_row + b) + ca * c_raw.unsafe_get(row_off + b))
+        }
+      }
+    }
+    for a = 0; a < p; a = a + 1 {
+      for b = a + 1; b < p; b = b + 1 {
+        g_raw.unsafe_set(b * p + a, g_raw.unsafe_get(a * p + b))
+      }
+    }
+    let eig = @linalg.eigh(gram)
+    let mut total_var = 0.0
+    for idx = 0; idx < p; idx = idx + 1 {
+      let ev = eig.eigenvalues.unsafe_get(idx)
+      if ev > 0.0 {
+        total_var += ev * inv_denom
+      }
+    }
+    let exp_var = Array::makei(k, fn(i) {
+      let ev = eig.eigenvalues.unsafe_get(p - 1 - i)
+      if ev > 0.0 { ev * inv_denom } else { 0.0 }
+    })
+    let exp_ratio = Array::makei(k, fn(i) {
+      if total_var > 1.0e-30 { exp_var[i] / total_var } else { 0.0 }
+    })
+    let comps = @matrix.Matrix::zeros(k, p)
+    let comp_raw = comps.raw_data()
+    let vecs = eig.eigenvectors
+    for i = 0; i < k; i = i + 1 {
+      let eig_col = p - 1 - i
+      let comp_row = i * p
+      for j = 0; j < p; j = j + 1 {
+        comp_raw.unsafe_set(comp_row + j, vecs.unsafe_get(j, eig_col))
+      }
+    }
+    let transformed = @matrix.Matrix::zeros(n, k)
+    let t_raw = transformed.raw_data()
+    for i = 0; i < n; i = i + 1 {
+      let c_off = i * p
+      let t_off = i * k
+      for c = 0; c < k; c = c + 1 {
+        let comp_off = c * p
+        let mut s = 0.0
+        for j = 0; j < p; j = j + 1 {
+          s += c_raw.unsafe_get(c_off + j) * comp_raw.unsafe_get(comp_off + j)
+        }
+        t_raw.unsafe_set(t_off + c, s)
+      }
+    }
+    return {
+      components: comps,
+      explained_variance: exp_var,
+      explained_variance_ratio: exp_ratio,
+      mean: col_means,
+      transformed,
     }
   }
   let dec = @linalg.svd(centered)
-  let denom = (n - 1).to_double()
   let mut total_var = 0.0
   for sv in dec.s {
-    total_var += sv * sv / denom
+    total_var += sv * sv * inv_denom
   }
-  let exp_var = Array::makei(k, fn(i) { dec.s[i] * dec.s[i] / denom })
+  let exp_var = Array::makei(k, fn(i) { dec.s[i] * dec.s[i] * inv_denom })
   let exp_ratio = Array::makei(k, fn(i) {
     if total_var > 1.0e-30 { exp_var[i] / total_var } else { 0.0 }
   })
@@ -342,7 +509,15 @@ pub fn pca(
       comps.unsafe_set(i, j, dec.vt.unsafe_get(i, j))
     }
   }
-  let transformed = centered.mat_mul(comps.transpose())
+  // Directly compute transformed = U[:, :k] * diag(s[:k]) without O(n p k) mat_mul
+  let transformed = @matrix.Matrix::zeros(n, k)
+  let t_raw = transformed.raw_data()
+  for i = 0; i < n; i = i + 1 {
+    let t_off = i * k
+    for j = 0; j < k; j = j + 1 {
+      t_raw.unsafe_set(t_off + j, dec.u.unsafe_get(i, j) * dec.s.unsafe_get(j))
+    }
+  }
   {
     components: comps,
     explained_variance: exp_var,

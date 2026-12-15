@@ -24,6 +24,7 @@ pub struct Akima1DInterpolator {
   xs : Array[Double]
   ys : Array[Double]
   slopes : Array[Double]
+  // private fields
 }
 pub fn Akima1DInterpolator::deriv(Self, Double) -> Double
 pub fn Akima1DInterpolator::eval(Self, Double) -> Double
@@ -34,6 +35,7 @@ pub fn Akima1DInterpolator::new(Array[Double], Array[Double]) -> Self raise @num
 pub struct BicubicInterpolator {
   ys : Array[Double]
   row_splines : Array[CubicSpline]
+  // private fields
 }
 pub fn BicubicInterpolator::eval(Self, Double, Double) -> Double raise @numeric.NumericError
 pub fn BicubicInterpolator::new(Array[Double], Array[Double], Array[Array[Double]]) -> Self raise @numeric.NumericError
@@ -73,6 +75,7 @@ pub struct PchipInterpolator {
   xs : Array[Double]
   ys : Array[Double]
   slopes : Array[Double]
+  // private fields
 }
 pub fn PchipInterpolator::eval(Self, Double) -> Double
 pub fn PchipInterpolator::eval_array(Self, Array[Double]) -> Array[Double]

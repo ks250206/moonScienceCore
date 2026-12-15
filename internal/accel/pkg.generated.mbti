@@ -1,0 +1,35 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/internal/accel"
+
+// Values
+pub fn dgemm_blas(Int32, Int32, Int32, Double, FixedArray[Double], FixedArray[Double], Double, FixedArray[Double]) -> Int32
+
+pub fn dgemm_fast(Int32, Int32, Int32, Double, FixedArray[Double], FixedArray[Double], Double, FixedArray[Double]) -> Int32
+
+pub fn has_lapack() -> Bool
+
+pub fn is_blas_available() -> Bool
+
+pub fn is_enabled() -> Bool
+
+pub fn lapack_dgesdd(Int32, Int32, FixedArray[Double], FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Int32
+
+pub fn lapack_dgesv(Int32, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Int32
+
+pub fn lapack_dpotrf(Int32, FixedArray[Double], FixedArray[Double]) -> Int32
+
+pub fn lapack_dsyevd(Int32, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Int32
+
+pub fn lapack_qr(Int32, Int32, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Int32
+
+pub fn load(String) -> Bool
+
+pub fn set_enabled(Bool) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

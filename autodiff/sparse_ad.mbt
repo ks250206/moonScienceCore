@@ -59,6 +59,8 @@ pub fn vjp(
 /// Greedy distance-2 column graph coloring (Curtis-Powell-Reid) for sparse Jacobian compression.
 /// Two columns `c1` and `c2` conflict if they share at least one row in `row_pattern`.
 /// Returns `(n_colors, colors)` where `colors[j]` in `0 .. n_colors - 1` is the color of column `j`.
+/// Uses two-hop bipartite traversal (`col_to_rows` + `row_pattern`) with timestamped `forbidden`
+/// marks to avoid materializing `O(M * k^2)` conflict edges.
 pub fn graph_color_columns(
   n_cols : Int,
   row_pattern : Array[Array[Int]],
@@ -66,40 +68,41 @@ pub fn graph_color_columns(
   if n_cols < 0 {
     raise @numeric.InvalidInput("graph_color_columns: n_cols must be >= 0")
   }
-  // Build column adjacency list: c1 ~ c2 iff both appear in some row of row_pattern
-  let adj : Array[Array[Int]] = Array::makei(n_cols, fn(_) { [] })
-  for row in row_pattern {
+  let m = row_pattern.length()
+  let col_to_rows : Array[Array[Int]] = Array::makei(n_cols, fn(_) { [] })
+  for r = 0; r < m; r = r + 1 {
+    let row = row_pattern.unsafe_get(r)
     let k = row.length()
     for a = 0; a < k; a = a + 1 {
-      let ca = row[a]
+      let ca = row.unsafe_get(a)
       if ca < 0 || ca >= n_cols {
         raise @numeric.OutOfRange("graph_color_columns: column index out of range")
       }
-      for b = a + 1; b < k; b = b + 1 {
-        let cb = row[b]
-        if cb < 0 || cb >= n_cols {
-          raise @numeric.OutOfRange("graph_color_columns: column index out of range")
-        }
-        adj[ca].push(cb)
-        adj[cb].push(ca)
-      }
+      col_to_rows.unsafe_get(ca).push(r)
     }
   }
   let colors = Array::make(n_cols, -1)
-  let forbidden = Array::make(n_cols, -1)
+  let forbidden = FixedArray::make(n_cols, -1)
   let mut max_color = 0
   for col = 0; col < n_cols; col = col + 1 {
-    for nb in adj[col] {
-      let c = colors[nb]
-      if c >= 0 {
-        forbidden[c] = col
+    let rows = col_to_rows.unsafe_get(col)
+    let nr = rows.length()
+    for ri = 0; ri < nr; ri = ri + 1 {
+      let row = row_pattern.unsafe_get(rows.unsafe_get(ri))
+      let k = row.length()
+      for a = 0; a < k; a = a + 1 {
+        let nb = row.unsafe_get(a)
+        let c = colors.unsafe_get(nb)
+        if c >= 0 {
+          forbidden.unsafe_set(c, col)
+        }
       }
     }
     let mut picked = 0
-    while picked < n_cols && forbidden[picked] == col {
+    while picked < n_cols && forbidden.unsafe_get(picked) == col {
       picked += 1
     }
-    colors[col] = picked
+    colors.unsafe_set(col, picked)
     if picked + 1 > max_color {
       max_color = picked + 1
     }
@@ -134,31 +137,53 @@ pub fn sparse_jacobian(
     dedup
   })
   let (n_colors, colors) = graph_color_columns(n, clean_pattern)
+  // Bucket columns and (row, col) nonzero entries by color once for O(nnz) scatter
+  let color_cols : Array[Array[Int]] = Array::makei(n_colors, fn(_) { [] })
+  for j = 0; j < n; j = j + 1 {
+    color_cols.unsafe_get(colors.unsafe_get(j)).push(j)
+  }
+  let color_rows : Array[Array[Int]] = Array::makei(n_colors, fn(_) { [] })
+  let color_entry_cols : Array[Array[Int]] = Array::makei(n_colors, fn(_) { [] })
+  for row = 0; row < m; row = row + 1 {
+    let cols_r = clean_pattern.unsafe_get(row)
+    for k = 0; k < cols_r.length(); k = k + 1 {
+      let col = cols_r.unsafe_get(k)
+      let c = colors.unsafe_get(col)
+      color_rows.unsafe_get(c).push(row)
+      color_entry_cols.unsafe_get(c).push(col)
+    }
+  }
   let coo = @sparse.CooMatrix::new(m, n)
   let mut f_val : Array[Double] = []
-  let seed_v = Array::make(n, 0.0)
+  let dual_x = Array::makei(n, fn(i) { Dual::const_val(x[i]) })
 
   for color = 0; color < n_colors; color = color + 1 {
-    for j = 0; j < n; j = j + 1 {
-      seed_v[j] = if colors[j] == color { 1.0 } else { 0.0 }
+    let cols_c = color_cols.unsafe_get(color)
+    for k = 0; k < cols_c.length(); k = k + 1 {
+      let j = cols_c.unsafe_get(k)
+      dual_x.unsafe_set(j, Dual::var_val(x.unsafe_get(j)))
     }
-    let (vals, ders) = jvp(f, x, seed_v)
-    if vals.length() != m {
+    let res = f(dual_x)
+    for k = 0; k < cols_c.length(); k = k + 1 {
+      let j = cols_c.unsafe_get(k)
+      dual_x.unsafe_set(j, Dual::const_val(x.unsafe_get(j)))
+    }
+    if res.length() != m {
       raise @numeric.InvalidDimension("sparse_jacobian: output length does not match row_pattern")
     }
     if color == 0 {
-      f_val = vals
+      f_val = Array::makei(m, fn(i) { res.unsafe_get(i).val })
     }
-    for row = 0; row < m; row = row + 1 {
-      for col in clean_pattern[row] {
-        if colors[col] == color {
-          coo.push(row, col, ders[row])
-        }
-      }
+    let r_bucket = color_rows.unsafe_get(color)
+    let c_bucket = color_entry_cols.unsafe_get(color)
+    let nb = r_bucket.length()
+    for k = 0; k < nb; k = k + 1 {
+      let row = r_bucket.unsafe_get(k)
+      let col = c_bucket.unsafe_get(k)
+      coo.push(row, col, res.unsafe_get(row).der)
     }
   }
   if f_val.is_empty() {
-    let dual_x = Array::makei(n, fn(i) { Dual::const_val(x[i]) })
     let res = f(dual_x)
     f_val = Array::makei(res.length(), fn(i) { res[i].val })
   }

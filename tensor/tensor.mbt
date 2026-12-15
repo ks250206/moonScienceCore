@@ -1,7 +1,7 @@
 ///|
 /// General N-dimensional `Tensor` (NDArray) with row-major contiguous storage,
-/// NumPy-style broadcasting, axis reductions, reshape/transpose/permute,
-/// batched N-D `matmul`, outer product, and general `tensordot` contractions.
+/// NumPy-style broadcasting, zero-division axis reductions, tiled transpose,
+/// fast GEMM-backed batched N-D `matmul`, outer product, and zero-copy `tensordot`.
 
 ///|
 /// General-rank floating-point tensor (`NDArray`) backed by contiguous `FixedArray[Double]`.
@@ -28,6 +28,46 @@ fn compute_strides(shape : Array[Int]) -> (Array[Int], Int) raise @numeric.Numer
 }
 
 ///|
+fn shapes_equal(a : Array[Int], b : Array[Int]) -> Bool {
+  let n = a.length()
+  if n != b.length() {
+    return false
+  }
+  for i = 0; i < n; i = i + 1 {
+    if a.unsafe_get(i) != b.unsafe_get(i) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn is_identity_perm(perm : Array[Int]) -> Bool {
+  let n = perm.length()
+  for i = 0; i < n; i = i + 1 {
+    if perm.unsafe_get(i) != i {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Internal zero-copy reshape for freshly owned intermediate tensors.
+fn Tensor::reshape_owned(
+  self : Tensor,
+  new_shape : Array[Int],
+) -> Tensor raise @numeric.NumericError {
+  let (strides, total) = compute_strides(new_shape)
+  if total != self.data.length() {
+    raise @numeric.InvalidDimension(
+      "Tensor::reshape: cannot reshape \{self.data.length()} elements into \{total}",
+    )
+  }
+  { shape: new_shape.copy(), strides, data: self.data }
+}
+
+///|
 pub fn Tensor::new(
   shape : Array[Int],
   values : Array[Double],
@@ -38,11 +78,11 @@ pub fn Tensor::new(
       "Tensor::new: expected \{total} elements for shape, got \{values.length()}",
     )
   }
-  {
-    shape: shape.copy(),
-    strides,
-    data: FixedArray::makei(total, fn(i) { values[i] }),
+  let data = FixedArray::make(total, 0.0)
+  for i = 0; i < total; i = i + 1 {
+    data.unsafe_set(i, values.unsafe_get(i))
   }
+  { shape: shape.copy(), strides, data }
 }
 
 ///|
@@ -70,13 +110,7 @@ pub fn Tensor::full(
 pub fn Tensor::from_matrix(m : @matrix.Matrix) -> Tensor {
   let r = m.rows()
   let c = m.cols()
-  let data = FixedArray::make(r * c, 0.0)
-  for i = 0; i < r; i = i + 1 {
-    for j = 0; j < c; j = j + 1 {
-      data[i * c + j] = m.unsafe_get(i, j)
-    }
-  }
-  { shape: [r, c], strides: [c, 1], data }
+  { shape: [r, c], strides: [c, 1], data: m.raw_data().copy() }
 }
 
 ///|
@@ -151,7 +185,37 @@ pub fn Tensor::reshape(
 }
 
 ///|
+/// Tiled 32x32 2D transpose on slice `src[off..]` (`r x c`) -> `dst[off..]` (`c x r`).
+fn transpose_2d_tiled(
+  src : FixedArray[Double],
+  dst : FixedArray[Double],
+  off : Int,
+  r : Int,
+  c : Int,
+) -> Unit {
+  let tile = 32
+  let mut i0 = 0
+  while i0 < r {
+    let i_end = if i0 + tile < r { i0 + tile } else { r }
+    let mut j0 = 0
+    while j0 < c {
+      let j_end = if j0 + tile < c { j0 + tile } else { c }
+      for i = i0; i < i_end; i = i + 1 {
+        let row_off = off + i * c
+        for j = j0; j < j_end; j = j + 1 {
+          dst.unsafe_set(off + j * r + i, src.unsafe_get(row_off + j))
+        }
+      }
+      j0 += tile
+    }
+    i0 += tile
+  }
+}
+
+///|
 /// Permutes tensor axes according to `axes` (defaults to reversing all axes).
+/// Fast-paths identity, 2D, and batched trailing-2D transposes with 32x32 tiling,
+/// and uses a zero-division odometer loop for arbitrary N-D permutations.
 pub fn Tensor::transpose(
   self : Tensor,
   axes? : Array[Int],
@@ -173,23 +237,73 @@ pub fn Tensor::transpose(
     }
     None => Array::makei(nd, fn(i) { nd - 1 - i })
   }
+  if nd <= 1 || is_identity_perm(perm) {
+    return {
+      shape: self.shape.copy(),
+      strides: self.strides.copy(),
+      data: self.data.copy(),
+    }
+  }
   let new_shape = Array::makei(nd, fn(i) { self.shape[perm[i]] })
   let (new_strides, total) = compute_strides(new_shape)
   let out = FixedArray::make(total, 0.0)
-  let coords = Array::make(nd, 0)
-  for flat = 0; flat < total; flat = flat + 1 {
-    // Decode flat index in new_shape
-    let mut rem = flat
-    for d = 0; d < nd; d = d + 1 {
-      let c = rem / new_strides[d]
-      rem -= c * new_strides[d]
-      coords[perm[d]] = c
+  if total == 0 {
+    return { shape: new_shape, strides: new_strides, data: out }
+  }
+  // Fast path: 2D transpose
+  if nd == 2 {
+    transpose_2d_tiled(self.data, out, 0, self.shape[0], self.shape[1])
+    return { shape: new_shape, strides: new_strides, data: out }
+  }
+  // Fast path: batched trailing-2D transpose (e.g. [..., M, N] -> [..., N, M])
+  let mut trailing_2d = perm[nd - 2] == nd - 1 && perm[nd - 1] == nd - 2
+  if trailing_2d {
+    for d = 0; d < nd - 2; d = d + 1 {
+      if perm[d] != d {
+        trailing_2d = false
+        break
+      }
     }
-    let mut src = 0
-    for d = 0; d < nd; d = d + 1 {
-      src += coords[d] * self.strides[d]
+  }
+  if trailing_2d {
+    let r = self.shape[nd - 2]
+    let c = self.shape[nd - 1]
+    let slice_sz = r * c
+    let n_batches = total / slice_sz
+    for b = 0; b < n_batches; b = b + 1 {
+      transpose_2d_tiled(self.data, out, b * slice_sz, r, c)
     }
-    out[flat] = self.data[src]
+    return { shape: new_shape, strides: new_strides, data: out }
+  }
+  // General N-D transpose via zero-division odometer with hoisted FixedArray strides
+  let src_strides = FixedArray::makei(nd, fn(d) { self.strides[perm[d]] })
+  let dims = FixedArray::makei(nd, fn(d) { new_shape[d] })
+  let coords = FixedArray::make(nd, 0)
+  let inner_dim = dims.unsafe_get(nd - 1)
+  let inner_stride = src_strides.unsafe_get(nd - 1)
+  let src_data = self.data
+  let mut dst = 0
+  let mut src_base = 0
+  let outer_total = total / inner_dim
+  for _o = 0; _o < outer_total; _o = _o + 1 {
+    let mut s = src_base
+    for j = 0; j < inner_dim; j = j + 1 {
+      out.unsafe_set(dst + j, src_data.unsafe_get(s))
+      s += inner_stride
+    }
+    dst += inner_dim
+    // Advance outer coordinates [0..nd-2]
+    for d = nd - 2; d >= 0; d = d - 1 {
+      let c = coords.unsafe_get(d) + 1
+      if c < dims.unsafe_get(d) {
+        coords.unsafe_set(d, c)
+        src_base += src_strides.unsafe_get(d)
+        break
+      } else {
+        coords.unsafe_set(d, 0)
+        src_base -= (dims.unsafe_get(d) - 1) * src_strides.unsafe_get(d)
+      }
+    }
   }
   { shape: new_shape, strides: new_strides, data: out }
 }
@@ -223,19 +337,40 @@ pub fn broadcast_shape(
 }
 
 ///|
-/// Element-wise binary operation with full NumPy-style broadcasting.
+/// Element-wise binary operation with full NumPy-style broadcasting (zero-division odometer).
 pub fn Tensor::broadcast_zip(
   self : Tensor,
   other : Tensor,
   op : (Double, Double) -> Double,
 ) -> Tensor raise @numeric.NumericError {
+  if shapes_equal(self.shape, other.shape) {
+    let total = self.data.length()
+    let out = FixedArray::make(total, 0.0)
+    let a = self.data
+    let b = other.data
+    for i = 0; i < total; i = i + 1 {
+      out.unsafe_set(i, op(a.unsafe_get(i), b.unsafe_get(i)))
+    }
+    return {
+      shape: self.shape.copy(),
+      strides: self.strides.copy(),
+      data: out,
+    }
+  }
   let out_shape = broadcast_shape(self.shape, other.shape)
   let (out_strides, total) = compute_strides(out_shape)
   let nd = out_shape.length()
+  let out = FixedArray::make(total, 0.0)
+  if total == 0 {
+    return { shape: out_shape, strides: out_strides, data: out }
+  }
+  if nd == 0 {
+    out.unsafe_set(0, op(self.data.unsafe_get(0), other.data.unsafe_get(0)))
+    return { shape: out_shape, strides: out_strides, data: out }
+  }
   let na = self.shape.length()
   let nb = other.shape.length()
-  // Effective broadcast strides (0 when axis is broadcast from size 1 or prepended)
-  let sa = Array::makei(nd, fn(i) {
+  let sa = FixedArray::makei(nd, fn(i) {
     if i < nd - na {
       0
     } else {
@@ -243,7 +378,7 @@ pub fn Tensor::broadcast_zip(
       if self.shape[k] == 1 { 0 } else { self.strides[k] }
     }
   })
-  let sb = Array::makei(nd, fn(i) {
+  let sb = FixedArray::makei(nd, fn(i) {
     if i < nd - nb {
       0
     } else {
@@ -251,57 +386,123 @@ pub fn Tensor::broadcast_zip(
       if other.shape[k] == 1 { 0 } else { other.strides[k] }
     }
   })
-  let out = FixedArray::make(total, 0.0)
-  for flat = 0; flat < total; flat = flat + 1 {
-    let mut rem = flat
-    let mut ia = 0
-    let mut ib = 0
-    for d = 0; d < nd; d = d + 1 {
-      let c = rem / out_strides[d]
-      rem -= c * out_strides[d]
-      ia += c * sa[d]
-      ib += c * sb[d]
+  let dims = FixedArray::makei(nd, fn(d) { out_shape[d] })
+  let coords = FixedArray::make(nd, 0)
+  let inner_dim = dims.unsafe_get(nd - 1)
+  let sa_in = sa.unsafe_get(nd - 1)
+  let sb_in = sb.unsafe_get(nd - 1)
+  let a_data = self.data
+  let b_data = other.data
+  let mut dst = 0
+  let mut ia_base = 0
+  let mut ib_base = 0
+  let outer_total = total / inner_dim
+  for _o = 0; _o < outer_total; _o = _o + 1 {
+    let mut ia = ia_base
+    let mut ib = ib_base
+    for j = 0; j < inner_dim; j = j + 1 {
+      out.unsafe_set(dst + j, op(a_data.unsafe_get(ia), b_data.unsafe_get(ib)))
+      ia += sa_in
+      ib += sb_in
     }
-    out[flat] = op(self.data[ia], other.data[ib])
+    dst += inner_dim
+    for d = nd - 2; d >= 0; d = d - 1 {
+      let c = coords.unsafe_get(d) + 1
+      if c < dims.unsafe_get(d) {
+        coords.unsafe_set(d, c)
+        ia_base += sa.unsafe_get(d)
+        ib_base += sb.unsafe_get(d)
+        break
+      } else {
+        coords.unsafe_set(d, 0)
+        let span = dims.unsafe_get(d) - 1
+        ia_base -= span * sa.unsafe_get(d)
+        ib_base -= span * sb.unsafe_get(d)
+      }
+    }
   }
   { shape: out_shape, strides: out_strides, data: out }
 }
 
 ///|
 pub fn Tensor::add(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError {
+  if shapes_equal(self.shape, other.shape) {
+    let n = self.data.length()
+    let out = FixedArray::make(n, 0.0)
+    let a = self.data
+    let b = other.data
+    for i = 0; i < n; i = i + 1 {
+      out.unsafe_set(i, a.unsafe_get(i) + b.unsafe_get(i))
+    }
+    return { shape: self.shape.copy(), strides: self.strides.copy(), data: out }
+  }
   self.broadcast_zip(other, fn(a, b) { a + b })
 }
 
 ///|
 pub fn Tensor::sub(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError {
+  if shapes_equal(self.shape, other.shape) {
+    let n = self.data.length()
+    let out = FixedArray::make(n, 0.0)
+    let a = self.data
+    let b = other.data
+    for i = 0; i < n; i = i + 1 {
+      out.unsafe_set(i, a.unsafe_get(i) - b.unsafe_get(i))
+    }
+    return { shape: self.shape.copy(), strides: self.strides.copy(), data: out }
+  }
   self.broadcast_zip(other, fn(a, b) { a - b })
 }
 
 ///|
 pub fn Tensor::mul(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError {
+  if shapes_equal(self.shape, other.shape) {
+    let n = self.data.length()
+    let out = FixedArray::make(n, 0.0)
+    let a = self.data
+    let b = other.data
+    for i = 0; i < n; i = i + 1 {
+      out.unsafe_set(i, a.unsafe_get(i) * b.unsafe_get(i))
+    }
+    return { shape: self.shape.copy(), strides: self.strides.copy(), data: out }
+  }
   self.broadcast_zip(other, fn(a, b) { a * b })
 }
 
 ///|
 pub fn Tensor::div(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError {
+  if shapes_equal(self.shape, other.shape) {
+    let n = self.data.length()
+    let out = FixedArray::make(n, 0.0)
+    let a = self.data
+    let b = other.data
+    for i = 0; i < n; i = i + 1 {
+      out.unsafe_set(i, a.unsafe_get(i) / b.unsafe_get(i))
+    }
+    return { shape: self.shape.copy(), strides: self.strides.copy(), data: out }
+  }
   self.broadcast_zip(other, fn(a, b) { a / b })
 }
 
 ///|
 pub fn Tensor::map(self : Tensor, f : (Double) -> Double) -> Tensor {
-  {
-    shape: self.shape.copy(),
-    strides: self.strides.copy(),
-    data: FixedArray::makei(self.data.length(), fn(i) { f(self.data[i]) }),
+  let n = self.data.length()
+  let out = FixedArray::make(n, 0.0)
+  let a = self.data
+  for i = 0; i < n; i = i + 1 {
+    out.unsafe_set(i, f(a.unsafe_get(i)))
   }
+  { shape: self.shape.copy(), strides: self.strides.copy(), data: out }
 }
 
 ///|
 pub fn Tensor::sum(self : Tensor) -> Double {
+  let a = self.data
+  let n = a.length()
   let mut s = 0.0
   let mut c = 0.0
-  for i = 0; i < self.data.length(); i = i + 1 {
-    let x = self.data[i]
+  for i = 0; i < n; i = i + 1 {
+    let x = a.unsafe_get(i)
     let t = s + x
     if s.abs() >= x.abs() { c += s - t + x } else { c += x - t + s }
     s = t
@@ -318,7 +519,8 @@ pub fn Tensor::mean(self : Tensor) -> Double raise @numeric.NumericError {
 }
 
 ///|
-/// Sum reduction along a single `axis` (optionally retaining reduced dimension as size 1).
+/// Sum reduction along a single `axis` using a 3-loop `(outer, axis_len, inner)`
+/// unit-stride zero-division kernel.
 pub fn Tensor::sum_axis(
   self : Tensor,
   axis : Int,
@@ -327,6 +529,15 @@ pub fn Tensor::sum_axis(
   let nd = self.shape.length()
   if axis < 0 || axis >= nd {
     raise @numeric.OutOfRange("Tensor::sum_axis: axis \{axis} out of range")
+  }
+  let mut outer = 1
+  for d = 0; d < axis; d = d + 1 {
+    outer *= self.shape[d]
+  }
+  let ax_len = self.shape[axis]
+  let mut inner = 1
+  for d = axis + 1; d < nd; d = d + 1 {
+    inner *= self.shape[d]
   }
   let out_shape : Array[Int] = []
   for i = 0; i < nd; i = i + 1 {
@@ -340,30 +551,37 @@ pub fn Tensor::sum_axis(
   }
   let (out_strides, total_out) = compute_strides(out_shape)
   let out = FixedArray::make(total_out, 0.0)
-  let total_in = self.data.length()
-  for flat = 0; flat < total_in; flat = flat + 1 {
-    let mut rem = flat
-    let mut dst = 0
-    let mut od = 0
-    for d = 0; d < nd; d = d + 1 {
-      let c = rem / self.strides[d]
-      rem -= c * self.strides[d]
-      if d == axis {
-        if keepdims {
-          od += 1
+  let src = self.data
+  if inner == 1 {
+    for o = 0; o < outer; o = o + 1 {
+      let base = o * ax_len
+      let mut s = 0.0
+      for a = 0; a < ax_len; a = a + 1 {
+        s += src.unsafe_get(base + a)
+      }
+      out.unsafe_set(o, s)
+    }
+  } else {
+    let outer_stride = ax_len * inner
+    for o = 0; o < outer; o = o + 1 {
+      let dst_base = o * inner
+      let src_outer = o * outer_stride
+      for a = 0; a < ax_len; a = a + 1 {
+        let src_base = src_outer + a * inner
+        for j = 0; j < inner; j = j + 1 {
+          out.unsafe_set(
+            dst_base + j,
+            out.unsafe_get(dst_base + j) + src.unsafe_get(src_base + j),
+          )
         }
-      } else {
-        dst += c * out_strides[od]
-        od += 1
       }
     }
-    out[dst] += self.data[flat]
   }
   { shape: out_shape, strides: out_strides, data: out }
 }
 
 ///|
-/// Mean reduction along `axis`.
+/// Mean reduction along `axis` with fused in-place scaling (zero extra tensor allocation).
 pub fn Tensor::mean_axis(
   self : Tensor,
   axis : Int,
@@ -371,12 +589,18 @@ pub fn Tensor::mean_axis(
 ) -> Tensor raise @numeric.NumericError {
   let s = self.sum_axis(axis, keepdims~)
   let inv = 1.0 / self.shape[axis].to_double()
-  s.map(fn(v) { v * inv })
+  let d = s.data
+  let n = d.length()
+  for i = 0; i < n; i = i + 1 {
+    d.unsafe_set(i, d.unsafe_get(i) * inv)
+  }
+  s
 }
 
 ///|
 /// Batched N-dimensional matrix multiplication (`[..., M, K] @ [..., K, N] -> [..., M, N]`)
 /// with broadcasting across leading batch dimensions (and 1D dot product when both inputs are 1D).
+/// Routes through `@matrix` fast GEMM (`@accel.dgemm_fast` + Pure MoonBit BLIS 3x4 packed kernel).
 pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
   let na = a.ndim()
   let nb = b.ndim()
@@ -384,9 +608,12 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
     if a.shape[0] != b.shape[0] {
       raise @numeric.InvalidDimension("tensor::matmul: 1D inner length mismatch")
     }
+    let len = a.shape[0]
+    let ad = a.data
+    let bd = b.data
     let mut s = 0.0
-    for i = 0; i < a.shape[0]; i = i + 1 {
-      s += a.data[i] * b.data[i]
+    for i = 0; i < len; i = i + 1 {
+      s += ad.unsafe_get(i) * bd.unsafe_get(i)
     }
     return Tensor::new([], [s])
   }
@@ -408,9 +635,20 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
   out_shape.push(m)
   out_shape.push(n)
   let (out_strides, total_out) = compute_strides(out_shape)
-  let (batch_strides, n_batches) = compute_strides(batch_out)
-  // Broadcast batch strides into A and B
-  let sa_b = Array::makei(n_batch_axes, fn(i) {
+  let (_, n_batches) = compute_strides(batch_out)
+  let out = FixedArray::make(total_out, 0.0)
+  if total_out == 0 || k == 0 {
+    return { shape: out_shape, strides: out_strides, data: out }
+  }
+  let a_raw = a.data
+  let b_raw = b.data
+  // Fast zero-copy path for single matrix multiply (2D or batch size 1)
+  if n_batches == 1 {
+    @matrix.dgemm_raw(m, n, k, 1.0, a_raw, b_raw, 0.0, out)
+    return { shape: out_shape, strides: out_strides, data: out }
+  }
+  // Broadcast batch strides into A and B with zero-division odometer
+  let sa_b = FixedArray::makei(n_batch_axes, fn(i) {
     if i < n_batch_axes - batch_a.length() {
       0
     } else {
@@ -418,7 +656,7 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
       if a.shape[idx] == 1 { 0 } else { a.strides[idx] }
     }
   })
-  let sb_b = Array::makei(n_batch_axes, fn(i) {
+  let sb_b = FixedArray::makei(n_batch_axes, fn(i) {
     if i < n_batch_axes - batch_b.length() {
       0
     } else {
@@ -426,124 +664,54 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
       if b.shape[idx] == 1 { 0 } else { b.strides[idx] }
     }
   })
-  let out = FixedArray::make(total_out, 0.0)
-  let a_raw = a.data
-  let b_raw = b.data
-  let block = 32
+  let b_dims = FixedArray::makei(n_batch_axes, fn(d) { batch_out[d] })
+  let b_coords = FixedArray::make(n_batch_axes, 0)
+  let use_native_batch = @accel.is_enabled() &&
+    m.to_int64() * n.to_int64() * k.to_int64() >= 2048L
+  let mk = m * k
+  let kn = k * n
+  let mn = m * n
+  let a_buf = if use_native_batch { FixedArray::make(mk, 0.0) } else { FixedArray::make(0, 0.0) }
+  let b_buf = if use_native_batch { FixedArray::make(kn, 0.0) } else { FixedArray::make(0, 0.0) }
+  let c_buf = if use_native_batch { FixedArray::make(mn, 0.0) } else { FixedArray::make(0, 0.0) }
+  let mut off_a = 0
+  let mut off_b = 0
+  let mut native_ok = use_native_batch
   for bi = 0; bi < n_batches; bi = bi + 1 {
-    let mut rem = bi
-    let mut off_a = 0
-    let mut off_b = 0
-    for d = 0; d < n_batch_axes; d = d + 1 {
-      let c = rem / batch_strides[d]
-      rem -= c * batch_strides[d]
-      off_a += c * sa_b[d]
-      off_b += c * sb_b[d]
-    }
-    let off_c = bi * m * n
-    // 32x32 cache-tiled 4x4 register-blocked matrix multiply per batch slice
-    let mut i0 = 0
-    while i0 < m {
-      let i_end = if i0 + block < m { i0 + block } else { m }
-      let mut p0 = 0
-      while p0 < k {
-        let p_end = if p0 + block < k { p0 + block } else { k }
-        let mut j0 = 0
-        while j0 < n {
-          let j_end = if j0 + block < n { j0 + block } else { n }
-          let mut i = i0
-          while i + 3 < i_end {
-            let a0 = off_a + i * k
-            let a1 = a0 + k
-            let a2 = a1 + k
-            let a3 = a2 + k
-            let c0 = off_c + i * n
-            let c1 = c0 + n
-            let c2 = c1 + n
-            let c3 = c2 + n
-            let mut j = j0
-            while j + 3 < j_end {
-              let mut s00 = out.unsafe_get(c0 + j)
-              let mut s01 = out.unsafe_get(c0 + j + 1)
-              let mut s02 = out.unsafe_get(c0 + j + 2)
-              let mut s03 = out.unsafe_get(c0 + j + 3)
-              let mut s10 = out.unsafe_get(c1 + j)
-              let mut s11 = out.unsafe_get(c1 + j + 1)
-              let mut s12 = out.unsafe_get(c1 + j + 2)
-              let mut s13 = out.unsafe_get(c1 + j + 3)
-              let mut s20 = out.unsafe_get(c2 + j)
-              let mut s21 = out.unsafe_get(c2 + j + 1)
-              let mut s22 = out.unsafe_get(c2 + j + 2)
-              let mut s23 = out.unsafe_get(c2 + j + 3)
-              let mut s30 = out.unsafe_get(c3 + j)
-              let mut s31 = out.unsafe_get(c3 + j + 1)
-              let mut s32 = out.unsafe_get(c3 + j + 2)
-              let mut s33 = out.unsafe_get(c3 + j + 3)
-              for p = p0; p < p_end; p = p + 1 {
-                let bp = off_b + p * n + j
-                let b0 = b_raw.unsafe_get(bp)
-                let b1 = b_raw.unsafe_get(bp + 1)
-                let b2 = b_raw.unsafe_get(bp + 2)
-                let b3 = b_raw.unsafe_get(bp + 3)
-                let av0 = a_raw.unsafe_get(a0 + p)
-                s00 += av0 * b0; s01 += av0 * b1; s02 += av0 * b2; s03 += av0 * b3
-                let av1 = a_raw.unsafe_get(a1 + p)
-                s10 += av1 * b0; s11 += av1 * b1; s12 += av1 * b2; s13 += av1 * b3
-                let av2 = a_raw.unsafe_get(a2 + p)
-                s20 += av2 * b0; s21 += av2 * b1; s22 += av2 * b2; s23 += av2 * b3
-                let av3 = a_raw.unsafe_get(a3 + p)
-                s30 += av3 * b0; s31 += av3 * b1; s32 += av3 * b2; s33 += av3 * b3
-              }
-              out.unsafe_set(c0 + j, s00); out.unsafe_set(c0 + j + 1, s01)
-              out.unsafe_set(c0 + j + 2, s02); out.unsafe_set(c0 + j + 3, s03)
-              out.unsafe_set(c1 + j, s10); out.unsafe_set(c1 + j + 1, s11)
-              out.unsafe_set(c1 + j + 2, s12); out.unsafe_set(c1 + j + 3, s13)
-              out.unsafe_set(c2 + j, s20); out.unsafe_set(c2 + j + 1, s21)
-              out.unsafe_set(c2 + j + 2, s22); out.unsafe_set(c2 + j + 3, s23)
-              out.unsafe_set(c3 + j, s30); out.unsafe_set(c3 + j + 1, s31)
-              out.unsafe_set(c3 + j + 2, s32); out.unsafe_set(c3 + j + 3, s33)
-              j += 4
-            }
-            while j < j_end {
-              let mut s0 = out.unsafe_get(c0 + j)
-              let mut s1 = out.unsafe_get(c1 + j)
-              let mut s2 = out.unsafe_get(c2 + j)
-              let mut s3 = out.unsafe_get(c3 + j)
-              for p = p0; p < p_end; p = p + 1 {
-                let bj = b_raw.unsafe_get(off_b + p * n + j)
-                s0 += a_raw.unsafe_get(a0 + p) * bj
-                s1 += a_raw.unsafe_get(a1 + p) * bj
-                s2 += a_raw.unsafe_get(a2 + p) * bj
-                s3 += a_raw.unsafe_get(a3 + p) * bj
-              }
-              out.unsafe_set(c0 + j, s0); out.unsafe_set(c1 + j, s1)
-              out.unsafe_set(c2 + j, s2); out.unsafe_set(c3 + j, s3)
-              j += 1
-            }
-            i += 4
-          }
-          while i < i_end {
-            let a_row = off_a + i * k
-            let c_row = off_c + i * n
-            for p = p0; p < p_end; p = p + 1 {
-              let aip = a_raw.unsafe_get(a_row + p)
-              if aip != 0.0 {
-                let b_row = off_b + p * n
-                for j = j0; j < j_end; j = j + 1 {
-                  out.unsafe_set(
-                    c_row + j,
-                    out.unsafe_get(c_row + j) + aip * b_raw.unsafe_get(b_row + j),
-                  )
-                }
-              }
-            }
-            i += 1
-          }
-          j0 += block
-        }
-        p0 += block
+    let off_c = bi * mn
+    if native_ok {
+      for idx = 0; idx < mk; idx = idx + 1 {
+        a_buf.unsafe_set(idx, a_raw.unsafe_get(off_a + idx))
       }
-      i0 += block
+      for idx = 0; idx < kn; idx = idx + 1 {
+        b_buf.unsafe_set(idx, b_raw.unsafe_get(off_b + idx))
+      }
+      let rc = @accel.dgemm_fast(m, n, k, 1.0, a_buf, b_buf, 0.0, c_buf)
+      if rc == 0 {
+        for idx = 0; idx < mn; idx = idx + 1 {
+          out.unsafe_set(off_c + idx, c_buf.unsafe_get(idx))
+        }
+      } else {
+        native_ok = false
+        @matrix.dgemm_pure_offset(m, n, k, 1.0, a_raw, off_a, b_raw, off_b, 0.0, out, off_c)
+      }
+    } else {
+      @matrix.dgemm_pure_offset(m, n, k, 1.0, a_raw, off_a, b_raw, off_b, 0.0, out, off_c)
+    }
+    // Advance batch odometer
+    for d = n_batch_axes - 1; d >= 0; d = d - 1 {
+      let c = b_coords.unsafe_get(d) + 1
+      if c < b_dims.unsafe_get(d) {
+        b_coords.unsafe_set(d, c)
+        off_a += sa_b.unsafe_get(d)
+        off_b += sb_b.unsafe_get(d)
+        break
+      } else {
+        b_coords.unsafe_set(d, 0)
+        let span = b_dims.unsafe_get(d) - 1
+        off_a -= span * sa_b.unsafe_get(d)
+        off_b -= span * sb_b.unsafe_get(d)
+      }
     }
   }
   { shape: out_shape, strides: out_strides, data: out }
@@ -551,6 +719,7 @@ pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError {
 
 ///|
 /// General tensor contraction `tensordot(a, b, axes_a, axes_b)` summing over paired contracted axes.
+/// Avoids unnecessary transposes and uses zero-copy `reshape_owned` around fast GEMM.
 pub fn tensordot(
   a : Tensor,
   b : Tensor,
@@ -583,13 +752,10 @@ pub fn tensordot(
     }
     k_size *= da
   }
-  // Permute A to [free_a..., axes_a...] and B to [axes_b..., free_b...], reshape to 2D, matmul!
   let perm_a = free_a.copy()
   for ax in axes_a { perm_a.push(ax) }
   let perm_b = axes_b.copy()
   for ax in free_b { perm_b.push(ax) }
-  let a_p = a.transpose(axes=perm_a)
-  let b_p = b.transpose(axes=perm_b)
   let mut m_size = 1
   let out_shape : Array[Int] = []
   for ax in free_a {
@@ -601,8 +767,18 @@ pub fn tensordot(
     n_size *= b.shape[ax]
     out_shape.push(b.shape[ax])
   }
-  let prod = matmul(a_p.reshape([m_size, k_size]), b_p.reshape([k_size, n_size]))
-  prod.reshape(out_shape)
+  let a_2d = if is_identity_perm(perm_a) {
+    a.reshape_owned([m_size, k_size])
+  } else {
+    a.transpose(axes=perm_a).reshape_owned([m_size, k_size])
+  }
+  let b_2d = if is_identity_perm(perm_b) {
+    b.reshape_owned([k_size, n_size])
+  } else {
+    b.transpose(axes=perm_b).reshape_owned([k_size, n_size])
+  }
+  let prod = matmul(a_2d, b_2d)
+  prod.reshape_owned(out_shape)
 }
 
 ///|
@@ -618,11 +794,14 @@ pub fn Tensor::approx_eq(
   rtol? : Double = @numeric.DEFAULT_RTOL,
   atol? : Double = @numeric.DEFAULT_ATOL,
 ) -> Bool {
-  if self.shape != other.shape {
+  if !shapes_equal(self.shape, other.shape) {
     return false
   }
-  for i = 0; i < self.data.length(); i = i + 1 {
-    if !@numeric.approx_eq(self.data[i], other.data[i], rtol~, atol~) {
+  let n = self.data.length()
+  let a = self.data
+  let b = other.data
+  for i = 0; i < n; i = i + 1 {
+    if !@numeric.approx_eq(a.unsafe_get(i), b.unsafe_get(i), rtol~, atol~) {
       return false
     }
   }

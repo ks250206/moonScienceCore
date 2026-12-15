@@ -127,16 +127,16 @@ pub fn forward_gradient(
 ) -> (Double, Array[Double]) {
   let n = x.length()
   let grad = Array::make(n, 0.0)
+  let inputs = Array::makei(n, fn(j) { Dual::const_val(x[j]) })
   let mut val = 0.0
   for i = 0; i < n; i = i + 1 {
-    let inputs = Array::makei(n, fn(j) {
-      Dual::new(x[j], if i == j { 1.0 } else { 0.0 })
-    })
+    inputs.unsafe_set(i, Dual::var_val(x.unsafe_get(i)))
     let res = f(inputs)
+    inputs.unsafe_set(i, Dual::const_val(x.unsafe_get(i)))
     if i == 0 {
       val = res.val
     }
-    grad[i] = res.der
+    grad.unsafe_set(i, res.der)
   }
   (val, grad)
 }
@@ -148,28 +148,36 @@ pub fn forward_jacobian(
   x : Array[Double],
 ) -> (Array[Double], @matrix.Matrix) raise @numeric.NumericError {
   let n = x.length()
-  let base_in = Array::makei(n, fn(j) { Dual::new(x[j], if j == 0 { 1.0 } else { 0.0 }) })
-  let col0 = f(base_in)
+  let inputs = Array::makei(n, fn(j) { Dual::const_val(x[j]) })
+  if n > 0 {
+    inputs.unsafe_set(0, Dual::var_val(x.unsafe_get(0)))
+  }
+  let col0 = f(inputs)
+  if n > 0 {
+    inputs.unsafe_set(0, Dual::const_val(x.unsafe_get(0)))
+  }
   let m = col0.length()
   let fval = Array::makei(m, fn(i) { col0[i].val })
   let jac = @matrix.Matrix::zeros(m, n)
-  for i = 0; i < m; i = i + 1 {
-    jac.unsafe_set(i, 0, col0[i].der)
-  }
-  for j = 1; j < n; j = j + 1 {
-    let inputs = Array::makei(n, fn(k) {
-      Dual::new(x[k], if k == j { 1.0 } else { 0.0 })
-    })
-    let col = f(inputs)
+  if n > 0 {
     for i = 0; i < m; i = i + 1 {
-      jac.unsafe_set(i, j, col[i].der)
+      jac.unsafe_set(i, 0, col0.unsafe_get(i).der)
+    }
+    for j = 1; j < n; j = j + 1 {
+      inputs.unsafe_set(j, Dual::var_val(x.unsafe_get(j)))
+      let col = f(inputs)
+      inputs.unsafe_set(j, Dual::const_val(x.unsafe_get(j)))
+      for i = 0; i < m; i = i + 1 {
+        jac.unsafe_set(i, j, col.unsafe_get(i).der)
+      }
     }
   }
   (fval, jac)
 }
 
 ///|
-/// Hessian matrix `H[i, j] = d^2 f / (dx_i dx_j)` via central difference of exact AD gradient.
+/// Hessian matrix `H[i, j] = d^2 f / (dx_i dx_j)` via central difference of exact AD gradient,
+/// exploiting Hessian symmetry (`i >= j`) and mutating a single `Array[Dual]` seed in-place.
 pub fn hessian(
   f : (Array[Dual]) -> Dual,
   x : Array[Double],
@@ -177,27 +185,42 @@ pub fn hessian(
 ) -> @matrix.Matrix raise @numeric.NumericError {
   let n = x.length()
   let hmat = @matrix.Matrix::zeros(n, n)
-  let xp = x.copy()
-  for j = 0; j < n; j = j + 1 {
-    let xj = x[j]
-    let step = rel_step * (if xj.abs() > 1.0 { xj.abs() } else { 1.0 })
-    xp[j] = xj + step
-    let (_, gp) = forward_gradient(f, xp)
-    xp[j] = xj - step
-    let (_, gm) = forward_gradient(f, xp)
-    xp[j] = xj
-    let inv2h = 0.5 / step
-    for i = 0; i < n; i = i + 1 {
-      hmat.unsafe_set(i, j, (gp[i] - gm[i]) * inv2h)
-    }
+  if n == 0 {
+    return hmat
   }
-  // Symmetrize
-  for i = 0; i < n; i = i + 1 {
-    for j = i + 1; j < n; j = j + 1 {
-      let avg = 0.5 * (hmat.unsafe_get(i, j) + hmat.unsafe_get(j, i))
-      hmat.unsafe_set(i, j, avg)
-      hmat.unsafe_set(j, i, avg)
+  let inputs = Array::makei(n, fn(k) { Dual::const_val(x[k]) })
+  let gp = FixedArray::make(n, 0.0)
+  for j = 0; j < n; j = j + 1 {
+    let xj = x.unsafe_get(j)
+    let step = rel_step * (if xj.abs() > 1.0 { xj.abs() } else { 1.0 })
+    let inv2h = 0.5 / step
+    // Diagonal entry H[j, j]
+    inputs.unsafe_set(j, Dual::var_val(xj + step))
+    let gp_jj = f(inputs).der
+    inputs.unsafe_set(j, Dual::var_val(xj - step))
+    let gm_jj = f(inputs).der
+    hmat.unsafe_set(j, j, (gp_jj - gm_jj) * inv2h)
+    // Lower-triangle entries H[i, j] = H[j, i] for i > j
+    if j + 1 < n {
+      inputs.unsafe_set(j, Dual::const_val(xj + step))
+      for i = j + 1; i < n; i = i + 1 {
+        let xi = x.unsafe_get(i)
+        inputs.unsafe_set(i, Dual::var_val(xi))
+        gp.unsafe_set(i, f(inputs).der)
+        inputs.unsafe_set(i, Dual::const_val(xi))
+      }
+      inputs.unsafe_set(j, Dual::const_val(xj - step))
+      for i = j + 1; i < n; i = i + 1 {
+        let xi = x.unsafe_get(i)
+        inputs.unsafe_set(i, Dual::var_val(xi))
+        let gm_ij = f(inputs).der
+        inputs.unsafe_set(i, Dual::const_val(xi))
+        let hij = (gp.unsafe_get(i) - gm_ij) * inv2h
+        hmat.unsafe_set(i, j, hij)
+        hmat.unsafe_set(j, i, hij)
+      }
     }
+    inputs.unsafe_set(j, Dual::const_val(xj))
   }
   hmat
 }

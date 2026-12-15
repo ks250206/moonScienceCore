@@ -38,6 +38,7 @@ pub struct SobolSeq {
   mut index : UInt32
   x : FixedArray[UInt32]
   v : Array[FixedArray[UInt32]]
+  // private fields
 }
 pub fn SobolSeq::new(Int32) -> Self raise @numeric.NumericError
 pub fn SobolSeq::next(Self) -> Array[Double]

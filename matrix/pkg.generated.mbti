@@ -9,6 +9,11 @@ import {
 }
 
 // Values
+pub fn dgemm_pure_offset(Int32, Int32, Int32, Double, FixedArray[Double], Int32, FixedArray[Double], Int32, Double, FixedArray[Double], Int32) -> Unit raise @numeric.NumericError
+
+pub fn dgemm_raw(Int32, Int32, Int32, Double, FixedArray[Double], FixedArray[Double], Double, FixedArray[Double]) -> Unit raise @numeric.NumericError
+
+pub fn mat_mul_accum_raw(FixedArray[Double], FixedArray[Double], FixedArray[Double], Int32, Int32, Int32) -> Unit raise @numeric.NumericError
 
 // Errors
 
@@ -35,6 +40,8 @@ pub fn ComplexMatrix::imag_part(Self) -> Matrix
 pub fn ComplexMatrix::is_hermitian(Self, tol? : Double) -> Bool
 pub fn ComplexMatrix::mat_mul(Self, Self) -> Self raise @numeric.NumericError
 pub fn ComplexMatrix::mat_vec(Self, Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError
+pub fn ComplexMatrix::raw_im(Self) -> FixedArray[Double]
+pub fn ComplexMatrix::raw_re(Self) -> FixedArray[Double]
 pub fn ComplexMatrix::real_part(Self) -> Matrix
 pub fn ComplexMatrix::rows(Self) -> Int32
 pub fn ComplexMatrix::scale(Self, @complex.Complex) -> Self

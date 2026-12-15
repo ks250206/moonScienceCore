@@ -1,9 +1,10 @@
 ///|
 /// Phase-field microstructure evolution, nonlinear diffusion, and 2D linear elasticity FEM:
 /// - `solve_cahn_hilliard_2d`: Mass-conserving Eyre-stabilized semi-implicit Fourier spectral solver
+///   with precomputed 1D `@fft.FftPlan`s and zero-allocation flat `FixedArray` time loop
 /// - `solve_allen_cahn_2d`: Non-conserved semi-implicit Fourier spectral grain-growth solver
 /// - `solve_nonlinear_diffusion_1d`: Conservative finite-volume Picard-implicit solver for `d_t u = d_x(D(u) d_x u)`
-/// - `solve_elasticity_2d_fem`: 2D linear isotropic elasticity P1 triangular FEM (plane stress / plane strain)
+/// - `solve_elasticity_2d_fem`: 2D linear isotropic elasticity P1 triangular FEM (SPD Cholesky / IC0-PCG)
 
 ///|
 /// Result of 2D phase-field simulation (`solve_cahn_hilliard_2d` or `solve_allen_cahn_2d`).
@@ -16,36 +17,196 @@ pub struct PhaseFieldResult {
 }
 
 ///|
-fn compute_k2_grid_rfft(ny : Int, nx : Int, lx : Double, ly : Double) -> Array[Array[Double]] {
+/// Precompute flat `ny x (nx/2 + 1)` squared wavenumber grid `k^2 = kx^2 + ky^2`.
+fn compute_k2_flat(ny : Int, nx : Int, lx : Double, ly : Double) -> FixedArray[Double] {
   let half = nx / 2 + 1
   let dkx = @numeric.TAU / lx
   let dky = @numeric.TAU / ly
-  let k2 : Array[Array[Double]] = []
+  let k2 = FixedArray::make(ny * half, 0.0)
   for j = 0; j < ny; j = j + 1 {
     let ky_idx = if j <= ny / 2 { j } else { j - ny }
     let ky = ky_idx.to_double() * dky
     let ky2 = ky * ky
-    let row = Array::make(half, 0.0)
+    let row_off = j * half
     for i = 0; i < half; i = i + 1 {
       let kx = i.to_double() * dkx
-      row[i] = kx * kx + ky2
+      k2.unsafe_set(row_off + i, kx * kx + ky2)
     }
-    k2.push(row)
   }
   k2
 }
 
 ///|
+/// Zero-allocation forward 2D real-to-half-complex FFT (`ny x nx` real -> `ny x (nx/2 + 1)` split complex),
+/// packing 2 real rows per complex FFT for 2x row throughput.
+fn rfft2_flat_into(
+  src : FixedArray[Double],
+  ny : Int,
+  nx : Int,
+  plan_x : Plan1D,
+  plan_y : Plan1D,
+  row_re : FixedArray[Double],
+  row_im : FixedArray[Double],
+  col_re : FixedArray[Double],
+  col_im : FixedArray[Double],
+  out_re : FixedArray[Double],
+  out_im : FixedArray[Double],
+) -> Unit raise @numeric.NumericError {
+  let half = nx / 2 + 1
+  // 1. Row-wise real FFTs (2 rows packed simultaneously)
+  let mut j = 0
+  while j + 1 < ny {
+    let s0 = j * nx
+    let s1 = (j + 1) * nx
+    for i = 0; i < nx; i = i + 1 {
+      row_re.unsafe_set(i, src.unsafe_get(s0 + i))
+      row_im.unsafe_set(i, src.unsafe_get(s1 + i))
+    }
+    plan_x.transform_in_place(row_re, row_im, false)
+    let d0 = j * half
+    let d1 = (j + 1) * half
+    out_re.unsafe_set(d0, row_re.unsafe_get(0))
+    out_im.unsafe_set(d0, 0.0)
+    out_re.unsafe_set(d1, row_im.unsafe_get(0))
+    out_im.unsafe_set(d1, 0.0)
+    for k = 1; k < half; k = k + 1 {
+      let mk = nx - k
+      let zrk = row_re.unsafe_get(k)
+      let zik = row_im.unsafe_get(k)
+      let zrm = row_re.unsafe_get(mk)
+      let zim = row_im.unsafe_get(mk)
+      out_re.unsafe_set(d0 + k, 0.5 * (zrk + zrm))
+      out_im.unsafe_set(d0 + k, 0.5 * (zik - zim))
+      out_re.unsafe_set(d1 + k, 0.5 * (zik + zim))
+      out_im.unsafe_set(d1 + k, 0.5 * (zrm - zrk))
+    }
+    j += 2
+  }
+  if j < ny {
+    let s0 = j * nx
+    for i = 0; i < nx; i = i + 1 {
+      row_re.unsafe_set(i, src.unsafe_get(s0 + i))
+      row_im.unsafe_set(i, 0.0)
+    }
+    plan_x.transform_in_place(row_re, row_im, false)
+    let d0 = j * half
+    for k = 0; k < half; k = k + 1 {
+      out_re.unsafe_set(d0 + k, row_re.unsafe_get(k))
+      out_im.unsafe_set(d0 + k, row_im.unsafe_get(k))
+    }
+  }
+  // 2. Column-wise complex FFTs on half columns 0..half-1
+  for i = 0; i < half; i = i + 1 {
+    for r = 0; r < ny; r = r + 1 {
+      let p = r * half + i
+      col_re.unsafe_set(r, out_re.unsafe_get(p))
+      col_im.unsafe_set(r, out_im.unsafe_get(p))
+    }
+    plan_y.transform_in_place(col_re, col_im, false)
+    for r = 0; r < ny; r = r + 1 {
+      let p = r * half + i
+      out_re.unsafe_set(p, col_re.unsafe_get(r))
+      out_im.unsafe_set(p, col_im.unsafe_get(r))
+    }
+  }
+}
+
+///|
+/// Zero-allocation inverse 2D half-complex-to-real FFT (`ny x (nx/2 + 1)` -> `ny x nx` real),
+/// preserving `(in_re, in_im)` and packing 2 conjugate-symmetric rows per inverse FFT.
+fn irfft2_flat_into(
+  in_re : FixedArray[Double],
+  in_im : FixedArray[Double],
+  ny : Int,
+  nx : Int,
+  plan_x : Plan1D,
+  plan_y : Plan1D,
+  row_re : FixedArray[Double],
+  row_im : FixedArray[Double],
+  col_re : FixedArray[Double],
+  col_im : FixedArray[Double],
+  work_re : FixedArray[Double],
+  work_im : FixedArray[Double],
+  dst : FixedArray[Double],
+) -> Unit raise @numeric.NumericError {
+  let half = nx / 2 + 1
+  // 1. Column-wise inverse complex FFTs into (work_re, work_im)
+  for i = 0; i < half; i = i + 1 {
+    for r = 0; r < ny; r = r + 1 {
+      let p = r * half + i
+      col_re.unsafe_set(r, in_re.unsafe_get(p))
+      col_im.unsafe_set(r, in_im.unsafe_get(p))
+    }
+    plan_y.transform_in_place(col_re, col_im, true)
+    for r = 0; r < ny; r = r + 1 {
+      let p = r * half + i
+      work_re.unsafe_set(p, col_re.unsafe_get(r))
+      work_im.unsafe_set(p, col_im.unsafe_get(r))
+    }
+  }
+  // 2. Row-wise inverse real FFTs (2 Hermitian rows packed into Z = A + i * B -> IFFT(Z) = a + i*b)
+  let mut j = 0
+  while j + 1 < ny {
+    let r0 = j * half
+    let r1 = (j + 1) * half
+    row_re.unsafe_set(0, work_re.unsafe_get(r0) - work_im.unsafe_get(r1))
+    row_im.unsafe_set(0, work_im.unsafe_get(r0) + work_re.unsafe_get(r1))
+    for k = 1; k < half; k = k + 1 {
+      let ar = work_re.unsafe_get(r0 + k)
+      let ai = work_im.unsafe_get(r0 + k)
+      let br = work_re.unsafe_get(r1 + k)
+      let bi = work_im.unsafe_get(r1 + k)
+      row_re.unsafe_set(k, ar - bi)
+      row_im.unsafe_set(k, ai + br)
+      let mk = nx - k
+      if mk != k {
+        row_re.unsafe_set(mk, ar + bi)
+        row_im.unsafe_set(mk, br - ai)
+      }
+    }
+    plan_x.transform_in_place(row_re, row_im, true)
+    let d0 = j * nx
+    let d1 = (j + 1) * nx
+    for i = 0; i < nx; i = i + 1 {
+      dst.unsafe_set(d0 + i, row_re.unsafe_get(i))
+      dst.unsafe_set(d1 + i, row_im.unsafe_get(i))
+    }
+    j += 2
+  }
+  if j < ny {
+    let r0 = j * half
+    row_re.unsafe_set(0, work_re.unsafe_get(r0))
+    row_im.unsafe_set(0, work_im.unsafe_get(r0))
+    for k = 1; k < half; k = k + 1 {
+      let ar = work_re.unsafe_get(r0 + k)
+      let ai = work_im.unsafe_get(r0 + k)
+      row_re.unsafe_set(k, ar)
+      row_im.unsafe_set(k, ai)
+      let mk = nx - k
+      if mk != k {
+        row_re.unsafe_set(mk, ar)
+        row_im.unsafe_set(mk, -ai)
+      }
+    }
+    plan_x.transform_in_place(row_re, row_im, true)
+    let d0 = j * nx
+    for i = 0; i < nx; i = i + 1 {
+      dst.unsafe_set(d0 + i, row_re.unsafe_get(i))
+    }
+  }
+}
+
+///|
 /// Computes Ginzburg-Landau free energy `int (0.25*(c^2 - 1)^2 + 0.5*kappa*|grad c|^2) dx dy`
-/// and total mass `int c dx dy` on a periodic 2D grid.
-fn phase_field_energy_mass(
-  c : Array[Array[Double]],
+/// and total mass `int c dx dy` on a flat contiguous periodic 2D grid.
+fn phase_field_energy_mass_flat(
+  c : FixedArray[Double],
+  ny : Int,
+  nx : Int,
   lx : Double,
   ly : Double,
   kappa : Double,
 ) -> (Double, Double) {
-  let ny = c.length()
-  let nx = c[0].length()
   let dx = lx / nx.to_double()
   let dy = ly / ny.to_double()
   let da = dx * dy
@@ -54,16 +215,20 @@ fn phase_field_energy_mass(
   let mut energy = 0.0
   let mut mass = 0.0
   for j = 0; j < ny; j = j + 1 {
-    let jp = (j + 1) % ny
-    let jm = (j + ny - 1) % ny
+    let jp = if j + 1 < ny { j + 1 } else { 0 }
+    let jm = if j > 0 { j - 1 } else { ny - 1 }
+    let row = j * nx
+    let row_p = jp * nx
+    let row_m = jm * nx
     for i = 0; i < nx; i = i + 1 {
-      let ip = (i + 1) % nx
-      let im = (i + nx - 1) % nx
-      let cij = c[j][i]
+      let ip = if i + 1 < nx { i + 1 } else { 0 }
+      let im = if i > 0 { i - 1 } else { nx - 1 }
+      let cij = c.unsafe_get(row + i)
       mass += cij * da
-      let bulk = 0.25 * (cij * cij - 1.0) * (cij * cij - 1.0)
-      let gx = (c[j][ip] - c[j][im]) * inv_2dx
-      let gy = (c[jp][i] - c[jm][i]) * inv_2dy
+      let diff = cij * cij - 1.0
+      let bulk = 0.25 * diff * diff
+      let gx = (c.unsafe_get(row + ip) - c.unsafe_get(row + im)) * inv_2dx
+      let gy = (c.unsafe_get(row_p + i) - c.unsafe_get(row_m + i)) * inv_2dy
       energy += (bulk + 0.5 * kappa * (gx * gx + gy * gy)) * da
     }
   }
@@ -74,7 +239,8 @@ fn phase_field_energy_mass(
 /// Solves the 2D periodic Cahn-Hilliard phase-separation equation:
 /// `dc/dt = M * laplacian(c^3 - c - kappa * laplacian(c))`
 /// using an unconditionally energy-stable Eyre-stabilized semi-implicit Fourier spectral scheme.
-/// Conserves total mass `int c dx dy` to machine precision across all time steps.
+/// Precomputes row & column `@fft.FftPlan`s once and runs with zero allocations & zero trig
+/// calls inside the time loop.
 pub fn solve_cahn_hilliard_2d(
   c0 : Array[Array[Double]],
   lx : Double,
@@ -93,46 +259,77 @@ pub fn solve_cahn_hilliard_2d(
   if lx <= 0.0 || ly <= 0.0 || dt <= 0.0 || n_steps < 0 || mobility <= 0.0 || kappa < 0.0 {
     raise @numeric.InvalidInput("solve_cahn_hilliard_2d: invalid physical or time parameters")
   }
-  let half = nx / 2 + 1
-  let k2 = compute_k2_grid_rfft(ny, nx, lx, ly)
-  let mut field = Array::makei(ny, fn(j) { c0[j].copy() })
-  let nl = Array::makei(ny, fn(_) { Array::make(nx, 0.0) })
-  // Precompute spectral denominators: 1 + dt * M * (S * k^2 + kappa * k^4)
-  let inv_denom = Array::makei(ny, fn(j) {
-    Array::makei(half, fn(i) {
-      let k2_ij = k2[j][i]
-      1.0 / (1.0 + dt * mobility * (stabilization * k2_ij + kappa * k2_ij * k2_ij))
-    })
-  })
-  let c_hat = @fft.rfft2(field)
-  for _step = 0; _step < n_steps; _step = _step + 1 {
-    // Nonlinear explicit term f_nl(c) = c^3 - (1 + S) * c
-    for j = 0; j < ny; j = j + 1 {
-      let row = field[j]
-      let nl_row = nl[j]
-      for i = 0; i < nx; i = i + 1 {
-        let v = row[i]
-        nl_row[i] = v * v * v - (1.0 + stabilization) * v
-      }
+  let total = ny * nx
+  let field_flat = FixedArray::make(total, 0.0)
+  for j = 0; j < ny; j = j + 1 {
+    let row = c0.unsafe_get(j)
+    let off = j * nx
+    for i = 0; i < nx; i = i + 1 {
+      field_flat.unsafe_set(off + i, row.unsafe_get(i))
     }
-    let nl_hat = @fft.rfft2(nl)
-    for j = 0; j < ny; j = j + 1 {
-      for i = 0; i < half; i = i + 1 {
-        let coef = -dt * mobility * k2[j][i]
-        let num = c_hat[j][i] + nl_hat[j][i].scale(coef)
-        c_hat[j][i] = num.scale(inv_denom[j][i])
-      }
-    }
-    field = @fft.irfft2(c_hat, n_cols=nx)
   }
-  let (energy, mass) = phase_field_energy_mass(field, lx, ly, kappa)
+  if n_steps > 0 {
+    let half = nx / 2 + 1
+    let n_spec = ny * half
+    let k2 = compute_k2_flat(ny, nx, lx, ly)
+    let inv_denom = FixedArray::make(n_spec, 0.0)
+    let nl_coef = FixedArray::make(n_spec, 0.0)
+    let dtm = dt * mobility
+    for p = 0; p < n_spec; p = p + 1 {
+      let k2p = k2.unsafe_get(p)
+      let inv_d = 1.0 / (1.0 + dtm * (stabilization * k2p + kappa * k2p * k2p))
+      inv_denom.unsafe_set(p, inv_d)
+      nl_coef.unsafe_set(p, -dtm * k2p * inv_d)
+    }
+    let plan_x = Plan1D::new(nx)
+    let plan_y = Plan1D::new(ny)
+    let row_re = FixedArray::make(nx, 0.0)
+    let row_im = FixedArray::make(nx, 0.0)
+    let col_re = FixedArray::make(ny, 0.0)
+    let col_im = FixedArray::make(ny, 0.0)
+    let nl_flat = FixedArray::make(total, 0.0)
+    let c_re = FixedArray::make(n_spec, 0.0)
+    let c_im = FixedArray::make(n_spec, 0.0)
+    let nl_re = FixedArray::make(n_spec, 0.0)
+    let nl_im = FixedArray::make(n_spec, 0.0)
+    let one_plus_s = 1.0 + stabilization
+    rfft2_flat_into(
+      field_flat, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im, c_re, c_im,
+    )
+    for _step = 0; _step < n_steps; _step = _step + 1 {
+      for p = 0; p < total; p = p + 1 {
+        let v = field_flat.unsafe_get(p)
+        nl_flat.unsafe_set(p, v * v * v - one_plus_s * v)
+      }
+      rfft2_flat_into(
+        nl_flat, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im, nl_re, nl_im,
+      )
+      for p = 0; p < n_spec; p = p + 1 {
+        let id = inv_denom.unsafe_get(p)
+        let nc = nl_coef.unsafe_get(p)
+        c_re.unsafe_set(p, c_re.unsafe_get(p) * id + nl_re.unsafe_get(p) * nc)
+        c_im.unsafe_set(p, c_im.unsafe_get(p) * id + nl_im.unsafe_get(p) * nc)
+      }
+      // Reuse (nl_re, nl_im) as temporary column-IFFT workspace (zero extra memory!)
+      irfft2_flat_into(
+        c_re, c_im, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im,
+        nl_re, nl_im, field_flat,
+      )
+    }
+  }
+  let (energy, mass) = phase_field_energy_mass_flat(field_flat, ny, nx, lx, ly, kappa)
+  let field = Array::makei(ny, fn(j) {
+    let off = j * nx
+    Array::makei(nx, fn(i) { field_flat.unsafe_get(off + i) })
+  })
   { field, final_energy: energy, total_mass: mass, n_steps }
 }
 
 ///|
 /// Solves the 2D periodic Allen-Cahn phase-field equation:
 /// `dphi/dt = -L * (phi^3 - phi - epsilon^2 * laplacian(phi))`
-/// using an Eyre-stabilized semi-implicit Fourier spectral scheme.
+/// using an Eyre-stabilized semi-implicit Fourier spectral scheme with precomputed
+/// `@fft.FftPlan`s and zero allocations inside the time loop.
 pub fn solve_allen_cahn_2d(
   phi0 : Array[Array[Double]],
   lx : Double,
@@ -151,36 +348,68 @@ pub fn solve_allen_cahn_2d(
   if lx <= 0.0 || ly <= 0.0 || dt <= 0.0 || n_steps < 0 || mobility <= 0.0 || epsilon < 0.0 {
     raise @numeric.InvalidInput("solve_allen_cahn_2d: invalid parameters")
   }
-  let half = nx / 2 + 1
-  let k2 = compute_k2_grid_rfft(ny, nx, lx, ly)
   let eps2 = epsilon * epsilon
-  let mut field = Array::makei(ny, fn(j) { phi0[j].copy() })
-  let nl = Array::makei(ny, fn(_) { Array::make(nx, 0.0) })
-  let inv_denom = Array::makei(ny, fn(j) {
-    Array::makei(half, fn(i) {
-      1.0 / (1.0 + dt * mobility * (stabilization + eps2 * k2[j][i]))
-    })
-  })
-  let p_hat = @fft.rfft2(field)
-  for _step = 0; _step < n_steps; _step = _step + 1 {
-    for j = 0; j < ny; j = j + 1 {
-      let row = field[j]
-      let nl_row = nl[j]
-      for i = 0; i < nx; i = i + 1 {
-        let v = row[i]
-        nl_row[i] = v * v * v - (1.0 + stabilization) * v
-      }
+  let total = ny * nx
+  let field_flat = FixedArray::make(total, 0.0)
+  for j = 0; j < ny; j = j + 1 {
+    let row = phi0.unsafe_get(j)
+    let off = j * nx
+    for i = 0; i < nx; i = i + 1 {
+      field_flat.unsafe_set(off + i, row.unsafe_get(i))
     }
-    let nl_hat = @fft.rfft2(nl)
-    for j = 0; j < ny; j = j + 1 {
-      for i = 0; i < half; i = i + 1 {
-        let num = p_hat[j][i] + nl_hat[j][i].scale(-dt * mobility)
-        p_hat[j][i] = num.scale(inv_denom[j][i])
-      }
-    }
-    field = @fft.irfft2(p_hat, n_cols=nx)
   }
-  let (energy, mass) = phase_field_energy_mass(field, lx, ly, eps2)
+  if n_steps > 0 {
+    let half = nx / 2 + 1
+    let n_spec = ny * half
+    let k2 = compute_k2_flat(ny, nx, lx, ly)
+    let inv_denom = FixedArray::make(n_spec, 0.0)
+    let nl_coef = FixedArray::make(n_spec, 0.0)
+    let dtm = dt * mobility
+    for p = 0; p < n_spec; p = p + 1 {
+      let id = 1.0 / (1.0 + dtm * (stabilization + eps2 * k2.unsafe_get(p)))
+      inv_denom.unsafe_set(p, id)
+      nl_coef.unsafe_set(p, -dtm * id)
+    }
+    let plan_x = Plan1D::new(nx)
+    let plan_y = Plan1D::new(ny)
+    let row_re = FixedArray::make(nx, 0.0)
+    let row_im = FixedArray::make(nx, 0.0)
+    let col_re = FixedArray::make(ny, 0.0)
+    let col_im = FixedArray::make(ny, 0.0)
+    let nl_flat = FixedArray::make(total, 0.0)
+    let p_re = FixedArray::make(n_spec, 0.0)
+    let p_im = FixedArray::make(n_spec, 0.0)
+    let nl_re = FixedArray::make(n_spec, 0.0)
+    let nl_im = FixedArray::make(n_spec, 0.0)
+    let one_plus_s = 1.0 + stabilization
+    rfft2_flat_into(
+      field_flat, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im, p_re, p_im,
+    )
+    for _step = 0; _step < n_steps; _step = _step + 1 {
+      for p = 0; p < total; p = p + 1 {
+        let v = field_flat.unsafe_get(p)
+        nl_flat.unsafe_set(p, v * v * v - one_plus_s * v)
+      }
+      rfft2_flat_into(
+        nl_flat, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im, nl_re, nl_im,
+      )
+      for p = 0; p < n_spec; p = p + 1 {
+        let id = inv_denom.unsafe_get(p)
+        let nc = nl_coef.unsafe_get(p)
+        p_re.unsafe_set(p, p_re.unsafe_get(p) * id + nl_re.unsafe_get(p) * nc)
+        p_im.unsafe_set(p, p_im.unsafe_get(p) * id + nl_im.unsafe_get(p) * nc)
+      }
+      irfft2_flat_into(
+        p_re, p_im, ny, nx, plan_x, plan_y, row_re, row_im, col_re, col_im,
+        nl_re, nl_im, field_flat,
+      )
+    }
+  }
+  let (energy, mass) = phase_field_energy_mass_flat(field_flat, ny, nx, lx, ly, eps2)
+  let field = Array::makei(ny, fn(j) {
+    let off = j * nx
+    Array::makei(nx, fn(i) { field_flat.unsafe_get(off + i) })
+  })
   { field, final_energy: energy, total_mass: mass, n_steps }
 }
 
@@ -211,40 +440,42 @@ pub fn solve_nonlinear_diffusion_1d(
   let diag = Array::make(n, 0.0)
   let upper = Array::make(n - 1, 0.0)
   let rhs = Array::make(n, 0.0)
+  let d_cell = FixedArray::make(n, 0.0)
 
   for _step = 0; _step < n_steps; _step = _step + 1 {
     let mut u_iter = u.copy()
     for _p = 0; _p < picard_iters; _p = _p + 1 {
-      // Harmonic/arithmetic face diffusivities D_{i+1/2} = 0.5 * (D(u_i) + D(u_{i+1}))
-      let d_cell = Array::makei(n, fn(i) { diffusivity(u_iter[i]) })
       for i = 0; i < n; i = i + 1 {
-        let d_left = if i > 0 { 0.5 * (d_cell[i - 1] + d_cell[i]) } else { 0.0 }
-        let d_right = if i + 1 < n { 0.5 * (d_cell[i] + d_cell[i + 1]) } else { 0.0 }
-        diag[i] = 1.0 + r * (d_left + d_right)
-        rhs[i] = u[i]
-        if i > 0 { lower[i - 1] = -r * d_left }
-        if i + 1 < n { upper[i] = -r * d_right }
+        d_cell.unsafe_set(i, diffusivity(u_iter.unsafe_get(i)))
+      }
+      for i = 0; i < n; i = i + 1 {
+        let d_left = if i > 0 { 0.5 * (d_cell.unsafe_get(i - 1) + d_cell.unsafe_get(i)) } else { 0.0 }
+        let d_right = if i + 1 < n { 0.5 * (d_cell.unsafe_get(i) + d_cell.unsafe_get(i + 1)) } else { 0.0 }
+        diag.unsafe_set(i, 1.0 + r * (d_left + d_right))
+        rhs.unsafe_set(i, u.unsafe_get(i))
+        if i > 0 { lower.unsafe_set(i - 1, -r * d_left) }
+        if i + 1 < n { upper.unsafe_set(i, -r * d_right) }
       }
       match left_dirichlet {
         Some(v_l) => {
-          diag[0] = 1.0
-          upper[0] = 0.0
-          rhs[0] = v_l
+          diag.unsafe_set(0, 1.0)
+          upper.unsafe_set(0, 0.0)
+          rhs.unsafe_set(0, v_l)
         }
         None => ()
       }
       match right_dirichlet {
         Some(v_r) => {
-          diag[n - 1] = 1.0
-          lower[n - 2] = 0.0
-          rhs[n - 1] = v_r
+          diag.unsafe_set(n - 1, 1.0)
+          lower.unsafe_set(n - 2, 0.0)
+          rhs.unsafe_set(n - 1, v_r)
         }
         None => ()
       }
       let u_next = @linalg.solve_tridiagonal(lower, diag, upper, rhs)
       let mut max_diff = 0.0
       for i = 0; i < n; i = i + 1 {
-        let df = (u_next[i] - u_iter[i]).abs()
+        let df = (u_next.unsafe_get(i) - u_iter.unsafe_get(i)).abs()
         if df > max_diff { max_diff = df }
       }
       u_iter = u_next
@@ -271,10 +502,7 @@ pub struct Elasticity2DResult {
 
 ///|
 /// 2D linear isotropic elasticity P1 constant-strain triangle (CST) FEM solver.
-/// - `dirichlet_bcs`: array of `(node_index, fixed_ux_opt, fixed_uy_opt)` constraints
-/// - `nodal_loads`: optional array of `(node_index, fx, fy)` point loads
-/// - `body_force`: optional uniform body force `(bx, by)` per unit area
-/// - `plane_stress`: `true` for plane stress (thin plate), `false` for plane strain
+/// Uses unboxed symmetric 6x6 CST assembly and SPD sparse Cholesky / IC(0)-PCG solve.
 pub fn solve_elasticity_2d_fem(
   mesh : @mesh.TriMesh2D,
   youngs_modulus : Double,
@@ -292,7 +520,6 @@ pub fn solve_elasticity_2d_fem(
   if n_nodes == 0 || mesh.triangles.is_empty() {
     raise @numeric.InvalidDimension("solve_elasticity_2d_fem: empty mesh")
   }
-  // Constitutive matrix D (3x3 symmetric): [sxx, syy, txy]^T = D * [exx, eyy, gxy]^T
   let (d11, d12, d33) = if plane_stress {
     let c = youngs_modulus / (1.0 - poisson_ratio * poisson_ratio)
     (c, c * poisson_ratio, c * 0.5 * (1.0 - poisson_ratio))
@@ -301,8 +528,8 @@ pub fn solve_elasticity_2d_fem(
     (c * (1.0 - poisson_ratio), c * poisson_ratio, c * 0.5 * (1.0 - 2.0 * poisson_ratio))
   }
 
-  let fixed = Array::make(n_dof, false)
-  let fixed_val = Array::make(n_dof, 0.0)
+  let fixed = FixedArray::make(n_dof, false)
+  let fixed_val = FixedArray::make(n_dof, 0.0)
   for bc in dirichlet_bcs {
     let (node, ux_opt, uy_opt) = bc
     if node < 0 || node >= n_nodes {
@@ -310,15 +537,15 @@ pub fn solve_elasticity_2d_fem(
     }
     match ux_opt {
       Some(v) => {
-        fixed[2 * node] = true
-        fixed_val[2 * node] = v
+        fixed.unsafe_set(2 * node, true)
+        fixed_val.unsafe_set(2 * node, v)
       }
       None => ()
     }
     match uy_opt {
       Some(v) => {
-        fixed[2 * node + 1] = true
-        fixed_val[2 * node + 1] = v
+        fixed.unsafe_set(2 * node + 1, true)
+        fixed_val.unsafe_set(2 * node + 1, v)
       }
       None => ()
     }
@@ -328,20 +555,22 @@ pub fn solve_elasticity_2d_fem(
   for load in nodal_loads {
     let (node, fx, fy) = load
     if node >= 0 && node < n_nodes {
-      rhs[2 * node] += fx
-      rhs[2 * node + 1] += fy
+      rhs.unsafe_set(2 * node, rhs.unsafe_get(2 * node) + fx)
+      rhs.unsafe_set(2 * node + 1, rhs.unsafe_get(2 * node + 1) + fy)
     }
   }
   let (bx, by) = body_force
 
   let coo = @sparse.CooMatrix::new(n_dof, n_dof)
-  let n_tris = mesh.triangles.length()
-  // Scale-invariant degenerate-triangle area threshold based on mesh bounding box
-  let mut xmin = mesh.vertices[0].x
+  let verts = mesh.vertices
+  let tris = mesh.triangles
+  let n_tris = tris.length()
+  let mut xmin = verts.unsafe_get(0).x
   let mut xmax = xmin
-  let mut ymin = mesh.vertices[0].y
+  let mut ymin = verts.unsafe_get(0).y
   let mut ymax = ymin
-  for v in mesh.vertices {
+  for i = 1; i < n_nodes; i = i + 1 {
+    let v = verts.unsafe_get(i)
     if v.x < xmin { xmin = v.x }
     if v.x > xmax { xmax = v.x }
     if v.y < ymin { ymin = v.y }
@@ -349,17 +578,30 @@ pub fn solve_elasticity_2d_fem(
   }
   let bbox_area = (xmax - xmin) * (ymax - ymin)
   let min_area = if bbox_area > 0.0 { 1.0e-14 * bbox_area } else { 1.0e-300 }
-  // Store element B-matrix coefficients for stress post-processing
-  let b_list : Array[(Double, Double, Double, Double, Double, Double, Double)] = []
+
+  // Flat element B-coefficients for stress post-processing (zero boxed 7-tuples)
+  let b0_arr = FixedArray::make(n_tris, 0.0)
+  let b1_arr = FixedArray::make(n_tris, 0.0)
+  let b2_arr = FixedArray::make(n_tris, 0.0)
+  let c0_arr = FixedArray::make(n_tris, 0.0)
+  let c1_arr = FixedArray::make(n_tris, 0.0)
+  let c2_arr = FixedArray::make(n_tris, 0.0)
+  let area_arr = FixedArray::make(n_tris, 0.0)
+
+  // Hoisted reusable 6-element workspaces (zero per-triangle allocations)
+  let b_row0 = FixedArray::make(6, 0.0)
+  let b_row1 = FixedArray::make(6, 0.0)
+  let b_row2 = FixedArray::make(6, 0.0)
+  let dofs = FixedArray::make(6, 0)
+
   for t_idx = 0; t_idx < n_tris; t_idx = t_idx + 1 {
-    let (n0, n1, n2) = mesh.triangles[t_idx]
-    let p0 = mesh.vertices[n0]
-    let p1 = mesh.vertices[n1]
-    let p2 = mesh.vertices[n2]
+    let (n0, n1, n2) = tris.unsafe_get(t_idx)
+    let p0 = verts.unsafe_get(n0)
+    let p1 = verts.unsafe_get(n1)
+    let p2 = verts.unsafe_get(n2)
     let two_a = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)
     let area = 0.5 * two_a.abs()
     if area <= min_area {
-      b_list.push((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
       continue
     }
     let inv_2a = 1.0 / two_a
@@ -369,89 +611,142 @@ pub fn solve_elasticity_2d_fem(
     let c0 = (p2.x - p1.x) * inv_2a
     let c1 = (p0.x - p2.x) * inv_2a
     let c2 = (p1.x - p0.x) * inv_2a
-    b_list.push((b0, b1, b2, c0, c1, c2, area))
+    b0_arr.unsafe_set(t_idx, b0)
+    b1_arr.unsafe_set(t_idx, b1)
+    b2_arr.unsafe_set(t_idx, b2)
+    c0_arr.unsafe_set(t_idx, c0)
+    c1_arr.unsafe_set(t_idx, c1)
+    c2_arr.unsafe_set(t_idx, c2)
+    area_arr.unsafe_set(t_idx, area)
 
-    // Strain-displacement B (3 x 6): cols correspond to [u0, v0, u1, v1, u2, v2]
-    let b_row0 : FixedArray[Double] = [b0, 0.0, b1, 0.0, b2, 0.0]
-    let b_row1 : FixedArray[Double] = [0.0, c0, 0.0, c1, 0.0, c2]
-    let b_row2 : FixedArray[Double] = [c0, b0, c1, b1, c2, b2]
-    let dofs : FixedArray[Int] = [2 * n0, 2 * n0 + 1, 2 * n1, 2 * n1 + 1, 2 * n2, 2 * n2 + 1]
+    b_row0.unsafe_set(0, b0)
+    b_row0.unsafe_set(1, 0.0)
+    b_row0.unsafe_set(2, b1)
+    b_row0.unsafe_set(3, 0.0)
+    b_row0.unsafe_set(4, b2)
+    b_row0.unsafe_set(5, 0.0)
+    b_row1.unsafe_set(0, 0.0)
+    b_row1.unsafe_set(1, c0)
+    b_row1.unsafe_set(2, 0.0)
+    b_row1.unsafe_set(3, c1)
+    b_row1.unsafe_set(4, 0.0)
+    b_row1.unsafe_set(5, c2)
+    b_row2.unsafe_set(0, c0)
+    b_row2.unsafe_set(1, b0)
+    b_row2.unsafe_set(2, c1)
+    b_row2.unsafe_set(3, b1)
+    b_row2.unsafe_set(4, c2)
+    b_row2.unsafe_set(5, b2)
+    dofs.unsafe_set(0, 2 * n0)
+    dofs.unsafe_set(1, 2 * n0 + 1)
+    dofs.unsafe_set(2, 2 * n1)
+    dofs.unsafe_set(3, 2 * n1 + 1)
+    dofs.unsafe_set(4, 2 * n2)
+    dofs.unsafe_set(5, 2 * n2 + 1)
 
-    // Body force distribution (area / 3 per vertex)
-    let bf_x = bx * area / 3.0
-    let bf_y = by * area / 3.0
-    rhs[2 * n0] += bf_x
-    rhs[2 * n0 + 1] += bf_y
-    rhs[2 * n1] += bf_x
-    rhs[2 * n1 + 1] += bf_y
-    rhs[2 * n2] += bf_x
-    rhs[2 * n2 + 1] += bf_y
+    if bx != 0.0 || by != 0.0 {
+      let bf_x = bx * area / 3.0
+      let bf_y = by * area / 3.0
+      rhs.unsafe_set(2 * n0, rhs.unsafe_get(2 * n0) + bf_x)
+      rhs.unsafe_set(2 * n0 + 1, rhs.unsafe_get(2 * n0 + 1) + bf_y)
+      rhs.unsafe_set(2 * n1, rhs.unsafe_get(2 * n1) + bf_x)
+      rhs.unsafe_set(2 * n1 + 1, rhs.unsafe_get(2 * n1 + 1) + bf_y)
+      rhs.unsafe_set(2 * n2, rhs.unsafe_get(2 * n2) + bf_x)
+      rhs.unsafe_set(2 * n2 + 1, rhs.unsafe_get(2 * n2 + 1) + bf_y)
+    }
 
-    // Element stiffness K_e = area * B^T * D * B
+    // Symmetric 6x6 element stiffness K_e = area * B^T * D * B (upper triangle b >= a)
     for a = 0; a < 6; a = a + 1 {
-      let da = dofs[a]
-      let ba0 = b_row0[a]
-      let ba1 = b_row1[a]
-      let ba2 = b_row2[a]
-      // D * B[:, a]
-      let db0 = d11 * ba0 + d12 * ba1
-      let db1 = d12 * ba0 + d11 * ba1
-      let db2 = d33 * ba2
-      for b = 0; b < 6; b = b + 1 {
-        let db = dofs[b]
-        let ke_ab = area * (b_row0[b] * db0 + b_row1[b] * db1 + b_row2[b] * db2)
-        if !fixed[da] {
-          if fixed[db] {
-            rhs[da] -= ke_ab * fixed_val[db]
+      let da = dofs.unsafe_get(a)
+      let fa = fixed.unsafe_get(da)
+      let ba0 = b_row0.unsafe_get(a)
+      let ba1 = b_row1.unsafe_get(a)
+      let ba2 = b_row2.unsafe_get(a)
+      let db0 = area * (d11 * ba0 + d12 * ba1)
+      let db1 = area * (d12 * ba0 + d11 * ba1)
+      let db2 = area * d33 * ba2
+      for b = a; b < 6; b = b + 1 {
+        let db = dofs.unsafe_get(b)
+        let fb = fixed.unsafe_get(db)
+        if fa && fb {
+          continue
+        }
+        let ke_ab = b_row0.unsafe_get(b) * db0 + b_row1.unsafe_get(b) * db1 + b_row2.unsafe_get(b) * db2
+        if !fa {
+          if fb {
+            rhs.unsafe_set(da, rhs.unsafe_get(da) - ke_ab * fixed_val.unsafe_get(db))
           } else {
             coo.push(da, db, ke_ab)
+          }
+        }
+        if b != a && !fb {
+          if fa {
+            rhs.unsafe_set(db, rhs.unsafe_get(db) - ke_ab * fixed_val.unsafe_get(da))
+          } else {
+            coo.push(db, da, ke_ab)
           }
         }
       }
     }
   }
   for dof = 0; dof < n_dof; dof = dof + 1 {
-    if fixed[dof] {
+    if fixed.unsafe_get(dof) {
       coo.push(dof, dof, 1.0)
-      rhs[dof] = fixed_val[dof]
+      rhs.unsafe_set(dof, fixed_val.unsafe_get(dof))
     }
   }
   let k_csr = coo.to_csr()
-  let u_all = @sparse.sparse_lu_solve(k_csr, rhs)
-  let ux = Array::makei(n_nodes, fn(i) { u_all[2 * i] })
-  let uy = Array::makei(n_nodes, fn(i) { u_all[2 * i + 1] })
+  // Stiffness matrix K with symmetric Dirichlet elimination is SPD -> use sparse Cholesky / IC(0)-PCG!
+  let u_all = if n_dof <= 2000 {
+    @sparse.sparse_cholesky_solve(k_csr, rhs, reorder=true)
+  } else {
+    let cg_res = @sparse.cg_ic0(k_csr, rhs, tol=1.0e-12, max_iter=5000)
+    if cg_res.converged {
+      cg_res.x
+    } else {
+      @sparse.sparse_cholesky_solve(k_csr, rhs, reorder=true)
+    }
+  }
+  let ux = Array::makei(n_nodes, fn(i) { u_all.unsafe_get(2 * i) })
+  let uy = Array::makei(n_nodes, fn(i) { u_all.unsafe_get(2 * i + 1) })
 
-  // Compute per-element stresses and von Mises equivalent stress
   let sigma_xx = Array::make(n_tris, 0.0)
   let sigma_yy = Array::make(n_tris, 0.0)
   let tau_xy = Array::make(n_tris, 0.0)
   let von_mises = Array::make(n_tris, 0.0)
   for t_idx = 0; t_idx < n_tris; t_idx = t_idx + 1 {
-    let (n0, n1, n2) = mesh.triangles[t_idx]
-    let (b0, b1, b2, c0, c1, c2, area) = b_list[t_idx]
+    let area = area_arr.unsafe_get(t_idx)
     if area <= min_area {
       continue
     }
-    let exx = b0 * ux[n0] + b1 * ux[n1] + b2 * ux[n2]
-    let eyy = c0 * uy[n0] + c1 * uy[n1] + c2 * uy[n2]
-    let gxy = c0 * ux[n0] + b0 * uy[n0] + c1 * ux[n1] + b1 * uy[n1] + c2 * ux[n2] + b2 * uy[n2]
+    let (n0, n1, n2) = tris.unsafe_get(t_idx)
+    let b0 = b0_arr.unsafe_get(t_idx)
+    let b1 = b1_arr.unsafe_get(t_idx)
+    let b2 = b2_arr.unsafe_get(t_idx)
+    let c0 = c0_arr.unsafe_get(t_idx)
+    let c1 = c1_arr.unsafe_get(t_idx)
+    let c2 = c2_arr.unsafe_get(t_idx)
+    let exx = b0 * ux.unsafe_get(n0) + b1 * ux.unsafe_get(n1) + b2 * ux.unsafe_get(n2)
+    let eyy = c0 * uy.unsafe_get(n0) + c1 * uy.unsafe_get(n1) + c2 * uy.unsafe_get(n2)
+    let gxy = c0 * ux.unsafe_get(n0) + b0 * uy.unsafe_get(n0) +
+      c1 * ux.unsafe_get(n1) + b1 * uy.unsafe_get(n1) +
+      c2 * ux.unsafe_get(n2) + b2 * uy.unsafe_get(n2)
     let sxx = d11 * exx + d12 * eyy
     let syy = d12 * exx + d11 * eyy
     let txy = d33 * gxy
-    sigma_xx[t_idx] = sxx
-    sigma_yy[t_idx] = syy
-    tau_xy[t_idx] = txy
+    sigma_xx.unsafe_set(t_idx, sxx)
+    sigma_yy.unsafe_set(t_idx, syy)
+    tau_xy.unsafe_set(t_idx, txy)
     let vm2 = if plane_stress {
       sxx * sxx - sxx * syy + syy * syy + 3.0 * txy * txy
     } else {
-      // Plane strain: out-of-plane stress sigma_zz = nu * (sigma_xx + sigma_yy)
       let szz = poisson_ratio * (sxx + syy)
       let d1 = sxx - syy
       let d2 = syy - szz
       let d3 = szz - sxx
       0.5 * (d1 * d1 + d2 * d2 + d3 * d3) + 3.0 * txy * txy
     }
-    von_mises[t_idx] = (if vm2 > 0.0 { vm2 } else { 0.0 }).sqrt()
+    von_mises.unsafe_set(t_idx, (if vm2 > 0.0 { vm2 } else { 0.0 }).sqrt())
   }
   { ux, uy, sigma_xx, sigma_yy, tau_xy, von_mises }
 }
