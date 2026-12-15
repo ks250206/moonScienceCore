@@ -354,9 +354,16 @@ test "TensorTape isolates mutating inputs, prevents gradient aliasing, checks ta
   assert_true(@numeric.approx_eq(gx.data[0], 6.0, atol=1.0e-12))
   assert_true(@numeric.approx_eq(gx.data[1], 8.0, atol=1.0e-12))
 
-  // Cross-tape backward must raise InvalidInput
+  // Cross-tape op and backward must both raise InvalidInput
   let t2 = @autodiff.TensorTape::new()
   let v2 = t2.variable(@tensor.Tensor::new([1], [1.0]))
+  let cross_op_err = try {
+    ignore(t1.add(v1, v2))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(cross_op_err)
   let cross_err = try {
     ignore(t1.backward(v2))
     false

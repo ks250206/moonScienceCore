@@ -60,8 +60,17 @@ fn sqrtm_quasi_triangular(
       let disc = 0.25 * (a11 - a22) * (a11 - a22) + a12 * a21
       let beta = (if disc < 0.0 { -disc } else { 0.0 }).sqrt()
       let r = @math.hypot(alpha, beta)
-      let mu = (0.5 * (r + alpha)).sqrt()
-      if mu <= 1.0e-15 {
+      let mu = if alpha >= 0.0 {
+        (0.5 * (r + alpha)).sqrt()
+      } else {
+        let nu = (0.5 * (r - alpha)).sqrt()
+        if nu <= 0.0 {
+          0.0
+        } else {
+          0.5 * beta / nu
+        }
+      }
+      if mu <= 0.0 || !@numeric.is_finite(mu) {
         raise @numeric.InvalidInput("logm: degenerate 2x2 Schur block")
       }
       let inv_2mu = 0.5 / mu

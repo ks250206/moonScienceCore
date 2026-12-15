@@ -169,7 +169,7 @@ pub fn PidController::step(
       // Freeze integral to prevent windup while saturated in the same direction
       ()
     } else {
-      self.integral = self.clamp_output(i_cand)
+      self.integral = i_cand
     }
     self.clamp_output(p_term + self.integral + self.d_filtered)
   } else {

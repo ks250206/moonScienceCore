@@ -222,11 +222,38 @@ fn accum_grad(
 }
 
 ///|
+fn TensorTape::check_var(
+  self : TensorTape,
+  v : TensorVar,
+) -> Unit raise @numeric.NumericError {
+  if v.tape_id != self.tape_id {
+    raise @numeric.InvalidInput(
+      "TensorTape: TensorVar belongs to a different TensorTape",
+    )
+  }
+  if v.id < 0 || v.id >= self.nodes.length() {
+    raise @numeric.BoundsError("TensorTape: invalid TensorVar id")
+  }
+}
+
+///|
+fn TensorTape::assert_var(self : TensorTape, v : TensorVar) -> Unit {
+  if v.tape_id != self.tape_id {
+    abort("TensorTape: TensorVar belongs to a different TensorTape")
+  }
+  if v.id < 0 || v.id >= self.nodes.length() {
+    abort("TensorTape: invalid TensorVar id")
+  }
+}
+
+///|
 pub fn TensorTape::add(
   self : TensorTape,
   a : TensorVar,
   b : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
+  self.check_var(b)
   let v = a.value.add(b.value)
   let rg = self.nodes[a.id].requires_grad || self.nodes[b.id].requires_grad
   self.push_node(Add(a.id, b.id), v, rg)
@@ -238,6 +265,8 @@ pub fn TensorTape::sub(
   a : TensorVar,
   b : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
+  self.check_var(b)
   let v = a.value.sub(b.value)
   let rg = self.nodes[a.id].requires_grad || self.nodes[b.id].requires_grad
   self.push_node(Sub(a.id, b.id), v, rg)
@@ -249,6 +278,8 @@ pub fn TensorTape::mul(
   a : TensorVar,
   b : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
+  self.check_var(b)
   let v = a.value.mul(b.value)
   let rg = self.nodes[a.id].requires_grad || self.nodes[b.id].requires_grad
   self.push_node(Mul(a.id, b.id), v, rg)
@@ -260,6 +291,8 @@ pub fn TensorTape::div(
   a : TensorVar,
   b : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
+  self.check_var(b)
   let v = a.value.div(b.value)
   let rg = self.nodes[a.id].requires_grad || self.nodes[b.id].requires_grad
   self.push_node(Div(a.id, b.id), v, rg)
@@ -267,6 +300,7 @@ pub fn TensorTape::div(
 
 ///|
 pub fn TensorTape::neg(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { -x })
   self.push_node(Neg(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -277,6 +311,7 @@ pub fn TensorTape::scale(
   a : TensorVar,
   c : Double,
 ) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { x * c })
   self.push_node(Scale(a.id, c), v, self.nodes[a.id].requires_grad)
 }
@@ -287,6 +322,8 @@ pub fn TensorTape::matmul(
   a : TensorVar,
   b : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
+  self.check_var(b)
   let v = @tensor.matmul(a.value, b.value)
   let rg = self.nodes[a.id].requires_grad || self.nodes[b.id].requires_grad
   self.push_node(MatMul(a.id, b.id), v, rg)
@@ -298,6 +335,7 @@ pub fn TensorTape::transpose(
   a : TensorVar,
   axes? : Array[Int],
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let nd = a.value.ndim()
   let perm = match axes {
     Some(p) => p.copy()
@@ -317,6 +355,7 @@ pub fn TensorTape::reshape(
   a : TensorVar,
   new_shape : Array[Int],
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.reshape(new_shape)
   self.push_node(
     Reshape(a.id, a.value.shape.copy()),
@@ -330,6 +369,7 @@ pub fn TensorTape::sum(
   self : TensorTape,
   a : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = @tensor.Tensor::new([], [a.value.sum()])
   self.push_node(SumAll(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -341,6 +381,7 @@ pub fn TensorTape::sum_axis(
   axis : Int,
   keepdims? : Bool = false,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.sum_axis(axis, keepdims~)
   self.push_node(SumAxis(a.id, axis, keepdims), v, self.nodes[a.id].requires_grad)
 }
@@ -350,6 +391,7 @@ pub fn TensorTape::mean(
   self : TensorTape,
   a : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = @tensor.Tensor::new([], [a.value.mean()])
   self.push_node(MeanAll(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -361,6 +403,7 @@ pub fn TensorTape::mean_axis(
   axis : Int,
   keepdims? : Bool = false,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.mean_axis(axis, keepdims~)
   self.push_node(
     MeanAxis(a.id, axis, keepdims),
@@ -371,18 +414,21 @@ pub fn TensorTape::mean_axis(
 
 ///|
 pub fn TensorTape::exp(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { @math.exp(x) })
   self.push_node(Exp(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::ln(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { @math.ln(x) })
   self.push_node(Ln(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::sqrt(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { x.sqrt() })
   self.push_node(Sqrt(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -393,30 +439,35 @@ pub fn TensorTape::pow_const(
   a : TensorVar,
   p : Double,
 ) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { @math.pow(x, p) })
   self.push_node(PowConst(a.id, p), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::sin(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { @math.sin(x) })
   self.push_node(Sin(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::cos(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.map(fn(x) { @math.cos(x) })
   self.push_node(Cos(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::tanh(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.tanh()
   self.push_node(Tanh(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::relu(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.relu()
   self.push_node(Relu(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -427,12 +478,14 @@ pub fn TensorTape::leaky_relu(
   a : TensorVar,
   alpha? : Double = 0.01,
 ) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.leaky_relu(alpha~)
   self.push_node(LeakyRelu(a.id, alpha), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::sigmoid(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.sigmoid()
   self.push_node(Sigmoid(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -443,18 +496,21 @@ pub fn TensorTape::softplus(
   a : TensorVar,
   beta? : Double = 1.0,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.softplus(beta~)
   self.push_node(Softplus(a.id, beta), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::gelu(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.gelu()
   self.push_node(Gelu(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::silu(self : TensorTape, a : TensorVar) -> TensorVar {
+  self.assert_var(a)
   let v = a.value.silu()
   self.push_node(Silu(a.id), v, self.nodes[a.id].requires_grad)
 }
@@ -465,6 +521,7 @@ pub fn TensorTape::softmax(
   a : TensorVar,
   axis : Int,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.softmax(axis)
   self.push_node(Softmax(a.id, axis), v, self.nodes[a.id].requires_grad)
 }
@@ -475,6 +532,7 @@ pub fn TensorTape::log_softmax(
   a : TensorVar,
   axis : Int,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.log_softmax(axis)
   self.push_node(LogSoftmax(a.id, axis), v, self.nodes[a.id].requires_grad)
 }
@@ -486,6 +544,7 @@ pub fn TensorTape::layer_norm(
   axis : Int,
   eps? : Double = 1.0e-5,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(a)
   let v = a.value.layer_norm(axis, eps~)
   self.push_node(LayerNorm(a.id, axis, eps), v, self.nodes[a.id].requires_grad)
 }
@@ -499,13 +558,17 @@ pub fn TensorTape::conv1d(
   stride? : Int = 1,
   padding? : Int = 0,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(input)
+  self.check_var(weight)
   let (v, b_id, b_rg) = match bias {
-    Some(b) =>
+    Some(b) => {
+      self.check_var(b)
       (
         @tensor.conv1d(input.value, weight.value, bias=b.value, stride~, padding~),
         b.id,
         self.nodes[b.id].requires_grad,
       )
+    }
     None =>
       (@tensor.conv1d(input.value, weight.value, stride~, padding~), -1, false)
   }
@@ -524,13 +587,17 @@ pub fn TensorTape::conv2d(
   stride? : Int = 1,
   padding? : Int = 0,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(input)
+  self.check_var(weight)
   let (v, b_id, b_rg) = match bias {
-    Some(b) =>
+    Some(b) => {
+      self.check_var(b)
       (
         @tensor.conv2d(input.value, weight.value, bias=b.value, stride~, padding~),
         b.id,
         self.nodes[b.id].requires_grad,
       )
+    }
     None =>
       (@tensor.conv2d(input.value, weight.value, stride~, padding~), -1, false)
   }
@@ -547,6 +614,7 @@ pub fn TensorTape::max_pool2d(
   kernel_size : Int,
   stride? : Int,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(input)
   let v = @tensor.max_pool2d(input.value, kernel_size, stride?)
   let s = match stride {
     Some(val) => val
@@ -599,6 +667,7 @@ pub fn TensorTape::avg_pool2d(
   kernel_size : Int,
   stride? : Int,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(input)
   let v = @tensor.avg_pool2d(input.value, kernel_size, stride?)
   let s = match stride {
     Some(val) => val
@@ -617,6 +686,8 @@ pub fn TensorTape::mse_loss(
   pred : TensorVar,
   target : TensorVar,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(pred)
+  self.check_var(target)
   let l = @tensor.mse_loss(pred.value, target.value)
   let v = @tensor.Tensor::new([], [l])
   let rg = self.nodes[pred.id].requires_grad || self.nodes[target.id].requires_grad
@@ -630,6 +701,8 @@ pub fn TensorTape::huber_loss(
   target : TensorVar,
   delta? : Double = 1.0,
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(pred)
+  self.check_var(target)
   let l = @tensor.huber_loss(pred.value, target.value, delta~)
   let v = @tensor.Tensor::new([], [l])
   let rg = self.nodes[pred.id].requires_grad || self.nodes[target.id].requires_grad
@@ -642,6 +715,7 @@ pub fn TensorTape::cross_entropy_loss(
   logits : TensorVar,
   targets : Array[Int],
 ) -> TensorVar raise @numeric.NumericError {
+  self.check_var(logits)
   let l = @tensor.cross_entropy_loss(logits.value, targets)
   let v = @tensor.Tensor::new([], [l])
   self.push_node(

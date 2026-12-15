@@ -34,6 +34,11 @@ test "PID controller setpoint tracking, zero derivative kick, bumpless reset, an
   pid.reset(measurement=2.0, setpoint=5.0, output=7.5)
   let u_bumpless_err = pid.step(5.0, 2.0, 0.0)
   assert_true(@numeric.approx_eq(u_bumpless_err, 7.5, atol=1.0e-12))
+  // Negative preloaded integral offsetting positive P term must not be clamped to out_min on positive dt
+  let pid_neg_i = @control.PidController::new(2.0, 0.0, 0.0, out_min=0.0, out_max=10.0)
+  pid_neg_i.reset(measurement=0.0, setpoint=2.0, output=1.0)
+  let u_neg_i = pid_neg_i.step(2.0, 0.0, 0.01)
+  assert_true(@numeric.approx_eq(u_neg_i, 1.0, atol=1.0e-12))
 
   // 4. Anti-windup prevents excessive integral buildup under actuator saturation
   let pid_aw = @control.PidController::new(

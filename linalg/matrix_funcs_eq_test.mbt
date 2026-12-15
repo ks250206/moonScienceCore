@@ -85,6 +85,14 @@ test "logm SPD, orthogonal-perturbed, and general non-symmetric matrices" {
   ])
   let l_op = @linalg.logm(orth_pert)
   assert_mat_close(@linalg.expm(l_op), orth_pert, 1.0e-11)
+
+  // 5. Complex-conjugate eigenvalues extremely close to the negative real axis (cancellation-safe sqrt)
+  let near_neg = @matrix.Matrix::from_rows([
+    [-1.0, -1.0e-8],
+    [1.0e-8, -1.0],
+  ])
+  let l_near = @linalg.logm(near_neg)
+  assert_mat_close(@linalg.expm(l_near), near_neg, 1.0e-11)
 }
 
 ///|
