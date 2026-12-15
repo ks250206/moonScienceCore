@@ -471,6 +471,32 @@ static inline void microkernel_8x16_avx512(
 }
 
 __attribute__((target("avx512f")))
+static inline void pack_b_panel_avx512(
+  int kc,
+  int nc,
+  int ldb,
+  const double * restrict b,
+  double * restrict bp
+) {
+  if (nc == 16) {
+    for (int p = 0; p < kc; p++) {
+      const double *brow = b + (size_t)p * (size_t)ldb;
+      double *dst = bp + (size_t)p * 16;
+      _mm512_storeu_pd(dst, _mm512_loadu_pd(brow));
+      _mm512_storeu_pd(dst + 8, _mm512_loadu_pd(brow + 8));
+    }
+  } else {
+    for (int p = 0; p < kc; p++) {
+      const double *brow = b + (size_t)p * (size_t)ldb;
+      double *dst = bp + (size_t)p * 16;
+      int j = 0;
+      for (; j < nc; j++) dst[j] = brow[j];
+      for (; j < 16; j++) dst[j] = 0.0;
+    }
+  }
+}
+
+__attribute__((target("avx512f")))
 static void dgemm_avx512(
   int m, int n, int k, double alpha,
   const double * restrict a, const double * restrict b,
@@ -483,7 +509,7 @@ static void dgemm_avx512(
     int nc = (j0 + 16 <= n) ? 16 : (n - j0);
     for (int k0 = 0; k0 < k; k0 += GEMM_KC) {
       int kc = (k0 + GEMM_KC <= k) ? GEMM_KC : (k - k0);
-      pack_b_panel(kc, nc, n, b + (size_t)k0 * (size_t)n + j0, bp, 16);
+      pack_b_panel_avx512(kc, nc, n, b + (size_t)k0 * (size_t)n + j0, bp);
       int i = 0;
       if (nc == 16) {
         for (; i + 7 < m; i += 8) {
@@ -520,6 +546,7 @@ static void dgemm_avx512(
       }
     }
   }
+  _mm256_zeroupper();
 }
 
 __attribute__((target("avx2,fma")))
@@ -592,6 +619,32 @@ static inline void microkernel_6x8_avx2(
 }
 
 __attribute__((target("avx2,fma")))
+static inline void pack_b_panel_avx2(
+  int kc,
+  int nc,
+  int ldb,
+  const double * restrict b,
+  double * restrict bp
+) {
+  if (nc == 8) {
+    for (int p = 0; p < kc; p++) {
+      const double *brow = b + (size_t)p * (size_t)ldb;
+      double *dst = bp + (size_t)p * 8;
+      _mm256_storeu_pd(dst, _mm256_loadu_pd(brow));
+      _mm256_storeu_pd(dst + 4, _mm256_loadu_pd(brow + 4));
+    }
+  } else {
+    for (int p = 0; p < kc; p++) {
+      const double *brow = b + (size_t)p * (size_t)ldb;
+      double *dst = bp + (size_t)p * 8;
+      int j = 0;
+      for (; j < nc; j++) dst[j] = brow[j];
+      for (; j < 8; j++) dst[j] = 0.0;
+    }
+  }
+}
+
+__attribute__((target("avx2,fma")))
 static void dgemm_avx2(
   int m, int n, int k, double alpha,
   const double * restrict a, const double * restrict b,
@@ -604,7 +657,7 @@ static void dgemm_avx2(
     int nc = (j0 + 8 <= n) ? 8 : (n - j0);
     for (int k0 = 0; k0 < k; k0 += GEMM_KC) {
       int kc = (k0 + GEMM_KC <= k) ? GEMM_KC : (k - k0);
-      pack_b_panel(kc, nc, n, b + (size_t)k0 * (size_t)n + j0, bp, 8);
+      pack_b_panel_avx2(kc, nc, n, b + (size_t)k0 * (size_t)n + j0, bp);
       int i = 0;
       if (nc == 8) {
         for (; i + 5 < m; i += 6) {
@@ -629,6 +682,7 @@ static void dgemm_avx2(
       }
     }
   }
+  _mm256_zeroupper();
 }
 
 #endif /* MOONSCI_X86_SIMD */
