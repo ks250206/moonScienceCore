@@ -1,0 +1,57 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/internal/webgpu"
+
+// Values
+pub fn buffer_copy(Int32, Int32, Int32) -> Int32
+
+pub fn buffer_create(Int32, Bool) -> Int32
+
+pub fn buffer_destroy(Int32) -> Unit
+
+pub fn buffer_read_f32(Int32, FixedArray[Float], Int32) -> Int32
+
+pub fn buffer_write_f32(Int32, FixedArray[Float], Int32) -> Int32
+
+pub fn buffer_write_u32(Int32, FixedArray[UInt32], Int32) -> Int32
+
+pub fn conv2d_f32_fast(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, FixedArray[Float], FixedArray[Float], FixedArray[Float], Int32, FixedArray[Float]) -> Int32
+
+pub fn device_info() -> String
+
+pub fn dispatch(Int32, FixedArray[Int32], Int32, Int32, Int32, Int32) -> Int32
+
+pub fn dispatch_pingpong(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn heat2d_f32_fast(Int32, Int32, Float, Int32, Float, Int32, FixedArray[Float], FixedArray[Float]) -> Int32
+
+pub fn is_available() -> Bool
+
+pub fn is_browser_gpu_present() -> Bool
+
+pub fn is_enabled() -> Bool
+
+pub fn last_error() -> String
+
+pub fn lj_forces_f32_fast(Int32, Float, Float, Float, Float, FixedArray[Float], FixedArray[Float], FixedArray[Double]) -> Int32
+
+pub fn load(String) -> Bool
+
+pub fn max_workgroups_per_dim() -> Int32
+
+pub fn pipeline_create(String, String) -> Int32
+
+pub fn pipeline_destroy(Int32) -> Unit
+
+pub fn set_enabled(Bool) -> Unit
+
+pub fn sgemm_fast(Int32, Int32, Int32, Float, FixedArray[Float], FixedArray[Float], Float, FixedArray[Float]) -> Int32
+
+pub fn spmv_csr_f32_fast(Int32, FixedArray[UInt32], FixedArray[UInt32], FixedArray[Float], FixedArray[Float], FixedArray[Float]) -> Int32
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

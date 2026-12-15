@@ -14,7 +14,7 @@ export default defineConfig({
     starlight({
       title: 'moonScienceCore',
       description:
-        'Pure MoonBit scientific computing foundation (30 packages): mathematical data types, real/complex linear algebra & Riccati/Lyapunov/logm/polar, sparse solvers & matrix-free LOBPCG/Davidson, optimization (LM/TRF/BFGS/AdamW/CMA-ES/NSGA-II), 1D/2D/3D FFT/RFFT3/DCT/DST/CZT, real-time SOS/Lock-In/Hampel signal processing, ND interpolation, Gauss-Laguerre/Hermite/Lebedev quadrature, SCF Anderson/Broyden mixing, spatial geometry & distance/kernel matrices, ML & multivariate stats (NMF/ICA/KRR/Logistic), Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, ODE/Radau/BVP/DAE, PDE/FEM, graph algorithms, control (PID/Kalman/EKF/UKF/RTS/LQR/DLQR/LQE), N-D tensors, and NumPy .npy / CSV I/O.',
+        'Pure MoonBit scientific computing foundation (31 packages): mathematical data types, real/complex linear algebra & Riccati/Lyapunov/logm/polar, sparse solvers & matrix-free LOBPCG/Davidson, optimization (LM/TRF/BFGS/AdamW/CMA-ES/NSGA-II), 1D/2D/3D FFT/RFFT3/DCT/DST/CZT, real-time SOS/Lock-In/Hampel signal processing, ND interpolation, Gauss-Laguerre/Hermite/Lebedev quadrature, SCF Anderson/Broyden mixing, spatial geometry & distance/kernel matrices, ML & multivariate stats (NMF/ICA/KRR/Logistic), Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, ODE/Radau/BVP/DAE, PDE/FEM, graph algorithms, control (PID/Kalman/EKF/UKF/RTS/LQR/DLQR/LQE), N-D tensors, WebGPU compute (25 WGSL shaders + SIMD fallback), and NumPy .npy / CSV I/O.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -215,13 +215,18 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Layer 4 — Tensors, NN Ops & Scientific I/O',
-          translations: { ja: 'Layer 4 — 汎用テンソル・NN 演算・科学技術 I/O' },
+          label: 'Layer 4 — Tensors, WebGPU Compute & Scientific I/O',
+          translations: { ja: 'Layer 4 — 汎用テンソル・WebGPU コンピュート・科学技術 I/O' },
           items: [
             {
               label: 'tensor — NDArray, Broadcasting, Einsum, Activations & Conv1d/2d',
               translations: { ja: 'tensor — NDArray・ブロードキャスト・Einsum・活性化・Conv1d/2d' },
               slug: 'reference/tensor',
+            },
+            {
+              label: 'gpu — WebGPU Compute (25 WGSL Shaders, PDE/FFT/MD/SpMV & SIMD Fallback)',
+              translations: { ja: 'gpu — WebGPU コンピュート（25 WGSL・PDE/FFT/MD/SpMV & SIMD フォールバック）' },
+              slug: 'reference/gpu',
             },
             {
               label: 'io — Pure MoonBit NumPy .npy & Scientific CSV/TSV',

@@ -1,12 +1,12 @@
 # moonScienceCore
 
-**Pure MoonBit scientific computing foundation (30 packages)** for [`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) and experimental/computational science — integrating the best ideas of **SciPy**, **NumPy**, **nalgebra**, **lmfit**, **pybaselines**, **scikit-learn**, **PyTorch/JAX autograd**, **python-control**, and **Optuna** directly in Pure MoonBit with **zero external runtime dependencies**.
+**Pure MoonBit scientific computing foundation (31 packages)** for [`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) and experimental/computational science — integrating the best ideas of **SciPy**, **NumPy**, **nalgebra**, **lmfit**, **pybaselines**, **scikit-learn**, **PyTorch/JAX autograd**, **python-control**, **Optuna**, and **WebGPU compute** directly in MoonBit with **zero build-time external dependencies**.
 
 📖 **[Reference Guide & API Documentation (EN / 日本語)](https://ks250206.github.io/moonScienceCore/)**
 
 ---
 
-## Complete Package Architecture (30 Packages)
+## Complete Package Architecture (31 Packages)
 
 | Layer | Package | Highlights |
 | --- | --- | --- |
@@ -40,6 +40,7 @@
 | | `pde` | 1D/2D Poisson FDM, Crank–Nicolson heat, FVM & `solve_nonlinear_diffusion_1d`, 2D/3D Poisson FEM, 2D spectral `solve_cahn_hilliard_2d` & `solve_allen_cahn_2d`, and `solve_elasticity_2d_fem` |
 | **Layer 4** — Tensors, NN Ops & Scientific I/O | `tensor` | General-rank `Tensor` (`NDArray`), broadcasting, batched `matmul`, `tensordot`, `einsum`, plus activations (`relu`/`gelu`/`silu`/`sigmoid`/`softmax`/`layer_norm`), losses (`mse`/`huber`/`cross_entropy`/`kl`), `conv1d`/`conv2d`, `max_pool2d`/`avg_pool2d`, `gather`/`scatter_add`/`where_select` |
 | | `io` | Zero-dependency NumPy `.npy` v1.0/v2.0 binary encoder/decoder (bit-exact with `numpy.load`/`numpy.save`), scientific CSV/TSV matrix/table parser & formatter, plus **`parse_xy_columns` / `parse_numeric_columns`** |
+| | `gpu` | Zero-build-dep WebGPU compute (`wgpu-native`/Dawn dynamic C ABI + AVX-512/AVX2/Pure CPU fallback) with 25 WGSL shaders: tiled `f32` GEMM/NN ops, 2D lattice PDEs (Heat/Allen-Cahn/Cahn-Hilliard/Wave/FDTD), batched 1D/2D/3D FFT, parallel MD/MCMC/batch LM fitting, CSR SpMV & mixed-precision `f64` CG |
 
 ## Cross-Target Verification
 
