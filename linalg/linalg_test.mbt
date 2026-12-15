@@ -267,3 +267,34 @@ test "linalg: Level-3 blocked LU/Cholesky (n=72), Chan R-SVD (90x25), svd_values
     assert_true(em.mat_mul(em).approx_eq(em2, rtol=1.0e-10, atol=1.0e-10))
   }
 }
+
+///|
+test "inv wide column scale no overflow and n>=24 path" {
+  // Widely differing scales: inv([[1e-200, 1e200], [0, 1e200]]) == [[1e200, -1e200], [0, 1e-200]]
+  let wide = @matrix.Matrix::from_rows([[1.0e-200, 1.0e200], [0.0, 1.0e200]])
+  let wide_inv = @linalg.inv(wide)
+  assert_true(@numeric.approx_eq(wide_inv.get(0, 0), 1.0e200, rtol=1.0e-12))
+  assert_true(@numeric.approx_eq(wide_inv.get(0, 1), -1.0e200, rtol=1.0e-12))
+  assert_true(wide_inv.get(1, 0) == 0.0)
+  assert_true(@numeric.approx_eq(wide_inv.get(1, 1), 1.0e-200, rtol=1.0e-12))
+
+  // n = 32 exercises native SIMD dgemm_fast path and pure triangular product path
+  let n = 32
+  let d = Array::make(n * n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    for j = 0; j < n; j = j + 1 {
+      d[i * n + j] = if i == j {
+        10.0 + (i % 5).to_double()
+      } else {
+        (((i * 11 + j * 23) % 19) - 9).to_double() * 0.05
+      }
+    }
+  }
+  let a = @matrix.Matrix::new(n, n, d)
+  let a_inv = @linalg.inv(a)
+  assert_true(
+    a
+    .mat_mul(a_inv)
+    .approx_eq(@matrix.Matrix::identity(n), rtol=1.0e-11, atol=1.0e-11),
+  )
+}

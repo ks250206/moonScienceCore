@@ -883,40 +883,40 @@ pub fn inv(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
       row_buf.unsafe_set(j, 0.0)
     }
     for p = i + 1; p < n; p = p + 1 {
-      let uip = -w.unsafe_get(ri + p) * inv_d
+      let uip = w.unsafe_get(ri + p)
       if uip != 0.0 {
         let rp = p * n
         let mut j = p
         while j + 3 < n {
           row_buf.unsafe_set(
             j,
-            row_buf.unsafe_get(j) + uip * u_inv.unsafe_get(rp + j),
+            row_buf.unsafe_get(j) - uip * u_inv.unsafe_get(rp + j),
           )
           row_buf.unsafe_set(
             j + 1,
-            row_buf.unsafe_get(j + 1) + uip * u_inv.unsafe_get(rp + j + 1),
+            row_buf.unsafe_get(j + 1) - uip * u_inv.unsafe_get(rp + j + 1),
           )
           row_buf.unsafe_set(
             j + 2,
-            row_buf.unsafe_get(j + 2) + uip * u_inv.unsafe_get(rp + j + 2),
+            row_buf.unsafe_get(j + 2) - uip * u_inv.unsafe_get(rp + j + 2),
           )
           row_buf.unsafe_set(
             j + 3,
-            row_buf.unsafe_get(j + 3) + uip * u_inv.unsafe_get(rp + j + 3),
+            row_buf.unsafe_get(j + 3) - uip * u_inv.unsafe_get(rp + j + 3),
           )
           j += 4
         }
         while j < n {
           row_buf.unsafe_set(
             j,
-            row_buf.unsafe_get(j) + uip * u_inv.unsafe_get(rp + j),
+            row_buf.unsafe_get(j) - uip * u_inv.unsafe_get(rp + j),
           )
           j += 1
         }
       }
     }
     for j = i + 1; j < n; j = j + 1 {
-      u_inv.unsafe_set(ri + j, row_buf.unsafe_get(j))
+      u_inv.unsafe_set(ri + j, row_buf.unsafe_get(j) * inv_d)
     }
   }
   // 3. Multiply Z = U^-1 * L^-1 and apply column permutation A^-1[:, perm[j]] = Z[:, j]
