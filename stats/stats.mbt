@@ -589,12 +589,12 @@ pub fn pca(
         }
       }
     }
-    let ev_tol = 1.0e-12 * ev_max
     let norm_tol = if ev_max > 0.0 {
-      1.0e-12 * ((n - 1).to_double() * ev_max).sqrt()
+      1.0e-15 * ((n - 1).to_double() * ev_max).sqrt()
     } else {
       0.0
     }
+    let true_ev_tol = 1.0e-28 * ev_max
     let vecs = eig.eigenvectors
     for c = 0; c < k; c = c + 1 {
       let comp_off = c * p
@@ -602,7 +602,7 @@ pub fn pca(
         let col = n - 1 - c
         let raw_ev = eig.eigenvalues.unsafe_get(col)
         let ev = if raw_ev > 0.0 { raw_ev } else { 0.0 }
-        if ev_max > 0.0 && ev > ev_tol {
+        if ev_max > 0.0 && ev > 0.0 {
           for i = 0; i < n; i = i + 1 {
             let ui = vecs.unsafe_get(i, col)
             if ui != 0.0 {
@@ -648,17 +648,33 @@ pub fn pca(
                 comp_raw.unsafe_get(comp_off + j) * inv_norm,
               )
             }
-            pca_canonicalize_row_sign(comp_raw, comp_off, p)
-            exp_var.unsafe_set(c, ev)
-            exp_ratio.unsafe_set(
-              c,
-              if total_var > 0.0 {
-                ev / total_var
-              } else {
-                0.0
-              },
-            )
-            continue
+            // Compute exact sample variance along the reconstructed unit loading
+            // directly from X_c to distinguish genuine small-scale components
+            // (e.g. 1e-7 features with ev ~ 1e-14) from Gram roundoff nullspace noise.
+            let mut proj_sq = 0.0
+            for i = 0; i < n; i = i + 1 {
+              let ri = i * p
+              let mut s = 0.0
+              for j = 0; j < p; j = j + 1 {
+                s += c_raw.unsafe_get(ri + j) *
+                  comp_raw.unsafe_get(comp_off + j)
+              }
+              proj_sq += s * s
+            }
+            let true_ev = proj_sq / (n - 1).to_double()
+            if true_ev > true_ev_tol {
+              pca_canonicalize_row_sign(comp_raw, comp_off, p)
+              exp_var.unsafe_set(c, true_ev)
+              exp_ratio.unsafe_set(
+                c,
+                if total_var > 0.0 {
+                  true_ev / total_var
+                } else {
+                  0.0
+                },
+              )
+              continue
+            }
           }
         }
       }

@@ -498,8 +498,8 @@ fn build_binary_lower_hull_nd(
       continue
     }
     let h_rel = heights[idx] - dot_fixed_hull(xv, init_dmu)
-    if h_rel.abs() > h_scale {
-      h_scale = h_rel.abs()
+    if h_rel < 0.0 && -h_rel > h_scale {
+      h_scale = -h_rel
     }
     raw_pts.push((w_buf.unsafe_get(1), h_rel, idx))
   }
@@ -589,7 +589,9 @@ fn build_nd_lower_hull_core(
   }
 
   // Subtract the anchor hyperplane so anchors have exact zero relative height and
-  // compute the vertical height scale `h_scale = max(1.0, max_i |h_rel_i|)`.
+  // compute the vertical height scale from below-anchor candidates only
+  // (`h_scale = max(1.0, max_{h_rel < 0} (-h_rel))`) so arbitrarily high above-hull
+  // outliers cannot inflate `vis_tol` and suppress genuine lower-hull vertices.
   let h_rel = FixedArray::make(max_v, 0.0)
   let w_buf = FixedArray::make(n, 0.0)
   let candidates : Array[Int32] = []
@@ -602,8 +604,8 @@ fn build_nd_lower_hull_core(
         ) {
         let d = heights[idx] - dot_fixed_hull(xv, init_dmu)
         h_rel[idx] = d
-        if d.abs() > h_scale {
-          h_scale = d.abs()
+        if d < 0.0 && -d > h_scale {
+          h_scale = -d
         }
         candidates.push(idx)
       }

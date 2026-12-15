@@ -712,3 +712,31 @@ test "spatial::lower_convex_hull_nd P3 polish: defensive copies and clean OutOfR
   assert_true(msg.length() > 0)
   assert_true(!msg.contains("300"))
 }
+
+///|
+test "lower_convex_hull_nd excludes above-anchor outliers from visibility scale" {
+  // 2D case: huge positive outlier (1e12) must not suppress genuine -1.0 vertex
+  let coords2 : Array[FixedArray[Double]] = [
+    [1.0, 0.0],
+    [0.0, 1.0],
+    [0.75, 0.25],
+    [0.25, 0.75],
+  ]
+  let heights2 = [0.0, 0.0, -1.0, 1.0e12]
+  let hull2 = @spatial.lower_convex_hull_nd(coords2, heights2, [0, 1])
+  let ev2 = hull2.evaluate([0.75, 0.25], -1.0)
+  assert_true((ev2.hull_height - -1.0).abs() < 1.0e-12)
+
+  // 3D case: huge positive outlier (1e12) must not suppress genuine -1.0 interior vertex
+  let coords3 : Array[FixedArray[Double]] = [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.4, 0.3, 0.3],
+    [0.2, 0.2, 0.6],
+  ]
+  let heights3 = [0.0, 0.0, 0.0, -1.0, 1.0e12]
+  let hull3 = @spatial.lower_convex_hull_nd(coords3, heights3, [0, 1, 2])
+  let ev3 = hull3.evaluate([0.4, 0.3, 0.3], -1.0)
+  assert_true((ev3.hull_height - -1.0).abs() < 1.0e-12)
+}

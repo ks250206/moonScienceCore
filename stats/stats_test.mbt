@@ -358,3 +358,19 @@ test "PCA scale invariance (8 x 20 scaled by 1e-13) and NaN/Inf rejection" {
   }
   assert_true(inf_invalid)
 }
+
+///|
+test "pca dual path preserves small nonzero principal components (1e-7 feature scale)" {
+  // Centered 3x4 wide matrix: PC1 = [1,0,0,0] with var = 1.0, PC2 = [0,0,1,0] with var = 3e-14
+  let x = @matrix.Matrix::from_rows([
+    [1.0, 0.0, 1.0e-7, 0.0],
+    [-1.0, 0.0, 1.0e-7, 0.0],
+    [0.0, 0.0, -2.0e-7, 0.0],
+  ])
+  let res = @stats.pca(x, n_components=2)
+  assert_true((res.explained_variance[0] - 1.0).abs() < 1.0e-12)
+  assert_true((res.explained_variance[1] - 3.0e-14).abs() < 1.0e-18)
+  // Second component must align with feature index 2 (not constant feature index 1)
+  assert_true(res.components.get(1, 2).abs() > 1.0 - 1.0e-6)
+  assert_true(res.components.get(1, 1).abs() < 1.0e-12)
+}
