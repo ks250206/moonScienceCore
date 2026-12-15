@@ -4,10 +4,16 @@
 
 ///|
 /// 2D Bicubic interpolator on a rectilinear grid `(xs, ys, z[iy][ix])` using separable Not-a-Knot cubic splines.
+/// Precomputes exact tensor-product bicubic polynomial coefficients `C[iy][ix][16]` once in `new()`
+/// so `eval(x, y)` executes in O(log nx + log ny) with 15 FMAs and zero allocations.
 #derive(Debug)
 pub struct BicubicInterpolator {
   ys : Array[Double]
   row_splines : Array[CubicSpline]
+  priv xs_f : FixedArray[Double]
+  priv ys_f : FixedArray[Double]
+  priv coeffs : FixedArray[Double]
+  priv nx_cells : Int
 }
 
 ///|
@@ -18,14 +24,57 @@ pub fn BicubicInterpolator::new(
 ) -> BicubicInterpolator raise @numeric.NumericError {
   validate_sorted_xs(xs)
   validate_sorted_xs(ys)
-  if z.length() != ys.length() {
+  let ny = ys.length()
+  let nx = xs.length()
+  if z.length() != ny {
     raise @numeric.InvalidDimension("BicubicInterpolator: z rows must equal ys length")
   }
   let row_splines : Array[CubicSpline] = []
-  for r = 0; r < ys.length(); r = r + 1 {
+  for r = 0; r < ny; r = r + 1 {
     row_splines.push(CubicSpline::new(xs, z[r], bc=SplineBoundary::NotAKnot))
   }
-  { ys: ys.copy(), row_splines }
+  let nx_cells = nx - 1
+  let ny_cells = ny - 1
+  let coeffs = FixedArray::make(ny_cells * nx_cells * 16, 0.0)
+  let col_a_vals = Array::make(ny, 0.0)
+  let col_b_vals = Array::make(ny, 0.0)
+  let col_c_vals = Array::make(ny, 0.0)
+  let col_d_vals = Array::make(ny, 0.0)
+  for ix = 0; ix < nx_cells; ix = ix + 1 {
+    for r = 0; r < ny; r = r + 1 {
+      let sp = row_splines[r]
+      col_a_vals[r] = sp.a[ix]
+      col_b_vals[r] = sp.b[ix]
+      col_c_vals[r] = sp.c[ix]
+      col_d_vals[r] = sp.d[ix]
+    }
+    let ca = CubicSpline::new(ys, col_a_vals, bc=SplineBoundary::NotAKnot)
+    let cb = CubicSpline::new(ys, col_b_vals, bc=SplineBoundary::NotAKnot)
+    let cc = CubicSpline::new(ys, col_c_vals, bc=SplineBoundary::NotAKnot)
+    let cd = CubicSpline::new(ys, col_d_vals, bc=SplineBoundary::NotAKnot)
+    for iy = 0; iy < ny_cells; iy = iy + 1 {
+      let base = (iy * nx_cells + ix) * 16
+      coeffs.unsafe_set(base, ca.a[iy])
+      coeffs.unsafe_set(base + 1, ca.b[iy])
+      coeffs.unsafe_set(base + 2, ca.c[iy])
+      coeffs.unsafe_set(base + 3, ca.d[iy])
+      coeffs.unsafe_set(base + 4, cb.a[iy])
+      coeffs.unsafe_set(base + 5, cb.b[iy])
+      coeffs.unsafe_set(base + 6, cb.c[iy])
+      coeffs.unsafe_set(base + 7, cb.d[iy])
+      coeffs.unsafe_set(base + 8, cc.a[iy])
+      coeffs.unsafe_set(base + 9, cc.b[iy])
+      coeffs.unsafe_set(base + 10, cc.c[iy])
+      coeffs.unsafe_set(base + 11, cc.d[iy])
+      coeffs.unsafe_set(base + 12, cd.a[iy])
+      coeffs.unsafe_set(base + 13, cd.b[iy])
+      coeffs.unsafe_set(base + 14, cd.c[iy])
+      coeffs.unsafe_set(base + 15, cd.d[iy])
+    }
+  }
+  let xs_f = FixedArray::makei(nx, fn(i) { xs[i] })
+  let ys_f = FixedArray::makei(ny, fn(i) { ys[i] })
+  { ys: ys.copy(), row_splines, xs_f, ys_f, coeffs, nx_cells }
 }
 
 ///|
@@ -34,11 +83,32 @@ pub fn BicubicInterpolator::eval(
   x : Double,
   y : Double,
 ) -> Double raise @numeric.NumericError {
-  let col_vals = Array::makei(self.row_splines.length(), fn(r) {
-    self.row_splines[r].eval(x)
-  })
-  let col_spline = CubicSpline::new(self.ys, col_vals, bc=SplineBoundary::NotAKnot)
-  col_spline.eval(y)
+  if self.nx_cells <= 0 {
+    raise @numeric.InvalidDimension("BicubicInterpolator::eval: empty grid")
+  }
+  let ix = find_interval_fixed(self.xs_f, x)
+  let iy = find_interval_fixed(self.ys_f, y)
+  let dx = x - self.xs_f.unsafe_get(ix)
+  let dy = y - self.ys_f.unsafe_get(iy)
+  let base = (iy * self.nx_cells + ix) * 16
+  let c = self.coeffs
+  let p0 = ((c.unsafe_get(base + 3) * dy + c.unsafe_get(base + 2)) * dy +
+    c.unsafe_get(base + 1)) *
+    dy +
+    c.unsafe_get(base)
+  let p1 = ((c.unsafe_get(base + 7) * dy + c.unsafe_get(base + 6)) * dy +
+    c.unsafe_get(base + 5)) *
+    dy +
+    c.unsafe_get(base + 4)
+  let p2 = ((c.unsafe_get(base + 11) * dy + c.unsafe_get(base + 10)) * dy +
+    c.unsafe_get(base + 9)) *
+    dy +
+    c.unsafe_get(base + 8)
+  let p3 = ((c.unsafe_get(base + 15) * dy + c.unsafe_get(base + 14)) * dy +
+    c.unsafe_get(base + 13)) *
+    dy +
+    c.unsafe_get(base + 12)
+  ((p3 * dx + p2) * dx + p1) * dx + p0
 }
 
 ///|

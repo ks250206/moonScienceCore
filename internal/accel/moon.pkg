@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+options(
+  "native-stub": [ "accel_stub.c" ],
+  targets: {
+    "accel_native.mbt": [ "native", "llvm" ],
+    "accel_pure.mbt": [ "wasm", "wasm-gc", "js" ],
+  },
+)

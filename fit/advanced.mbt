@@ -13,12 +13,24 @@ pub fn doniach_sunjic_model(prefix? : String = "") -> Model {
   let p_g = "\{prefix}gamma"
   let p_al = "\{prefix}alpha"
   let cname = if prefix == "" { "doniach_sunjic" } else { "\{prefix}doniach_sunjic" }
-  custom_model(cname, [p_a, p_c, p_g, p_al], (x, vals) => {
+  fast_model(cname, [p_a, p_c, p_g, p_al], (x, vals, out, acc) => {
     let a = require_param(vals, p_a)
     let c = require_param(vals, p_c)
     let g = require_param(vals, p_g)
     let al = require_param(vals, p_al)
-    Array::makei(x.length(), fn(i) { @signal.doniach_sunjic(x[i], a, c, g, al) })
+    let n = x.length()
+    if acc {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(
+          i,
+          out.unsafe_get(i) + @signal.doniach_sunjic(x.unsafe_get(i), a, c, g, al),
+        )
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(i, @signal.doniach_sunjic(x.unsafe_get(i), a, c, g, al))
+      }
+    }
   })
 }
 
@@ -28,10 +40,19 @@ pub fn power_law_model(prefix? : String = "") -> Model {
   let p_a = "\{prefix}amplitude"
   let p_e = "\{prefix}exponent"
   let cname = if prefix == "" { "power_law" } else { "\{prefix}power_law" }
-  custom_model(cname, [p_a, p_e], (x, vals) => {
+  fast_model(cname, [p_a, p_e], (x, vals, out, acc) => {
     let a = require_param(vals, p_a)
     let e = require_param(vals, p_e)
-    Array::makei(x.length(), fn(i) { a * @math.pow(x[i], e) })
+    let n = x.length()
+    if acc {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(i, out.unsafe_get(i) + a * @math.pow(x.unsafe_get(i), e))
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(i, a * @math.pow(x.unsafe_get(i), e))
+      }
+    }
   })
 }
 
@@ -42,12 +63,25 @@ pub fn step_model(prefix? : String = "") -> Model {
   let p_c = "\{prefix}center"
   let p_s = "\{prefix}sigma"
   let cname = if prefix == "" { "step" } else { "\{prefix}step" }
-  custom_model(cname, [p_a, p_c, p_s], (x, vals) => {
+  fast_model(cname, [p_a, p_c, p_s], (x, vals, out, acc) => {
     let a = require_param(vals, p_a)
     let c = require_param(vals, p_c)
     let s = require_param(vals, p_s)
     let inv = 1.0 / (s * @numeric.SQRT_2)
-    Array::makei(x.length(), fn(i) { 0.5 * a * (1.0 + @special.erf((x[i] - c) * inv)) })
+    let half_a = 0.5 * a
+    let n = x.length()
+    if acc {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(
+          i,
+          out.unsafe_get(i) + half_a * (1.0 + @special.erf((x.unsafe_get(i) - c) * inv)),
+        )
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        out.unsafe_set(i, half_a * (1.0 + @special.erf((x.unsafe_get(i) - c) * inv)))
+      }
+    }
   })
 }
 
@@ -266,24 +300,47 @@ pub fn ensemble_mcmc(
     None => @cmp.maximum(1.0e-6, base.reduced_chi_sq.sqrt())
   }
   let inv_2sig2 = 0.5 / (sigma * sigma)
+  let has_lo = FixedArray::make(k, false)
+  let lo_val = FixedArray::make(k, 0.0)
+  let has_hi = FixedArray::make(k, false)
+  let hi_val = FixedArray::make(k, 0.0)
+  for i = 0; i < k; i = i + 1 {
+    let p = params.get(free_names[i]).unwrap()
+    match p.min {
+      Some(lo) => {
+        has_lo[i] = true
+        lo_val[i] = lo
+      }
+      None => ()
+    }
+    match p.max {
+      Some(hi) => {
+        has_hi[i] = true
+        hi_val[i] = hi
+      }
+      None => ()
+    }
+  }
+  let mcmc_env = params.init_env()
+  let resolver = CompiledResolver::new(params, free_names)
+  let n_pts = x.length()
+  let pred_buf = Array::make(n_pts, 0.0)
   let log_post = fn(vec : Array[Double]) -> Double? {
     for i = 0; i < k; i = i + 1 {
-      let p = params.get(free_names[i]).unwrap()
-      match p.min {
-        Some(lo) => if vec[i] < lo { return None }
-        None => ()
+      let vi = vec.unsafe_get(i)
+      if has_lo.unsafe_get(i) && vi < lo_val.unsafe_get(i) {
+        return None
       }
-      match p.max {
-        Some(hi) => if vec[i] > hi { return None }
-        None => ()
+      if has_hi.unsafe_get(i) && vi > hi_val.unsafe_get(i) {
+        return None
       }
     }
     try {
-      let vals = params.resolve(free_names, vec)
-      let pred = model.eval(x, vals)
+      resolver.resolve_into_env(vec, mcmc_env)
+      model.eval_into(x, mcmc_env, pred_buf)
       let mut ss = 0.0
-      for i = 0; i < x.length(); i = i + 1 {
-        let d = pred[i] - y[i]
+      for i = 0; i < n_pts; i = i + 1 {
+        let d = pred_buf.unsafe_get(i) - y.unsafe_get(i)
         ss += d * d
       }
       Some(-ss * inv_2sig2)
@@ -296,19 +353,25 @@ pub fn ensemble_mcmc(
   let walkers = Array::makei(nw, fn(_) {
     Array::makei(k, fn(j) {
       let se = @cmp.maximum(1.0e-5, base.std_errors.get(free_names[j]).unwrap_or(1.0e-3))
-      let p = params.get(free_names[j]).unwrap()
       let mut v = base.best_values[free_names[j]] + rng.normal(std=0.2 * se)
-      match p.min { Some(lo) => if v < lo { v = lo + 1.0e-9 }; None => () }
-      match p.max { Some(hi) => if v > hi { v = hi - 1.0e-9 }; None => () }
+      if has_lo[j] && v < lo_val[j] { v = lo_val[j] + 1.0e-9 }
+      if has_hi[j] && v > hi_val[j] { v = hi_val[j] - 1.0e-9 }
       v
     })
   })
-  let lps = Array::makei(nw, fn(w) { log_post(walkers[w]).unwrap_or(-1.0e30) })
-  let traces : Map[String, Array[Double]] = Map([])
-  for nm in params.order { traces[nm] = [] }
+  let lps = FixedArray::makei(nw, fn(w) { log_post(walkers[w]).unwrap_or(-1.0e30) })
+  let n_all = params.order.length()
+  let kept_total = (n_steps - burn_in) * nw
+  let trace_arrs : Array[Array[Double]] = Array::makei(n_all, fn(_) {
+    Array(capacity=kept_total)
+  })
+  let mut cand = Array::make(k, 0.0)
   let mut accepted = 0
   let total_proposals = n_steps * nw
   let kf = k.to_double()
+  let sqrt_a = stretch_a.sqrt()
+  let inv_sqrt_a = 1.0 / sqrt_a
+  let span_sqrt_a = sqrt_a - inv_sqrt_a
   for step = 0; step < n_steps; step = step + 1 {
     for w = 0; w < nw; w = w + 1 {
       // Pick random complementary walker j != w
@@ -316,16 +379,20 @@ pub fn ensemble_mcmc(
       if j >= w { j += 1 }
       // Sample z from g(z) propto 1/sqrt(z) on [1/a, a]
       let u = rng.uniform()
-      let z_sqrt = (1.0 / stretch_a.sqrt()) + u * (stretch_a.sqrt() - 1.0 / stretch_a.sqrt())
+      let z_sqrt = inv_sqrt_a + u * span_sqrt_a
       let z = z_sqrt * z_sqrt
-      let cand = Array::makei(k, fn(d) {
-        walkers[j][d] + z * (walkers[w][d] - walkers[j][d])
-      })
+      let wj = walkers[j]
+      let ww = walkers[w]
+      for d = 0; d < k; d = d + 1 {
+        cand[d] = wj[d] + z * (ww[d] - wj[d])
+      }
       match log_post(cand) {
         Some(cand_lp) => {
           let log_alpha = (kf - 1.0) * @math.ln(z) + cand_lp - lps[w]
           if log_alpha >= 0.0 || @math.ln(@cmp.maximum(1.0e-300, rng.uniform())) < log_alpha {
+            let tmp = walkers[w]
             walkers[w] = cand
+            cand = tmp
             lps[w] = cand_lp
             accepted += 1
           }
@@ -335,29 +402,31 @@ pub fn ensemble_mcmc(
     }
     if step >= burn_in {
       for w = 0; w < nw; w = w + 1 {
-        let vals = params.resolve(free_names, walkers[w])
-        for nm in params.order {
-          match (traces.get(nm), vals.get(nm)) {
-            (Some(arr), Some(v)) => arr.push(v)
-            _ => ()
-          }
+        resolver.resolve_slots(walkers[w])
+        for s = 0; s < n_all; s = s + 1 {
+          trace_arrs[s].push(resolver.slots.unsafe_get(s))
         }
       }
     }
   }
   let stats : Map[String, BootstrapStats] = Map([])
-  for nm, arr in traces {
+  for s = 0; s < n_all; s = s + 1 {
+    let arr = trace_arrs[s]
     if arr.is_empty() { continue }
-    let sorted = arr.copy()
-    sorted.sort()
-    let m = sorted.length()
-    let mean = @numeric.neumaier_sum(sorted) / m.to_double()
+    arr.sort()
+    let m = arr.length()
+    let mean = @numeric.neumaier_sum(arr) / m.to_double()
     let mut va = 0.0
-    for v in sorted { va += (v - mean) * (v - mean) }
+    for v in arr { va += (v - mean) * (v - mean) }
     let std_dev = (va / @cmp.maximum(1, m - 1).to_double()).sqrt()
     let lo_idx = @cmp.maximum(0, (0.025 * (m - 1).to_double()).to_int())
     let hi_idx = @cmp.minimum(m - 1, (0.975 * (m - 1).to_double()).to_int())
-    stats[nm] = { mean, std_dev, ci_low: sorted[lo_idx], ci_high: sorted[hi_idx] }
+    stats[resolver.slot_names[s]] = {
+      mean,
+      std_dev,
+      ci_low: arr[lo_idx],
+      ci_high: arr[hi_idx],
+    }
   }
   {
     stats,

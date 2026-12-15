@@ -10,19 +10,6 @@ fn erfc_cody(x : Double, mode : Int) -> Double {
   if y <= 0.46875 {
     // Evaluate erf(x) directly for |x| <= 0.46875
     let ysq = if y > 1.11e-16 { y * y } else { 0.0 }
-    let xnum = (((3.16112374387056560e00 * ysq + 1.13864154151050156e02) * ysq +
-        3.77485237685302021e02) *
-      ysq +
-      3.20937758913846947e03) *
-      ysq +
-      1.85777706184603153e-01
-    let xden = (((2.36012909523441209e01 * ysq + 2.44024637934444173e02) * ysq +
-        1.28261652607737228e03) *
-      ysq +
-      2.84423683343917062e03) *
-      ysq +
-      1.0
-    // Cody's form uses numerator * x / denominator with swapped constant term:
     let num = ((((1.85777706184603153e-01 * ysq + 3.16112374387056560e00) * ysq +
           1.13864154151050156e02) *
         ysq +
@@ -35,8 +22,6 @@ fn erfc_cody(x : Double, mode : Int) -> Double {
         1.28261652607737228e03) *
       ysq +
       2.84423683343917062e03)
-    ignore(xnum)
-    ignore(xden)
     let res = x * num / den
     if mode == 0 {
       return res
@@ -270,26 +255,47 @@ fn compute_weideman_coeffs(n : Int) -> (Double, FixedArray[Double]) {
 let weideman_data : (Double, FixedArray[Double]) = compute_weideman_coeffs(36)
 
 ///|
+let inv_sqrt_pi_val : Double = 0.564189583547756286948079451560772585844
+
+///|
 /// Allocation-free unboxed upper-half-plane Faddeeva evaluation returning `(Re[w(z)], Im[w(z)])`.
+/// Uses staged Laplace continued fractions for `|z| > 7` and Weideman's N=36 rational expansion
+/// with real-coefficient 2-step Goertzel/Knuth Horner (halving multiplications) for `|z| <= 7`.
 fn wofz_uhp_raw(zr : Double, zi : Double) -> (Double, Double) {
   if zr == 0.0 {
     return (erfcx(zi), 0.0)
   }
   let r2 = zr * zr + zi * zi
-  if r2 > 225.0 {
-    // Unboxed Laplace continued fraction: w(z) = (i / sqrt(pi)) / (z - 0.5 / (z - 1.0 / ...))
+  if r2 > 49.0 {
+    // Staged unboxed Laplace continued fraction:
+    // |z| > 25: 5 steps, |z| > 15: 6 steps, |z| > 10: 8 steps, |z| > 7: 12 steps (all <= 2.4e-14 rel err)
+    let steps = if r2 > 625.0 {
+      5
+    } else if r2 > 225.0 {
+      6
+    } else if r2 > 100.0 {
+      8
+    } else {
+      12
+    }
     let mut cfr = zr
     let mut cfi = zi
-    for k = 16; k >= 1; k = k - 1 {
+    for k = steps; k >= 1; k = k - 1 {
       let ak = 0.5 * k.to_double()
       let inv_d = ak / (cfr * cfr + cfi * cfi)
       cfr = zr - cfr * inv_d
       cfi = zi + cfi * inv_d
     }
-    let scale = (1.0 / @numeric.SQRT_PI) / (cfr * cfr + cfi * cfi)
-    return (cfi * scale, cfr * scale)
+    let scale = inv_sqrt_pi_val / (cfr * cfr + cfi * cfi)
+    let wr = if zi == 0.0 {
+      let x2 = zr * zr
+      if x2 < 700.0 { @math.exp(-x2) } else { 0.0 }
+    } else {
+      cfi * scale
+    }
+    return (wr, cfr * scale)
   }
-  // Weideman's N=36 rational approximation with zero heap allocations:
+  // Weideman's N=36 rational approximation with 2-step Goertzel/Knuth real-coeff Horner:
   let (l, coeffs) = weideman_data
   let n = coeffs.length()
   let lp_r = l - zi
@@ -300,23 +306,79 @@ fn wofz_uhp_raw(zr : Double, zi : Double) -> (Double, Double) {
   let inv_lm2 = 1.0 / lm_norm2
   let bz_r = (lp_r * lm_r + lp_i * lm_i) * inv_lm2
   let bz_i = (lp_i * lm_r - lp_r * lm_i) * inv_lm2
-  // Unboxed Horner evaluation of p(Z) = sum_{j=0}^{n-1} coeffs[j] * Z^j
-  let mut pr = coeffs.unsafe_get(n - 1)
-  let mut pi = 0.0
-  for j = n - 2; j >= 0; j = j - 1 {
-    let nr = pr * bz_r - pi * bz_i + coeffs.unsafe_get(j)
-    pi = pr * bz_i + pi * bz_r
-    pr = nr
+  let q = 2.0 * bz_r
+  let r = bz_r * bz_r + bz_i * bz_i
+  let mut b2 = coeffs.unsafe_get(n - 1)
+  let mut b1 = coeffs.unsafe_get(n - 2) + q * b2
+  for j = n - 3; j >= 1; j = j - 1 {
+    let b0 = coeffs.unsafe_get(j) + q * b1 - r * b2
+    b2 = b1
+    b1 = b0
   }
+  let pr = coeffs.unsafe_get(0) + bz_r * b1 - r * b2
+  let pi = bz_i * b1
   let lm2_r = lm_r * lm_r - lm_i * lm_i
   let lm2_i = 2.0 * lm_r * lm_i
   let inv_lm4 = 2.0 * inv_lm2 * inv_lm2
   let t1_r = (pr * lm2_r + pi * lm2_i) * inv_lm4
   let t1_i = (pi * lm2_r - pr * lm2_i) * inv_lm4
-  let c2 = (1.0 / @numeric.SQRT_PI) * inv_lm2
+  let c2 = inv_sqrt_pi_val * inv_lm2
   let t2_r = lm_r * c2
   let t2_i = -lm_i * c2
   (t1_r + t2_r, t1_i + t2_i)
+}
+
+///|
+/// Real part of upper-half-plane Faddeeva `Re[w(zr + i*zi)]` for Voigt profile hot loops.
+fn wofz_uhp_re(zr : Double, zi : Double) -> Double {
+  if zr == 0.0 {
+    return erfcx(zi)
+  }
+  let r2 = zr * zr + zi * zi
+  if r2 > 49.0 {
+    let steps = if r2 > 625.0 {
+      5
+    } else if r2 > 225.0 {
+      6
+    } else if r2 > 100.0 {
+      8
+    } else {
+      12
+    }
+    let mut cfr = zr
+    let mut cfi = zi
+    for k = steps; k >= 1; k = k - 1 {
+      let ak = 0.5 * k.to_double()
+      let inv_d = ak / (cfr * cfr + cfi * cfi)
+      cfr = zr - cfr * inv_d
+      cfi = zi + cfi * inv_d
+    }
+    return cfi * inv_sqrt_pi_val / (cfr * cfr + cfi * cfi)
+  }
+  let (l, coeffs) = weideman_data
+  let n = coeffs.length()
+  let lp_r = l - zi
+  let lp_i = zr
+  let lm_r = l + zi
+  let lm_i = -zr
+  let inv_lm2 = 1.0 / (lm_r * lm_r + lm_i * lm_i)
+  let bz_r = (lp_r * lm_r + lp_i * lm_i) * inv_lm2
+  let bz_i = (lp_i * lm_r - lp_r * lm_i) * inv_lm2
+  let q = 2.0 * bz_r
+  let r = bz_r * bz_r + bz_i * bz_i
+  let mut b2 = coeffs.unsafe_get(n - 1)
+  let mut b1 = coeffs.unsafe_get(n - 2) + q * b2
+  for j = n - 3; j >= 1; j = j - 1 {
+    let b0 = coeffs.unsafe_get(j) + q * b1 - r * b2
+    b2 = b1
+    b1 = b0
+  }
+  let pr = coeffs.unsafe_get(0) + bz_r * b1 - r * b2
+  let pi = bz_i * b1
+  let lm2_r = lm_r * lm_r - lm_i * lm_i
+  let lm2_i = 2.0 * lm_r * lm_i
+  let inv_lm4 = 2.0 * inv_lm2 * inv_lm2
+  (pr * lm2_r + pi * lm2_i) * inv_lm4 + lm_r * inv_sqrt_pi_val * inv_lm2
 }
 
 ///|
@@ -362,16 +424,15 @@ pub fn voigt_profile(
   if gamma == 0.0 {
     let inv_s = 1.0 / sigma
     let u = x * inv_s
-    return @math.exp(-0.5 * u * u) * inv_s / (@numeric.SQRT_2 * @numeric.SQRT_PI)
+    return @math.exp(-0.5 * u * u) * inv_s * (0.5 * @numeric.SQRT_2 * inv_sqrt_pi_val)
   }
-  let inv_denom = 1.0 / (sigma * @numeric.SQRT_2)
-  let (wr, _) = wofz_uhp_raw(x * inv_denom, gamma * inv_denom)
-  wr * inv_denom / @numeric.SQRT_PI
+  let inv_denom = (0.5 * @numeric.SQRT_2) / sigma
+  wofz_uhp_re(x * inv_denom, gamma * inv_denom) * (inv_denom * inv_sqrt_pi_val)
 }
 
 ///|
 /// High-throughput batch evaluation of `voigt_profile(xs[i], sigma, gamma)` hoisting
-/// validation and scale factors outside the loop (zero per-point error overhead).
+/// validation and scale factors outside the loop (zero per-point error overhead or tuple boxing).
 pub fn voigt_profile_array(
   xs : Array[Double],
   sigma : Double,
@@ -399,7 +460,7 @@ pub fn voigt_profile_array(
     return out
   }
   if gamma == 0.0 {
-    let norm = 1.0 / (sigma * @numeric.SQRT_2 * @numeric.SQRT_PI)
+    let norm = (0.5 * @numeric.SQRT_2 * inv_sqrt_pi_val) / sigma
     let inv_2s2 = -0.5 / (sigma * sigma)
     for i = 0; i < n; i = i + 1 {
       let x = xs.unsafe_get(i)
@@ -407,12 +468,11 @@ pub fn voigt_profile_array(
     }
     return out
   }
-  let inv_denom = 1.0 / (sigma * @numeric.SQRT_2)
+  let inv_denom = (0.5 * @numeric.SQRT_2) / sigma
   let zi = gamma * inv_denom
-  let scale = inv_denom / @numeric.SQRT_PI
+  let scale = inv_denom * inv_sqrt_pi_val
   for i = 0; i < n; i = i + 1 {
-    let (wr, _) = wofz_uhp_raw(xs.unsafe_get(i) * inv_denom, zi)
-    out.unsafe_set(i, wr * scale)
+    out.unsafe_set(i, wofz_uhp_re(xs.unsafe_get(i) * inv_denom, zi) * scale)
   }
   out
 }
@@ -687,91 +747,259 @@ pub fn betainc(
 }
 
 ///|
-/// Bessel function of the first kind of order 0: `J_0(x)`.
-pub fn bessel_j0(x : Double) -> Double {
-  let ax = x.abs()
-  if ax < 8.0 {
-    // Power series J_0(x) = sum_{k=0}^\infty (-x^2/4)^k / (k!)^2
-    let z = -0.25 * x * x
-    let mut term = 1.0
-    let mut sum = 1.0
-    for k = 1; k <= 50; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * fk)
-      sum += term
-      if term.abs() <= sum.abs() * 1.0e-16 {
-        break
-      }
-    }
-    sum
-  } else {
-    let z = 8.0 / ax
-    let y = z * z
-    let xx = ax - 0.785398164
-    let ans1 = 1.0 +
-      y * (
-        -0.1098628627e-2 +
-        y * (
-          0.2734510407e-4 +
-          y * (-0.2073370639e-5 + y * 0.2093887211e-6)
-        )
-      )
-    let ans2 = -0.1562499995e-1 +
-      y * (
-        0.1430488765e-3 +
-        y * (
-          -0.6911147651e-5 +
-          y * (0.7621095161e-6 - y * 0.934945152e-7)
-        )
-      )
-    (0.636619772 / ax).sqrt() *
-    (@math.cos(xx) * ans1 - z * @math.sin(xx) * ans2)
+/// Clenshaw evaluation of Chebyshev series `0.5 * c[0] + sum_{k=1}^{n-1} c[k] * T_k(u)`.
+fn cheb_eval(c : FixedArray[Double], u : Double) -> Double {
+  let u2 = 2.0 * u
+  let mut b1 = 0.0
+  let mut b2 = 0.0
+  for k = c.length() - 1; k >= 1; k = k - 1 {
+    let b0 = u2 * b1 - b2 + c.unsafe_get(k)
+    b2 = b1
+    b1 = b0
   }
+  u * b1 - b2 + 0.5 * c.unsafe_get(0)
 }
 
 ///|
-/// Bessel function of the first kind of order 1: `J_1(x)`.
+/// Verified 15-16 digit Chebyshev minimax tables for Bessel functions J0, J1, Y0, Y1, I0, I1, K0, K1.
+let ch_j0_a : FixedArray[Double] = [
+  1.00254161968939104e-01, -6.65223007764405128e-01, 2.48983703498281250e-01, -3.32527231700357195e-02,
+  2.31141793046928242e-03, -9.91127741993840135e-05, 2.89167086435368958e-06, -6.12108585684376094e-08,
+  9.83864945107914765e-10, -1.24237347026798922e-11, 1.26408866013560939e-13, -8.13138076836972257e-16,
+  -2.41234983378024737e-17,
+]
+
+///|
+let ch_j0_b : FixedArray[Double] = [
+  6.74561680397157970e-02, 3.19140889776101055e-01, -1.71387866226127561e-01, -2.95972169514387186e-02,
+  2.43165668954113019e-02, -5.09791789318435589e-03, 5.91202733686400895e-04, -4.53408338432088526e-05,
+  2.50770849838594448e-06, -1.05502511838211511e-07, 3.50342101382576827e-09, -9.43809017755776331e-11,
+  2.10741114907127616e-12, -3.90504956929854652e-14, 1.38571879665372322e-15, 4.16141357755406976e-16,
+  4.32894822419149783e-16,
+]
+
+///|
+let ch_j1_a : FixedArray[Double] = [
+  3.82738584866672116e-01, -2.53615218307906398e-01, 5.01270809844695450e-02, -4.63151480962504993e-03,
+  2.47996229415856269e-04, -8.67894868626204386e-06, 2.14293917128853686e-07, -3.93609304700994096e-09,
+  5.59117759576239072e-11, -6.32893234957872426e-13, 5.75397951399318763e-15, 9.29576307964231907e-17,
+  7.03037346221069281e-18,
+]
+
+///|
+let ch_j1_b : FixedArray[Double] = [
+  -3.40902188429396749e-02, 4.03236919568351684e-02, 1.90999294530770740e-02, -1.68055967852073530e-02,
+  4.30132097735780750e-03, -5.94552188266659894e-04, 5.30560663705723019e-05, -3.34945458031424399e-06,
+  1.58426886541660156e-07, -5.84325015471140333e-09, 1.73117752912563760e-10, -4.21600594198304549e-12,
+  8.59847115790247571e-14, -1.44018132109628022e-15, 7.62600703071991681e-17, 1.14931994788804691e-16,
+  1.19499408198636692e-16,
+]
+
+///|
+let ch_r0_a : FixedArray[Double] = [
+  6.94482886219498385e-01, 1.65198517546482682e-01, -2.14248185697088783e-01, 3.83362182506313751e-02,
+  -3.11035381228595221e-03, 1.47711066775575516e-04, -4.64575823566019258e-06, 1.04304431716202442e-07,
+  -1.75912805603175605e-09, 2.31302862673259287e-11, -2.43940867397478278e-13, 2.06136648549237744e-15,
+  3.98173247845301503e-17, -3.85637160225937858e-17,
+]
+
+///|
+let ch_r0_b : FixedArray[Double] = [
+  -2.79495706953601653e-01, -1.45483959049815176e-01, 3.27209389844654031e-01, -2.96437891609154791e-02,
+  -2.16694996464541177e-02, 6.41844684469775571e-03, -8.63426462218661820e-04, 7.26155509095706837e-05,
+  -4.29188647266914543e-06, 1.90139427195934040e-07, -6.58601602341300513e-09, 1.83851048646358492e-10,
+  -4.23405647497518238e-12, 7.99919187488497448e-14, -3.25505274860818372e-15, -1.76092051096948810e-15,
+  -1.62992178347892702e-15, -8.62347302940658089e-17,
+]
+
+///|
+let ch_r1_a : FixedArray[Double] = [
+  6.20844776753860517e-02, 1.69102101343425931e-01, -5.17966743481077171e-02, 5.83380933783064510e-03,
+  -3.52918238798295670e-04, 1.34641269333632803e-05, -3.55108410873545936e-07, 6.87712890311577003e-09,
+  -1.02079599547527655e-10, 1.19872755249611149e-12, -1.07461528418189081e-14, -5.96216327176934957e-16,
+  6.45984595025808628e-16, -5.67241024117259851e-16,
+]
+
+///|
+let ch_r1_b : FixedArray[Double] = [
+  7.70162591424385506e-02, -1.14793232032694523e-01, 1.92062492842842887e-02, 1.27199499142349234e-02,
+  -5.02978187641084373e-03, 8.28244113242246642e-04, -8.20920968797942796e-05, 5.57976331796526789e-06,
+  -2.79275533106572937e-07, 1.07814120238743463e-08, -3.31836152909451444e-10, 8.34963340330154014e-12,
+  -1.75472915752285068e-13, 2.75298582758445876e-15, -2.62212601349724739e-16, -5.75948522815034059e-17,
+  -8.75561016917825174e-17, 2.82163615389352529e-17,
+]
+
+///|
+let ch_p0 : FixedArray[Double] = [
+  1.99892069869503697e+00, -5.36522046812966478e-04, 3.07518478733512582e-06, -5.17059454059089207e-08,
+  1.63064632586681912e-09, -7.86408837355478951e-11, 5.16824907523250054e-12, -4.30431623503479965e-13,
+  4.31842062109666358e-14, -5.42708239459344099e-15, 6.55942314353730183e-16,
+]
+
+///|
+let ch_q0 : FixedArray[Double] = [
+  -3.11117092106740177e-02, 6.83851994261155174e-05, -7.41449841104394340e-07, 1.79724572469626339e-08,
+  -7.27191592281761692e-10, 4.22012212993044681e-11, -3.20674707965438836e-12, 3.00612933187122643e-13,
+  -3.33628253062351332e-14, 4.26188693169148036e-15, -6.10016187953602018e-16,
+]
+
+///|
+let ch_p1 : FixedArray[Double] = [
+  2.00180608172002694e+00, 8.98989833085986367e-04, -3.98728430049720764e-06, 6.17763396130229653e-08,
+  -1.87189104928348060e-09, 8.81690113713889945e-11, -5.70488968565374677e-12, 4.69941143291241481e-13,
+  -4.69390151747184348e-14, 5.08902815721246071e-15, -9.32413868337533813e-16,
+]
+
+///|
+let ch_q1 : FixedArray[Double] = [
+  9.35555741390706463e-02, -9.62772354915654839e-05, 9.13861525795564610e-07, -2.09597813834348713e-08,
+  8.22919328979845183e-10, -4.68636376517559024e-11, 3.51521875572701620e-12, -3.26434917237352490e-13,
+  3.59651002555805288e-14, -4.58177739455153943e-15, 6.51307350066354651e-16,
+]
+
+///|
+let ch_i0_a : FixedArray[Double] = [
+  1.03930183012532389e+01, 5.06025120666107142e+00, 9.49299927173001823e-01, 9.05165805147484653e-02,
+  5.14677562426518395e-03, 1.93087948321849856e-04, 5.12110958693812353e-06, 1.00925488428897127e-07,
+  1.53451094192513793e-09, 1.85339002175058387e-11, 1.82322689931679882e-13, 1.63584423784612909e-15,
+  5.78530279238265166e-16,
+]
+
+///|
+let ch_i0_b : FixedArray[Double] = [
+  8.15661383428713305e-01, 5.89105997014989155e-03, 2.58813300271653560e-04, 2.32834554957075859e-05,
+  8.14959214025289327e-07, -6.99212947516338230e-07, -1.53270906247003277e-07, 2.39458123559347334e-08,
+  9.76169865383666457e-09, -1.83742839644568043e-09, -5.30043181871595048e-10, 1.96896692201443957e-10,
+  9.29805061070099192e-12, -1.72470344212902194e-11, 3.02540598910022718e-12, 6.93949617821404408e-13,
+  -4.44735394344863977e-13, 6.87788584766146904e-14, 1.81431475745896797e-14, -1.19950165251847540e-14,
+]
+
+///|
+let ch_i0_c : FixedArray[Double] = [
+  8.01088358871623551e-01, 1.61683915845777350e-03, 1.52078533754578015e-05, 2.75070447139488718e-07,
+  7.61931580328667479e-09, 2.91944194025835907e-10, 1.46424727811428346e-11, 9.31239189493754393e-13,
+  7.38571530323195446e-14, 7.15465013623184376e-15, 8.63675450601952832e-16, 2.01336343430558173e-16,
+  6.87384177355809811e-17, -1.20400651254515267e-16,
+]
+
+///|
+let ch_i1_a : FixedArray[Double] = [
+  2.66638354729608373e+00, 9.59608847889243166e-01, 1.36257943965548162e-01, 1.03089207162412200e-02,
+  4.83073193425615464e-04, 1.53694677106179511e-05, 3.53322620580344589e-07, 6.13895081541223145e-09,
+  8.34118837368669208e-11, 9.10023412962340794e-13, 8.12078269213367676e-15, 1.91144843009194432e-16,
+  7.78457159844592184e-17,
+]
+
+///|
+let ch_i1_b : FixedArray[Double] = [
+  7.47669012928897203e-01, -1.59189297724607291e-02, -3.83269010378388137e-04, -3.01797067681653384e-05,
+  -1.33768436341328775e-06, 7.40599928664305816e-07, 1.79659349800126780e-07, -2.27260159327237130e-08,
+  -1.10047282410839775e-08, 1.77801095629362069e-09, 6.07518712311509723e-10, -2.00648568452529291e-10,
+  -1.40258646710855750e-11, 1.83110675060216277e-11, -2.88893757006969398e-12, -8.05809737512708235e-13,
+  4.61701857301655139e-13, -6.44782079291250643e-14, -2.06093822563424567e-14, 1.26305758386957567e-14,
+]
+
+///|
+let ch_i1_c : FixedArray[Double] = [
+  7.88390602362533444e-01, -4.77153188918253736e-03, -2.49218292633878987e-05, -3.78447331784938137e-07,
+  -9.62129802304506621e-09, -3.50205022967009505e-10, -1.69699408605200608e-11, -1.05261058116340456e-12,
+  -8.19197140677907498e-14, -8.07063834165622218e-15, -1.02131844648134518e-15, 1.66425033476524931e-17,
+  4.22838847269346729e-17, -1.24845880161705836e-16,
+]
+
+///|
+let ch_k0_a : FixedArray[Double] = [
+  -5.35327393233902438e-01, 3.44289899924628107e-01, 3.59799365153619100e-02, 1.26461541144646844e-03,
+  2.28621210316607668e-05, 2.53479107487135326e-07, 1.90451677575153222e-09, 1.03493347043876784e-11,
+  4.29498423588567380e-14, 2.85687272449930418e-17, 4.14253321315977141e-16,
+]
+
+///|
+let ch_k0_b : FixedArray[Double] = [
+  2.42356052096672059e+00, -2.23565260569981092e-02, 7.73418115469267069e-04, -4.28100668886538006e-05,
+  3.08170017363938384e-06, -2.63936722280167305e-07, 2.56371302561741315e-08, -2.74270556569963797e-09,
+  3.16942938907716076e-10, -3.90239263429667527e-11, 5.06803084741880294e-12, -6.88503616098901094e-13,
+  9.76801105279090365e-14, -1.45418616384618282e-14,
+]
+
+///|
+let ch_k0_c : FixedArray[Double] = [
+  2.48798130173692389e+00, -9.17485269102560723e-03, 1.44455093177586020e-04, -4.01361417529978726e-06,
+  1.56783180930118726e-07, -7.77011061536218156e-09, 4.61118200480864493e-10, -3.15858927554812929e-11,
+  2.43501920016431228e-12, -2.07826919736142646e-13, 1.91730312182336604e-14, -1.67899548431105217e-15,
+]
+
+///|
+let ch_k1_a : FixedArray[Double] = [
+  1.52530022733894799e+00, -3.53155960776545208e-01, -1.22611180822656735e-01, -6.97572385964013823e-03,
+  -1.73028895751148369e-04, -2.43340614184745689e-06, -2.21338761433736986e-08, -1.41148932521423590e-10,
+  -6.66618019465325951e-13, -2.90292421177562598e-15, -3.44776290850390410e-17,
+]
+
+///|
+let ch_k1_b : FixedArray[Double] = [
+  2.77443134069738750e+00, 7.57198995319934426e-02, -1.44105155647554582e-03, 6.65011695514207066e-05,
+  -4.36998470957489227e-06, 3.54027749804993949e-07, -3.31116376864858120e-08, 3.44597779478039712e-09,
+  -3.89893298202714789e-10, 4.72078322613644907e-11, -6.04815243027134741e-12, 8.13152279885431817e-13,
+  -1.13646071719930575e-13, 1.60507458019099047e-14,
+]
+
+///|
+let ch_k1_c : FixedArray[Double] = [
+  2.56379308343738987e+00, 2.83288781304972467e-02, -2.47537067390537742e-04, 5.77197245167887073e-06,
+  -2.06893921997179653e-07, 9.73998324224970013e-09, -5.58533548187731266e-10, 3.73300940940263226e-11,
+  -2.82499110909606443e-12, 2.36860661292914720e-13, -2.18414696051549839e-14, 2.39619522141021335e-15,
+]
+
+///|
+let two_over_pi_val : Double = 0.6366197723675813430755350534900574481378
+
+///|
+/// Bessel function of the first kind of order 0: `J_0(x)` (full double precision via Chebyshev minimax).
+pub fn bessel_j0(x : Double) -> Double {
+  let ax = x.abs()
+  if ax.is_nan() {
+    return ax
+  }
+  if ax <= 4.0 {
+    return cheb_eval(ch_j0_a, ax * ax * 0.125 - 1.0)
+  }
+  if ax <= 8.0 {
+    return cheb_eval(ch_j0_b, (ax * ax - 40.0) / 24.0)
+  }
+  if ax.is_inf() {
+    return 0.0
+  }
+  let z = 8.0 / ax
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p0, u)
+  let q = z * cheb_eval(ch_q0, u)
+  let chi = ax - 0.25 * @numeric.PI
+  (two_over_pi_val / ax).sqrt() * (p * @math.cos(chi) - q * @math.sin(chi))
+}
+
+///|
+/// Bessel function of the first kind of order 1: `J_1(x)` (full double precision via Chebyshev minimax).
 pub fn bessel_j1(x : Double) -> Double {
   let ax = x.abs()
-  let res = if ax < 8.0 {
-    // Power series J_1(x) = (x/2) * sum_{k=0}^\infty (-x^2/4)^k / (k! (k+1)!)
-    let z = -0.25 * x * x
-    let mut term = 0.5 * x
-    let mut sum = term
-    for k = 1; k <= 50; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * (fk + 1.0))
-      sum += term
-      if term.abs() <= sum.abs() * 1.0e-16 {
-        break
-      }
-    }
-    sum
+  if ax.is_nan() {
+    return ax
+  }
+  let mag = if ax <= 4.0 {
+    ax * cheb_eval(ch_j1_a, ax * ax * 0.125 - 1.0)
+  } else if ax <= 8.0 {
+    ax * cheb_eval(ch_j1_b, (ax * ax - 40.0) / 24.0)
+  } else if ax.is_inf() {
+    0.0
   } else {
     let z = 8.0 / ax
-    let y = z * z
-    let xx = ax - 2.356194491
-    let ans1 = 1.0 +
-      y * (
-        0.183105e-2 +
-        y * (
-          -0.3516396496e-4 +
-          y * (0.2457520174e-5 + y * -0.240337019e-6)
-        )
-      )
-    let ans2 = 0.04687499995 +
-      y * (
-        -0.2002690873e-3 +
-        y * (
-          0.8449199096e-5 +
-          y * (-0.88228987e-6 + y * 0.105787412e-6)
-        )
-      )
-    let mag = (0.636619772 / ax).sqrt() *
-      (@math.cos(xx) * ans1 - z * @math.sin(xx) * ans2)
-    if x < 0.0 { -mag } else { mag }
+    let u = 2.0 * z * z - 1.0
+    let p = cheb_eval(ch_p1, u)
+    let q = z * cheb_eval(ch_q1, u)
+    let chi = ax - 0.75 * @numeric.PI
+    (two_over_pi_val / ax).sqrt() * (p * @math.cos(chi) - q * @math.sin(chi))
   }
-  res
+  if x < 0.0 { -mag } else { mag }
 }
 
 ///|
@@ -792,7 +1020,6 @@ pub fn bessel_jn(n : Int, x : Double) -> Double {
     return 0.0
   }
   let ans = if ax > n.to_double() {
-    // Upward recurrence is stable for |x| > n
     let tox = 2.0 / ax
     let mut bjm = bessel_j0(ax)
     let mut bj = bessel_j1(ax)
@@ -803,7 +1030,6 @@ pub fn bessel_jn(n : Int, x : Double) -> Double {
     }
     bj
   } else {
-    // Miller's downward recurrence for |x| <= n using J_0 + 2*(J_2 + J_4 + ...) = 1
     let tox = 2.0 / ax
     let m = 2 * ((n + (40.0 * n.to_double()).sqrt().to_int()) / 2) + 2
     let mut bjp = 0.0
@@ -834,71 +1060,30 @@ pub fn bessel_jn(n : Int, x : Double) -> Double {
 }
 
 ///|
-let euler_gamma_val : Double = 0.57721566490153286060651209
-
-///|
-/// Exact Watson-Hankel contour quadrature for `Y_nu(x) = Im[H_nu^{(1)}(x)]` (`nu` in `{0, 1}`, `x >= 2.5`).
-/// Non-oscillatory Gaussian integrand converges to full IEEE-754 double precision (~1e-15) in ~30 evaluations.
-fn bessel_y_watson(nu : Int, x : Double) -> Double {
-  let h = 0.2
-  let mut acc_re = if nu == 0 { 0.5 } else { 0.0 }
-  let mut acc_im = 0.0
-  let inv_2x = 0.5 / x
-  for k = 1; k <= 40; k = k + 1 {
-    let s = k.to_double() * h
-    let s2 = s * s
-    let w = @math.exp(-s2)
-    if w < 1.0e-18 {
-      break
-    }
-    // z = 1 + i * s^2 / (2x); compute sqrt(z) = a + i*b with a > 0, b > 0
-    let y = s2 * inv_2x
-    let r = (1.0 + y * y).sqrt()
-    let a = (0.5 * (r + 1.0)).sqrt()
-    let b = 0.5 * y / a
-    if nu == 0 {
-      // 1 / sqrt(z) = (a - i*b) / r
-      let inv_r = w / r
-      acc_re += a * inv_r
-      acc_im -= b * inv_r
-    } else {
-      let scale = w * 2.0 * s2
-      acc_re += scale * a
-      acc_im += scale * b
-    }
-  }
-  let pref = (2.0 / (@numeric.PI * x)).sqrt() * (2.0 / @numeric.SQRT_PI) * h
-  let chi = x - (0.5 * nu.to_double() + 0.25) * @numeric.PI
-  let s_chi = @math.sin(chi)
-  let c_chi = @math.cos(chi)
-  pref * (s_chi * acc_re + c_chi * acc_im)
-}
-
-///|
 /// Bessel function of the second kind of order 0: `Y_0(x)` for `x > 0` (full double precision).
 pub fn bessel_y0(x : Double) -> Double raise @numeric.NumericError {
   if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_y0: requires x > 0")
   }
-  if x >= 2.5 {
-    return bessel_y_watson(0, x)
+  if x <= 4.0 {
+    let u = x * x * 0.125 - 1.0
+    return cheb_eval(ch_r0_a, u) +
+      two_over_pi_val * @math.ln(x) * cheb_eval(ch_j0_a, u)
   }
-  let half_x = 0.5 * x
-  let z = -half_x * half_x
-  let mut term = 1.0
-  let mut h_k = 0.0
-  let mut sum = 0.0
-  for k = 1; k <= 40; k = k + 1 {
-    let fk = k.to_double()
-    term *= z / (fk * fk)
-    h_k += 1.0 / fk
-    let contrib = term * h_k
-    sum += contrib
-    if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) && k > 4 {
-      break
-    }
+  if x <= 8.0 {
+    let u = (x * x - 40.0) / 24.0
+    return cheb_eval(ch_r0_b, u) +
+      two_over_pi_val * @math.ln(x) * cheb_eval(ch_j0_b, u)
   }
-  (2.0 / @numeric.PI) * ((@math.ln(half_x) + euler_gamma_val) * bessel_j0(x) - sum)
+  if x.is_inf() {
+    return 0.0
+  }
+  let z = 8.0 / x
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p0, u)
+  let q = z * cheb_eval(ch_q0, u)
+  let chi = x - 0.25 * @numeric.PI
+  (two_over_pi_val / x).sqrt() * (p * @math.sin(chi) + q * @math.cos(chi))
 }
 
 ///|
@@ -907,26 +1092,27 @@ pub fn bessel_y1(x : Double) -> Double raise @numeric.NumericError {
   if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_y1: requires x > 0")
   }
-  if x >= 2.5 {
-    return bessel_y_watson(1, x)
+  if x <= 4.0 {
+    let u = x * x * 0.125 - 1.0
+    return x * (cheb_eval(ch_r1_a, u) +
+      two_over_pi_val * @math.ln(x) * cheb_eval(ch_j1_a, u)) -
+      two_over_pi_val / x
   }
-  let half_x = 0.5 * x
-  let z = -half_x * half_x
-  let mut term = 1.0
-  let mut h_k = 0.0
-  let mut sum = 1.0 // k = 0: H_0 + H_1 = 1
-  for k = 1; k <= 40; k = k + 1 {
-    let fk = k.to_double()
-    term *= z / (fk * (fk + 1.0))
-    h_k += 1.0 / fk
-    let contrib = term * (2.0 * h_k + 1.0 / (fk + 1.0))
-    sum += contrib
-    if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) && k > 4 {
-      break
-    }
+  if x <= 8.0 {
+    let u = (x * x - 40.0) / 24.0
+    return x * (cheb_eval(ch_r1_b, u) +
+      two_over_pi_val * @math.ln(x) * cheb_eval(ch_j1_b, u)) -
+      two_over_pi_val / x
   }
-  (2.0 / @numeric.PI) *
-  ((@math.ln(half_x) + euler_gamma_val) * bessel_j1(x) - 1.0 / x - 0.5 * half_x * sum)
+  if x.is_inf() {
+    return 0.0
+  }
+  let z = 8.0 / x
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p1, u)
+  let q = z * cheb_eval(ch_q1, u)
+  let chi = x - 0.75 * @numeric.PI
+  (two_over_pi_val / x).sqrt() * (p * @math.sin(chi) + q * @math.cos(chi))
 }
 
 ///|
@@ -939,39 +1125,18 @@ pub fn bessel_i0(x : Double) -> Double {
   if ax == 0.0 {
     return 1.0
   }
-  if ax <= 18.0 {
-    let z = 0.25 * ax * ax
-    let mut sum = 1.0
-    let mut term = 1.0
-    for k = 1; k <= 80; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * fk)
-      sum += term
-      if term <= 1.0e-17 * sum {
-        break
-      }
-    }
-    sum
-  } else {
-    let eight_x = 8.0 * ax
-    let mut sum = 1.0
-    let mut term = 1.0
-    let mut prev_abs = 1.0e300
-    for k = 1; k <= 28; k = k + 1 {
-      let odd = (2 * k - 1).to_double()
-      term *= odd * odd / (k.to_double() * eight_x)
-      if term > prev_abs {
-        break
-      }
-      prev_abs = term
-      sum += term
-      if term <= 1.0e-17 * sum {
-        break
-      }
-    }
-    let half_e = @math.exp(0.5 * ax)
-    (half_e / (@numeric.TAU * ax).sqrt()) * (half_e * sum)
+  if ax <= 4.0 {
+    return cheb_eval(ch_i0_a, ax * ax * 0.125 - 1.0)
   }
+  if ax <= 16.0 {
+    let z = 4.0 / ax
+    let val = cheb_eval(ch_i0_b, (8.0 * z - 5.0) / 3.0)
+    return @math.exp(ax) * val / ax.sqrt()
+  }
+  let z = 16.0 / ax
+  let val = cheb_eval(ch_i0_c, 2.0 * z - 1.0)
+  let half_e = @math.exp(0.5 * ax)
+  (half_e / ax.sqrt()) * (half_e * val)
 }
 
 ///|
@@ -984,39 +1149,17 @@ pub fn bessel_i1(x : Double) -> Double {
   if ax == 0.0 {
     return 0.0
   }
-  let ans = if ax <= 18.0 {
-    let z = 0.25 * ax * ax
-    let mut sum = 1.0
-    let mut term = 1.0
-    for k = 1; k <= 80; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * (fk + 1.0))
-      sum += term
-      if term <= 1.0e-17 * sum {
-        break
-      }
-    }
-    0.5 * ax * sum
+  let ans = if ax <= 4.0 {
+    ax * cheb_eval(ch_i1_a, ax * ax * 0.125 - 1.0)
+  } else if ax <= 16.0 {
+    let z = 4.0 / ax
+    let val = cheb_eval(ch_i1_b, (8.0 * z - 5.0) / 3.0)
+    @math.exp(ax) * val / ax.sqrt()
   } else {
-    let eight_x = 8.0 * ax
-    let mut sum = 1.0
-    let mut term = 1.0
-    let mut prev_abs = 1.0e300
-    for k = 1; k <= 28; k = k + 1 {
-      let odd = (2 * k - 1).to_double()
-      term *= -(4.0 - odd * odd) / (k.to_double() * eight_x)
-      let ta = term.abs()
-      if ta > prev_abs {
-        break
-      }
-      prev_abs = ta
-      sum += term
-      if ta <= 1.0e-17 * sum.abs() {
-        break
-      }
-    }
+    let z = 16.0 / ax
+    let val = cheb_eval(ch_i1_c, 2.0 * z - 1.0)
     let half_e = @math.exp(0.5 * ax)
-    (half_e / (@numeric.TAU * ax).sqrt()) * (half_e * sum)
+    (half_e / ax.sqrt()) * (half_e * val)
   }
   if x < 0.0 { -ans } else { ans }
 }
@@ -1049,56 +1192,31 @@ pub fn bessel_yn(n : Int, x : Double) -> Double raise @numeric.NumericError {
 }
 
 ///|
-/// Double-exponential trapezoidal quadrature for `K_nu(x) = int_0^inf exp(-x cosh t) cosh(nu t) dt`
-/// (`x >= 1.0`). Adapts step `h = min(0.08, 0.25 / sqrt(x))` to resolve the `O(1/sqrt(x))` peak
-/// for arbitrarily large `x`, achieving ~1e-15 accuracy across the full double-precision range.
-fn bessel_k_quad(nu : Int, x : Double) -> Double {
-  let h_raw = 0.25 / x.sqrt()
-  let h = if h_raw < 0.08 { h_raw } else { 0.08 }
-  let mut sum = 0.5 // t = 0: exp(0) * cosh(0) = 1, half-weight at endpoint
-  let mut t = h
-  for _k = 1; _k <= 600; _k = _k + 1 {
-    let ct = @math.cosh(t)
-    let arg = x * (ct - 1.0)
-    let factor = if nu == 0 { 1.0 } else { ct }
-    if arg > 700.0 {
-      break
-    }
-    let val = @math.exp(-arg) * factor
-    sum += val
-    if val <= 1.0e-17 * sum {
-      break
-    }
-    t += h
-  }
-  @math.exp(-x) * sum * h
-}
-
-///|
 /// Modified Bessel function of the second kind of order 0: `K_0(x)` for `x > 0` (full double precision).
 pub fn bessel_k0(x : Double) -> Double raise @numeric.NumericError {
   if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_k0: requires x > 0")
   }
-  if x <= 1.5 {
-    let half_x = 0.5 * x
-    let z = half_x * half_x
-    let mut term = 1.0
-    let mut h_k = 0.0
-    let mut sum = 0.0
-    for k = 1; k <= 40; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * fk)
-      h_k += 1.0 / fk
-      let contrib = term * h_k
-      sum += contrib
-      if contrib <= 1.0e-17 * (1.0 + sum) {
-        break
-      }
-    }
-    -(@math.ln(half_x) + euler_gamma_val) * bessel_i0(x) + sum
+  if x <= 2.0 {
+    let x2 = x * x
+    let i0 = cheb_eval(ch_i0_a, x2 * 0.125 - 1.0)
+    return cheb_eval(ch_k0_a, 0.5 * x2 - 1.0) - @math.ln(0.5 * x) * i0
+  }
+  if x > 745.0 {
+    return 0.0
+  }
+  let val = if x <= 8.0 {
+    let z = 2.0 / x
+    cheb_eval(ch_k0_b, (8.0 * z - 5.0) / 3.0)
   } else {
-    bessel_k_quad(0, x)
+    let z = 8.0 / x
+    cheb_eval(ch_k0_c, 2.0 * z - 1.0)
+  }
+  if x > 700.0 {
+    let half_e = @math.exp(-0.5 * x)
+    (half_e / x.sqrt()) * (half_e * val)
+  } else {
+    @math.exp(-x) * val / x.sqrt()
   }
 }
 
@@ -1108,25 +1226,26 @@ pub fn bessel_k1(x : Double) -> Double raise @numeric.NumericError {
   if x <= 0.0 || x.is_nan() {
     raise @numeric.OutOfRange("bessel_k1: requires x > 0")
   }
-  if x <= 1.5 {
-    let half_x = 0.5 * x
-    let z = half_x * half_x
-    let mut term = 1.0
-    let mut h_k = 0.0
-    let mut sum = 1.0 - 2.0 * euler_gamma_val
-    for k = 1; k <= 40; k = k + 1 {
-      let fk = k.to_double()
-      term *= z / (fk * (fk + 1.0))
-      h_k += 1.0 / fk
-      let contrib = term * (2.0 * h_k + 1.0 / (fk + 1.0) - 2.0 * euler_gamma_val)
-      sum += contrib
-      if contrib.abs() <= 1.0e-17 * (1.0 + sum.abs()) {
-        break
-      }
-    }
-    1.0 / x + @math.ln(half_x) * bessel_i1(x) - 0.5 * half_x * sum
+  if x <= 2.0 {
+    let x2 = x * x
+    let i1 = x * cheb_eval(ch_i1_a, x2 * 0.125 - 1.0)
+    return cheb_eval(ch_k1_a, 0.5 * x2 - 1.0) / x + @math.ln(0.5 * x) * i1
+  }
+  if x > 745.0 {
+    return 0.0
+  }
+  let val = if x <= 8.0 {
+    let z = 2.0 / x
+    cheb_eval(ch_k1_b, (8.0 * z - 5.0) / 3.0)
   } else {
-    bessel_k_quad(1, x)
+    let z = 8.0 / x
+    cheb_eval(ch_k1_c, 2.0 * z - 1.0)
+  }
+  if x > 700.0 {
+    let half_e = @math.exp(-0.5 * x)
+    (half_e / x.sqrt()) * (half_e * val)
+  } else {
+    @math.exp(-x) * val / x.sqrt()
   }
 }
 

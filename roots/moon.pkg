@@ -3,6 +3,7 @@ import {
   "ks250206/moonScienceCore/complex",
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/linalg",
+  "ks250206/moonScienceCore/fft",
   "moonbitlang/core/cmp",
   "moonbitlang/core/math",
 }

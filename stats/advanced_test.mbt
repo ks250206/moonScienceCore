@@ -30,8 +30,19 @@ test "stats: Spearman, Multiple OLS, Mann-Whitney U, KS 2-sample, F-CDF, and KDE
   // F-distribution CDF reference: F(1.0; d, d) == 0.5 by symmetry
   assert_true(@numeric.approx_eq(@stats.f_cdf(1.0, 5.0, 5.0), 0.5, atol=1.0e-12))
 
-  // KDE integrates to ~1.0 over wide range
+  // KDE integrates to ~1.0 over wide range and matches direct Gaussian sum to < 1e-13
   let grid = @numeric.linspace(-5.0, 10.0, 301)
-  let dens = @stats.kde_1d(a, grid)
+  let dens = @stats.kde_1d(a, grid, bandwidth=0.4)
   assert_true(@numeric.approx_eq(@numeric.trapz(dens, grid), 1.0, atol=0.02))
+  let inv_bw = 1.0 / 0.4
+  let norm = inv_bw / (a.length().to_double() * @numeric.SQRT_2 * @numeric.SQRT_PI)
+  for gi = 0; gi < grid.length(); gi = gi + 1 {
+    let x = grid[gi]
+    let mut exact = 0.0
+    for s in a {
+      let z = (x - s) * inv_bw
+      exact += @math.exp(-0.5 * z * z)
+    }
+    assert_true((dens[gi] - exact * norm).abs() < 1.0e-13)
+  }
 }

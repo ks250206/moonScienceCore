@@ -59,3 +59,30 @@ test "NumPy .npy v1.0 encode/decode roundtrip (1D, 2D, 3D) and CSV table parser/
   }
   assert_true(rejected)
 }
+
+///|
+test "CSV fast scanner edge cases (quoting, CRLF, TSV, skip_rows, sci notation, NaN/Inf)" {
+  let csv = "# comment line\r\n  \r\nheader1,header2,header3\r\n\"1.5\", -2.25e-3, 1.0e25\r\nnan, inf, -inf\r\n"
+  let mat = @io.parse_csv_matrix(csv, skip_rows=1)
+  assert_eq(mat.rows(), 2)
+  assert_eq(mat.cols(), 3)
+  assert_true((mat.get(0, 0) - 1.5).abs() < 1.0e-15)
+  assert_true((mat.get(0, 1) + 2.25e-3).abs() < 1.0e-18)
+  assert_true((mat.get(0, 2) - 1.0e25).abs() < 1.0e10)
+  assert_true(mat.get(1, 0).is_nan())
+  assert_true(mat.get(1, 1) > 1.0e300)
+  assert_true(mat.get(1, 2) < -1.0e300)
+
+  // Quoted header with comma and escaped quote ""
+  let quoted_tbl = "\"col,a\",\"col\"\"b\"\n10.0,20.0\n"
+  let qt = @io.parse_csv_table(quoted_tbl)
+  assert_eq(qt.headers, ["col,a", "col\"b"])
+  assert_true((qt.data.get(0, 0) - 10.0).abs() < 1.0e-15)
+  assert_true((qt.data.get(0, 1) - 20.0).abs() < 1.0e-15)
+
+  // TSV delimiter
+  let tsv = "a\tb\n1.25\t3.5\n"
+  let tt = @io.parse_csv_table(tsv, delimiter='\t')
+  assert_eq(tt.headers, ["a", "b"])
+  assert_true((tt.data.get(0, 1) - 3.5).abs() < 1.0e-15)
+}

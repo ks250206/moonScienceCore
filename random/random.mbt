@@ -25,7 +25,8 @@ pub struct Rng {
   mut s1 : UInt64
   mut s2 : UInt64
   mut s3 : UInt64
-  mut spare_normal : Double?
+  mut has_spare : Bool
+  mut spare : Double
 }
 
 ///|
@@ -35,7 +36,7 @@ pub fn Rng::new(seed : UInt64) -> Rng {
   let s1 = splitmix64(st)
   let s2 = splitmix64(st)
   let s3 = splitmix64(st)
-  { s0, s1, s2, s3, spare_normal: None }
+  { s0, s1, s2, s3, has_spare: false, spare: 0.0 }
 }
 
 ///|
@@ -92,22 +93,20 @@ pub fn Rng::normal(
   mean? : Double = 0.0,
   std? : Double = 1.0,
 ) -> Double {
-  match self.spare_normal {
-    Some(z) => {
-      self.spare_normal = None
-      mean + std * z
+  if self.has_spare {
+    self.has_spare = false
+    mean + std * self.spare
+  } else {
+    let mut u1 = self.uniform()
+    while u1 <= 1.0e-300 {
+      u1 = self.uniform()
     }
-    None => {
-      let mut u1 = self.uniform()
-      while u1 <= 1.0e-300 {
-        u1 = self.uniform()
-      }
-      let u2 = self.uniform()
-      let r = (-2.0 * @math.ln(u1)).sqrt()
-      let theta = @numeric.TAU * u2
-      self.spare_normal = Some(r * @math.sin(theta))
-      mean + std * r * @math.cos(theta)
-    }
+    let u2 = self.uniform()
+    let r = (-2.0 * @math.ln(u1)).sqrt()
+    let theta = @numeric.TAU * u2
+    self.spare = r * @math.sin(theta)
+    self.has_spare = true
+    mean + std * r * @math.cos(theta)
   }
 }
 
@@ -231,13 +230,54 @@ pub fn Rng::normal_array(
   mean? : Double = 0.0,
   std? : Double = 1.0,
 ) -> Array[Double] {
-  Array::makei(n, fn(_) { self.normal(mean~, std~) })
+  if n <= 0 {
+    return []
+  }
+  let out = Array::make(n, 0.0)
+  let mut i = 0
+  if self.has_spare {
+    out.unsafe_set(0, mean + std * self.spare)
+    self.has_spare = false
+    i = 1
+  }
+  while i + 1 < n {
+    let mut u1 = self.uniform()
+    while u1 <= 1.0e-300 {
+      u1 = self.uniform()
+    }
+    let u2 = self.uniform()
+    let r = (-2.0 * @math.ln(u1)).sqrt()
+    let theta = @numeric.TAU * u2
+    out.unsafe_set(i, mean + std * r * @math.cos(theta))
+    out.unsafe_set(i + 1, mean + std * (r * @math.sin(theta)))
+    i += 2
+  }
+  if i < n {
+    let mut u1 = self.uniform()
+    while u1 <= 1.0e-300 {
+      u1 = self.uniform()
+    }
+    let u2 = self.uniform()
+    let r = (-2.0 * @math.ln(u1)).sqrt()
+    let theta = @numeric.TAU * u2
+    self.spare = r * @math.sin(theta)
+    self.has_spare = true
+    out.unsafe_set(i, mean + std * r * @math.cos(theta))
+  }
+  out
 }
 
 ///|
 /// Generates `n` uniform `[0, 1)` samples.
 pub fn Rng::uniform_array(self : Rng, n : Int) -> Array[Double] {
-  Array::makei(n, fn(_) { self.uniform() })
+  if n <= 0 {
+    return []
+  }
+  let out = Array::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    out.unsafe_set(i, self.uniform())
+  }
+  out
 }
 
 ///|
@@ -280,7 +320,7 @@ pub struct SobolSeq {
   dim : Int
   mut index : UInt
   x : FixedArray[UInt]
-  v : Array[FixedArray[UInt]]
+  v : FixedArray[UInt] // flattened 32 * dim, indexed c * dim + d
 }
 
 ///|
@@ -303,33 +343,29 @@ pub fn SobolSeq::new(dim : Int) -> SobolSeq raise @numeric.NumericError {
   if dim < 1 || dim > 10 {
     raise @numeric.OutOfRange("SobolSeq::new: supports 1 <= dim <= 10")
   }
-  let v : Array[FixedArray[UInt]] = []
+  let v = FixedArray::make(32 * dim, 0U)
   // Dimension 0: standard Van der Corput base-2 direction numbers
-  let v0 = FixedArray::make(32, 0U)
   for i = 0; i < 32; i = i + 1 {
-    v0[i] = 1U << (31 - i)
+    v.unsafe_set(i * dim, 1U << (31 - i))
   }
-  v.push(v0)
+  let m = FixedArray::make(32, 0U)
   for d = 1; d < dim; d = d + 1 {
     let (s, a, m_init) = sobol_polys[d]
-    let m = FixedArray::make(32, 0U)
     for i = 0; i < s; i = i + 1 {
-      m[i] = m_init[i]
+      m.unsafe_set(i, m_init[i])
     }
     for i = s; i < 32; i = i + 1 {
-      let mut val = m[i - s] ^ (m[i - s] << s)
+      let mut val = m.unsafe_get(i - s) ^ (m.unsafe_get(i - s) << s)
       for k = 1; k < s; k = k + 1 {
         if ((a >> (s - 1 - k)) & 1U) != 0U {
-          val = val ^ (m[i - k] << k)
+          val = val ^ (m.unsafe_get(i - k) << k)
         }
       }
-      m[i] = val
+      m.unsafe_set(i, val)
     }
-    let vd = FixedArray::make(32, 0U)
     for i = 0; i < 32; i = i + 1 {
-      vd[i] = m[i] << (31 - i)
+      v.unsafe_set(i * dim + d, m.unsafe_get(i) << (31 - i))
     }
-    v.push(vd)
   }
   { dim, index: 0U, x: FixedArray::make(dim, 0U), v }
 }
@@ -338,21 +374,19 @@ pub fn SobolSeq::new(dim : Int) -> SobolSeq raise @numeric.NumericError {
 /// Returns the next `dim`-dimensional quasi-random point in `[0, 1)^dim`.
 pub fn SobolSeq::next(self : SobolSeq) -> Array[Double] {
   let inv_2_32 = 1.0 / 4294967296.0
+  let dim = self.dim
   if self.index == 0U {
     self.index = 1U
-    return Array::make(self.dim, 0.0)
+    return Array::make(dim, 0.0)
   }
-  // Rightmost zero bit of (index - 1)
-  let mut c = 0
-  let mut val = self.index - 1U
-  while (val & 1U) != 0U {
-    val = val >> 1
-    c += 1
-  }
-  let out = Array::make(self.dim, 0.0)
-  for d = 0; d < self.dim; d = d + 1 {
-    self.x[d] = self.x[d] ^ self.v[d][c]
-    out[d] = self.x[d].to_double() * inv_2_32
+  // Rightmost zero bit of (index - 1) via hardware ctz on bitwise NOT
+  let c = (self.index - 1U).lnot().ctz()
+  let base = c * dim
+  let out = Array::make(dim, 0.0)
+  for d = 0; d < dim; d = d + 1 {
+    let xd = self.x.unsafe_get(d) ^ self.v.unsafe_get(base + d)
+    self.x.unsafe_set(d, xd)
+    out.unsafe_set(d, xd.to_double() * inv_2_32)
   }
   self.index = self.index + 1U
   out

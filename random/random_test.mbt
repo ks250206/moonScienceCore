@@ -41,3 +41,29 @@ test "Sobol quasi-Monte Carlo and Latin Hypercube" {
   assert_eq(lhs.length(), 50)
   assert_eq(lhs[0].length(), 3)
 }
+
+///|
+test "Rng::normal_array exact Box-Muller sequence parity with Rng::normal" {
+  // Test odd, even, and spare-primed sequences match Rng::normal bit-for-bit
+  let r1 = @random.Rng::new(777UL)
+  let r2 = @random.Rng::new(777UL)
+  let a1 = r1.normal_array(7, mean=1.5, std=2.0)
+  for i = 0; i < 7; i = i + 1 {
+    assert_eq(a1[i], r2.normal(mean=1.5, std=2.0))
+  }
+  // Now both have a cached spare; next array consumes spare first
+  let a2 = r1.normal_array(6, mean=-0.5, std=0.25)
+  for i = 0; i < 6; i = i + 1 {
+    assert_eq(a2[i], r2.normal(mean=-0.5, std=0.25))
+  }
+  // Verify multi-dim Sobol (dim=10) generates valid points in [0, 1)^10
+  let s10 = @random.SobolSeq::new(10)
+  let pts10 = s10.take(64)
+  assert_eq(pts10.length(), 64)
+  for pt in pts10 {
+    assert_eq(pt.length(), 10)
+    for v in pt {
+      assert_true(v >= 0.0 && v < 1.0)
+    }
+  }
+}

@@ -15,27 +15,6 @@ pub(all) enum Kernel {
 }
 
 ///|
-fn eval_kernel(kernel : Kernel, x1 : Array[Double], x2 : Array[Double]) -> Double {
-  let mut r2 = 0.0
-  for i = 0; i < x1.length(); i = i + 1 {
-    let d = x1[i] - x2[i]
-    r2 += d * d
-  }
-  match kernel {
-    Rbf(l, var_s) => var_s * @math.exp(-0.5 * r2 / (l * l))
-    Matern32(l, var_s) => {
-      let s3r = (3.0 * r2).sqrt() / l
-      var_s * (1.0 + s3r) * @math.exp(-s3r)
-    }
-    Matern52(l, var_s) => {
-      let r = r2.sqrt() / l
-      let s5r = (5.0).sqrt() * r
-      var_s * (1.0 + s5r + 5.0 / 3.0 * r * r) * @math.exp(-s5r)
-    }
-  }
-}
-
-///|
 /// Fitted Gaussian Process Regression model.
 #derive(Debug)
 pub struct GaussianProcess {
@@ -45,6 +24,10 @@ pub struct GaussianProcess {
   alpha : Array[Double] // (K + sigma^2 I)^-1 * y
   chol : @linalg.CholeskyResult
   log_marginal_likelihood : Double
+  priv dim : Int
+  priv x_flat : FixedArray[Double]
+  priv inv_l_diag : FixedArray[Double]
+  priv v_buf : FixedArray[Double]
 }
 
 ///|
@@ -59,22 +42,96 @@ pub fn GaussianProcess::fit(
   if n == 0 || n != y_train.length() {
     raise @numeric.InvalidDimension("GaussianProcess::fit: x/y size mismatch")
   }
-  let k_mat = @matrix.Matrix::zeros(n, n)
+  let d = x_train[0].length()
+  let x_flat = FixedArray::make(n * d, 0.0)
   for i = 0; i < n; i = i + 1 {
-    for j = i; j < n; j = j + 1 {
-      let kij = eval_kernel(kernel, x_train[i], x_train[j])
-      let v = if i == j { kij + @cmp.maximum(noise_var, 1.0e-10) } else { kij }
-      k_mat.unsafe_set(i, j, v)
-      k_mat.unsafe_set(j, i, v)
+    let xi = x_train.unsafe_get(i)
+    let off = i * d
+    for k = 0; k < d; k = k + 1 {
+      x_flat.unsafe_set(off + k, xi.unsafe_get(k))
+    }
+  }
+  let k_mat = @matrix.Matrix::zeros(n, n)
+  let k_raw = k_mat.raw_data()
+  let jitter = @cmp.maximum(noise_var, 1.0e-10)
+  // Hoist kernel family dispatch outside the O(n^2) Gram matrix loop
+  match kernel {
+    Rbf(l, var_s) => {
+      let neg_half_inv_l2 = -0.5 / (l * l)
+      let diag_v = var_s + jitter
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let row_i = i * n
+        k_raw.unsafe_set(row_i + i, diag_v)
+        for j = i + 1; j < n; j = j + 1 {
+          let xj_off = j * d
+          let mut r2 = 0.0
+          for k = 0; k < d; k = k + 1 {
+            let diff = x_flat.unsafe_get(xi_off + k) - x_flat.unsafe_get(xj_off + k)
+            r2 += diff * diff
+          }
+          let kij = var_s * @math.exp(neg_half_inv_l2 * r2)
+          k_raw.unsafe_set(row_i + j, kij)
+          k_raw.unsafe_set(j * n + i, kij)
+        }
+      }
+    }
+    Matern32(l, var_s) => {
+      let s3_inv_l = (3.0).sqrt() / l
+      let diag_v = var_s + jitter
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let row_i = i * n
+        k_raw.unsafe_set(row_i + i, diag_v)
+        for j = i + 1; j < n; j = j + 1 {
+          let xj_off = j * d
+          let mut r2 = 0.0
+          for k = 0; k < d; k = k + 1 {
+            let diff = x_flat.unsafe_get(xi_off + k) - x_flat.unsafe_get(xj_off + k)
+            r2 += diff * diff
+          }
+          let s3r = s3_inv_l * r2.sqrt()
+          let kij = var_s * (1.0 + s3r) * @math.exp(-s3r)
+          k_raw.unsafe_set(row_i + j, kij)
+          k_raw.unsafe_set(j * n + i, kij)
+        }
+      }
+    }
+    Matern52(l, var_s) => {
+      let inv_l = 1.0 / l
+      let s5 = (5.0).sqrt()
+      let diag_v = var_s + jitter
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let row_i = i * n
+        k_raw.unsafe_set(row_i + i, diag_v)
+        for j = i + 1; j < n; j = j + 1 {
+          let xj_off = j * d
+          let mut r2 = 0.0
+          for k = 0; k < d; k = k + 1 {
+            let diff = x_flat.unsafe_get(xi_off + k) - x_flat.unsafe_get(xj_off + k)
+            r2 += diff * diff
+          }
+          let r = r2.sqrt() * inv_l
+          let s5r = s5 * r
+          let kij = var_s * (1.0 + s5r + (5.0 / 3.0) * r * r) * @math.exp(-s5r)
+          k_raw.unsafe_set(row_i + j, kij)
+          k_raw.unsafe_set(j * n + i, kij)
+        }
+      }
     }
   }
   let chol = @linalg.cholesky(k_mat)
   let alpha = @linalg.cholesky_solve(chol, y_train)
+  let inv_l_diag = FixedArray::make(n, 0.0)
+  let l_raw = chol.l.raw_data()
   let mut y_alpha = 0.0
   let mut log_det = 0.0
   for i = 0; i < n; i = i + 1 {
-    y_alpha += y_train[i] * alpha[i]
-    log_det += @math.ln(chol.l.unsafe_get(i, i))
+    let lii = l_raw.unsafe_get(i * n + i)
+    inv_l_diag.unsafe_set(i, 1.0 / lii)
+    y_alpha += y_train.unsafe_get(i) * alpha.unsafe_get(i)
+    log_det += @math.ln(lii)
   }
   let lml = -0.5 * y_alpha - log_det - 0.5 * n.to_double() * @math.ln(@numeric.TAU)
   {
@@ -84,36 +141,101 @@ pub fn GaussianProcess::fit(
     alpha,
     chol,
     log_marginal_likelihood: lml,
+    dim: d,
+    x_flat,
+    inv_l_diag,
+    v_buf: FixedArray::make(n, 0.0),
   }
 }
 
 ///|
-/// Predicts posterior `(mean, std)` at a single query point `x`.
+/// Predicts posterior `(mean, std)` at a single query point `x` with zero heap allocations.
 pub fn GaussianProcess::predict_one(
   self : GaussianProcess,
   x : Array[Double],
 ) -> (Double, Double) {
   let n = self.x_train.length()
-  let k_star = Array::makei(n, fn(i) { eval_kernel(self.kernel, x, self.x_train[i]) })
+  let d = self.dim
+  let x_flat = self.x_flat
+  let l_raw = self.chol.l.raw_data()
+  let inv_l_diag = self.inv_l_diag
+  let v_buf = self.v_buf
+  let alpha = self.alpha
   let mut mean = 0.0
-  for i = 0; i < n; i = i + 1 {
-    mean += k_star[i] * self.alpha[i]
-  }
-  // Forward solve L * v = k_star
-  let v = Array::make(n, 0.0)
-  for i = 0; i < n; i = i + 1 {
-    let mut s = k_star[i]
-    for j = 0; j < i; j = j + 1 {
-      s -= self.chol.l.unsafe_get(i, j) * v[j]
-    }
-    v[i] = s / self.chol.l.unsafe_get(i, i)
-  }
   let mut v_sq = 0.0
-  for vi in v {
-    v_sq += vi * vi
+  let var_s = match self.kernel {
+    Rbf(l, vs) => {
+      let neg_half_inv_l2 = -0.5 / (l * l)
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = x.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let ki = vs * @math.exp(neg_half_inv_l2 * r2)
+        mean += ki * alpha.unsafe_get(i)
+        let l_row = i * n
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_raw.unsafe_get(l_row + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
+    Matern32(l, vs) => {
+      let s3_inv_l = (3.0).sqrt() / l
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = x.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let s3r = s3_inv_l * r2.sqrt()
+        let ki = vs * (1.0 + s3r) * @math.exp(-s3r)
+        mean += ki * alpha.unsafe_get(i)
+        let l_row = i * n
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_raw.unsafe_get(l_row + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
+    Matern52(l, vs) => {
+      let inv_l = 1.0 / l
+      let s5 = (5.0).sqrt()
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = x.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let r = r2.sqrt() * inv_l
+        let s5r = s5 * r
+        let ki = vs * (1.0 + s5r + (5.0 / 3.0) * r * r) * @math.exp(-s5r)
+        mean += ki * alpha.unsafe_get(i)
+        let l_row = i * n
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_raw.unsafe_get(l_row + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
   }
-  let k_xx = eval_kernel(self.kernel, x, x)
-  let var_pred = @cmp.maximum(0.0, k_xx - v_sq)
+  let var_pred = @cmp.maximum(0.0, var_s - v_sq)
   (mean, var_pred.sqrt())
 }
 
@@ -163,7 +285,199 @@ fn std_normal_cdf(z : Double) -> Double {
 }
 
 ///|
+/// Evaluates kernel `k(a[a_off..a_off+d], b[b_off..b_off+d])` on flat `FixedArray`s.
+fn eval_kernel_flat(
+  kernel : Kernel,
+  a : FixedArray[Double],
+  a_off : Int,
+  b : FixedArray[Double],
+  b_off : Int,
+  d : Int,
+) -> Double {
+  let mut r2 = 0.0
+  for k = 0; k < d; k = k + 1 {
+    let diff = a.unsafe_get(a_off + k) - b.unsafe_get(b_off + k)
+    r2 += diff * diff
+  }
+  match kernel {
+    Rbf(l, var_s) => var_s * @math.exp(-0.5 * r2 / (l * l))
+    Matern32(l, var_s) => {
+      let s3r = (3.0 * r2).sqrt() / l
+      var_s * (1.0 + s3r) * @math.exp(-s3r)
+    }
+    Matern52(l, var_s) => {
+      let r = r2.sqrt() / l
+      let s5r = (5.0).sqrt() * r
+      var_s * (1.0 + s5r + (5.0 / 3.0) * r * r) * @math.exp(-s5r)
+    }
+  }
+}
+
+///|
+/// Appends row `m` (0-based, current size `m` -> `m + 1`) to incremental Cholesky factor `l_mat`
+/// (stored with row stride `stride`) in `O(m^2)` instead of `O(m^3)` refactorization.
+fn incremental_cholesky_append(
+  kernel : Kernel,
+  noise_var : Double,
+  x_flat : FixedArray[Double],
+  d : Int,
+  l_mat : FixedArray[Double],
+  inv_l_diag : FixedArray[Double],
+  stride : Int,
+  m : Int,
+) -> Unit raise @numeric.NumericError {
+  let xm_off = m * d
+  let row_m = m * stride
+  let mut row_sq = 0.0
+  for j = 0; j < m; j = j + 1 {
+    let kmj = eval_kernel_flat(kernel, x_flat, xm_off, x_flat, j * d, d)
+    let row_j = j * stride
+    let mut s = kmj
+    for t = 0; t < j; t = t + 1 {
+      s -= l_mat.unsafe_get(row_j + t) * l_mat.unsafe_get(row_m + t)
+    }
+    let lmj = s * inv_l_diag.unsafe_get(j)
+    l_mat.unsafe_set(row_m + j, lmj)
+    row_sq += lmj * lmj
+  }
+  let var_s = match kernel {
+    Rbf(_, vs) => vs
+    Matern32(_, vs) => vs
+    Matern52(_, vs) => vs
+  }
+  let diag = var_s + @cmp.maximum(noise_var, 1.0e-10) - row_sq
+  if diag <= 0.0 {
+    raise @numeric.SingularMatrix("incremental_cholesky_append: matrix not positive definite")
+  }
+  let lmm = diag.sqrt()
+  l_mat.unsafe_set(row_m + m, lmm)
+  inv_l_diag.unsafe_set(m, 1.0 / lmm)
+}
+
+///|
+/// Solves `(L L^T) * alpha = rhs` in-place into `alpha` (using `z_buf`) for prefix size `n`
+/// with row stride `stride` in `O(n^2)`.
+fn cholesky_solve_strided(
+  l_mat : FixedArray[Double],
+  inv_l_diag : FixedArray[Double],
+  stride : Int,
+  n : Int,
+  rhs : FixedArray[Double],
+  z_buf : FixedArray[Double],
+  alpha : FixedArray[Double],
+) -> Unit {
+  for i = 0; i < n; i = i + 1 {
+    let row_i = i * stride
+    let mut s = rhs.unsafe_get(i)
+    for j = 0; j < i; j = j + 1 {
+      s -= l_mat.unsafe_get(row_i + j) * z_buf.unsafe_get(j)
+    }
+    z_buf.unsafe_set(i, s * inv_l_diag.unsafe_get(i))
+  }
+  for i = n - 1; i >= 0; i = i - 1 {
+    let mut s = z_buf.unsafe_get(i)
+    for j = i + 1; j < n; j = j + 1 {
+      s -= l_mat.unsafe_get(j * stride + i) * alpha.unsafe_get(j)
+    }
+    alpha.unsafe_set(i, s * inv_l_diag.unsafe_get(i))
+  }
+}
+
+///|
+/// Zero-allocation GP posterior `(mean, std)` at flat query `cand` against strided Cholesky `l_mat`.
+fn predict_one_strided(
+  kernel : Kernel,
+  x_flat : FixedArray[Double],
+  d : Int,
+  l_mat : FixedArray[Double],
+  inv_l_diag : FixedArray[Double],
+  alpha : FixedArray[Double],
+  v_buf : FixedArray[Double],
+  stride : Int,
+  n : Int,
+  cand : FixedArray[Double],
+) -> (Double, Double) {
+  let mut mean = 0.0
+  let mut v_sq = 0.0
+  let var_s = match kernel {
+    Rbf(l, vs) => {
+      let neg_half_inv_l2 = -0.5 / (l * l)
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = cand.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let ki = vs * @math.exp(neg_half_inv_l2 * r2)
+        mean += ki * alpha.unsafe_get(i)
+        let row_i = i * stride
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_mat.unsafe_get(row_i + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
+    Matern32(l, vs) => {
+      let s3_inv_l = (3.0).sqrt() / l
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = cand.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let s3r = s3_inv_l * r2.sqrt()
+        let ki = vs * (1.0 + s3r) * @math.exp(-s3r)
+        mean += ki * alpha.unsafe_get(i)
+        let row_i = i * stride
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_mat.unsafe_get(row_i + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
+    Matern52(l, vs) => {
+      let inv_l = 1.0 / l
+      let s5 = (5.0).sqrt()
+      for i = 0; i < n; i = i + 1 {
+        let xi_off = i * d
+        let mut r2 = 0.0
+        for k = 0; k < d; k = k + 1 {
+          let diff = cand.unsafe_get(k) - x_flat.unsafe_get(xi_off + k)
+          r2 += diff * diff
+        }
+        let r = r2.sqrt() * inv_l
+        let s5r = s5 * r
+        let ki = vs * (1.0 + s5r + (5.0 / 3.0) * r * r) * @math.exp(-s5r)
+        mean += ki * alpha.unsafe_get(i)
+        let row_i = i * stride
+        let mut s = ki
+        for j = 0; j < i; j = j + 1 {
+          s -= l_mat.unsafe_get(row_i + j) * v_buf.unsafe_get(j)
+        }
+        let vi = s * inv_l_diag.unsafe_get(i)
+        v_buf.unsafe_set(i, vi)
+        v_sq += vi * vi
+      }
+      vs
+    }
+  }
+  let var_pred = @cmp.maximum(0.0, var_s - v_sq)
+  (mean, var_pred.sqrt())
+}
+
+///|
 /// Gaussian-Process Bayesian Optimization minimizing black-box `f` over box `[lower, upper]`.
+/// Uses `O(n^2)` incremental rank-1 Cholesky row appends and zero-allocation acquisition scoring.
 pub fn bayesian_optimize(
   f : (Array[Double]) -> Double,
   lower : Array[Double],
@@ -181,50 +495,88 @@ pub fn bayesian_optimize(
   }
   let rng = @random.Rng::new(seed)
   let init_unit = @random.latin_hypercube(n_init, d, rng)
+  let max_n = n_init + n_iter
   let x_hist : Array[Array[Double]] = []
   let y_hist : Array[Double] = []
+  let x_flat = FixedArray::make(max_n * d, 0.0)
+  let l_mat = FixedArray::make(max_n * max_n, 0.0)
+  let inv_l_diag = FixedArray::make(max_n, 0.0)
+  let y_norm = FixedArray::make(max_n, 0.0)
+  let z_buf = FixedArray::make(max_n, 0.0)
+  let alpha = FixedArray::make(max_n, 0.0)
+  let v_buf = FixedArray::make(max_n, 0.0)
+  let cand = FixedArray::make(d, 0.0)
+  let noise_var = 1.0e-5
   let to_phys = fn(u : Array[Double]) -> Array[Double] {
     Array::makei(d, fn(j) { lower[j] + u[j] * (upper[j] - lower[j]) })
   }
   let mut best_idx = 0
   for i = 0; i < n_init; i = i + 1 {
-    let xp = to_phys(init_unit[i])
+    let ui = init_unit[i]
+    let xp = to_phys(ui)
     let yp = f(xp)
-    x_hist.push(init_unit[i]) // store normalized [0,1]^d for well-scaled GP kernel
+    let off = i * d
+    for j = 0; j < d; j = j + 1 {
+      x_flat.unsafe_set(off + j, ui.unsafe_get(j))
+    }
+    incremental_cholesky_append(kernel, noise_var, x_flat, d, l_mat, inv_l_diag, max_n, i)
+    x_hist.push(ui) // store normalized [0,1]^d for well-scaled GP kernel
     y_hist.push(yp)
     if yp < y_hist[best_idx] {
       best_idx = i
     }
   }
+  let local_cut = n_candidates / 3
   for _step = 0; _step < n_iter; _step = _step + 1 {
+    let cur_n = y_hist.length()
     // Standardize y for numerical stability
     let mut y_mean = 0.0
-    for y in y_hist {
-      y_mean += y
+    for i = 0; i < cur_n; i = i + 1 {
+      y_mean += y_hist.unsafe_get(i)
     }
-    y_mean /= y_hist.length().to_double()
+    y_mean /= cur_n.to_double()
     let mut y_var = 0.0
-    for y in y_hist {
-      y_var += (y - y_mean) * (y - y_mean)
+    for i = 0; i < cur_n; i = i + 1 {
+      let diff = y_hist.unsafe_get(i) - y_mean
+      y_var += diff * diff
     }
-    let y_std = @cmp.maximum(1.0e-6, (y_var / y_hist.length().to_double()).sqrt())
-    let y_norm = y_hist.map(fn(y) { (y - y_mean) / y_std })
-    let y_best_norm = (y_hist[best_idx] - y_mean) / y_std
-    let gp = GaussianProcess::fit(x_hist, y_norm, kernel~, noise_var=1.0e-5)
+    let y_std = @cmp.maximum(1.0e-6, (y_var / cur_n.to_double()).sqrt())
+    let inv_ystd = 1.0 / y_std
+    for i = 0; i < cur_n; i = i + 1 {
+      y_norm.unsafe_set(i, (y_hist.unsafe_get(i) - y_mean) * inv_ystd)
+    }
+    let y_best_norm = (y_hist.unsafe_get(best_idx) - y_mean) * inv_ystd
+    cholesky_solve_strided(l_mat, inv_l_diag, max_n, cur_n, y_norm, z_buf, alpha)
 
-    // Evaluate acquisition over random + local candidates around current best
+    // Evaluate acquisition over random + local candidates around current best (zero per-cand allocs)
     let mut best_acq = -1.0e300
-    let mut next_u = Array::make(d, 0.5)
+    let next_u = Array::make(d, 0.5)
+    let best_off = best_idx * d
     for c = 0; c < n_candidates; c = c + 1 {
-      let cand = if c < n_candidates / 3 {
-        // Local refinement around current best
-        Array::makei(d, fn(j) {
-          @numeric.clamp(x_hist[best_idx][j] + rng.normal(std=0.1), 0.0, 1.0)
-        })
+      if c < local_cut {
+        for j = 0; j < d; j = j + 1 {
+          cand.unsafe_set(
+            j,
+            @numeric.clamp(x_flat.unsafe_get(best_off + j) + rng.normal(std=0.1), 0.0, 1.0),
+          )
+        }
       } else {
-        Array::makei(d, fn(_) { rng.uniform() })
+        for j = 0; j < d; j = j + 1 {
+          cand.unsafe_set(j, rng.uniform())
+        }
       }
-      let (mu, sd) = gp.predict_one(cand)
+      let (mu, sd) = predict_one_strided(
+        kernel,
+        x_flat,
+        d,
+        l_mat,
+        inv_l_diag,
+        alpha,
+        v_buf,
+        max_n,
+        cur_n,
+        cand,
+      )
       let score = match acquisition {
         ExpectedImprovement(xi) =>
           if sd <= 1.0e-12 {
@@ -238,14 +590,21 @@ pub fn bayesian_optimize(
       }
       if score > best_acq {
         best_acq = score
-        next_u = cand
+        for j = 0; j < d; j = j + 1 {
+          next_u.unsafe_set(j, cand.unsafe_get(j))
+        }
       }
     }
     let y_new = f(to_phys(next_u))
+    let new_off = cur_n * d
+    for j = 0; j < d; j = j + 1 {
+      x_flat.unsafe_set(new_off + j, next_u.unsafe_get(j))
+    }
+    incremental_cholesky_append(kernel, noise_var, x_flat, d, l_mat, inv_l_diag, max_n, cur_n)
     x_hist.push(next_u)
     y_hist.push(y_new)
     if y_new < y_hist[best_idx] {
-      best_idx = y_hist.length() - 1
+      best_idx = cur_n
     }
   }
   let phys_hist = x_hist.map(to_phys)

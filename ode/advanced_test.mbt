@@ -121,3 +121,42 @@ test "radau stiff ODE, sparse solve_bvp, and solve_dae" {
   assert_true((dy_end[0] - exact_d0).abs() < 1.0e-4)
   assert_true((dy_end[0] + dy_end[1] - 1.0).abs() < 1.0e-8)
 }
+
+///|
+test "ode: radau on stiff nonlinear Robertson, nonlinear BVP, and terminal rk45_events" {
+  // Stiff nonlinear Robertson chemical kinetics with Radau IIA5
+  let robertson = fn(_t : Double, y : Array[Double]) -> Array[Double] {
+    [
+      -0.04 * y[0] + 1.0e4 * y[1] * y[2],
+      0.04 * y[0] - 1.0e4 * y[1] * y[2] - 3.0e7 * y[1] * y[1],
+      3.0e7 * y[1] * y[1],
+    ]
+  }
+  let rsol = @ode.radau(robertson, [1.0, 0.0, 0.0], 0.0, 1.0, rtol=1.0e-6, atol=1.0e-10, h_init=1.0e-6)
+  assert_true(rsol.success)
+  let rl = rsol.y[rsol.y.length() - 1]
+  assert_true(@numeric.approx_eq(rl[0] + rl[1] + rl[2], 1.0, atol=1.0e-9))
+  assert_true(@numeric.approx_eq(rl[0], 0.9664597, atol=1.0e-4))
+
+  // Online terminal event in rk45_events stops early well before t1=100
+  let osc = fn(_t : Double, y : Array[Double]) -> Array[Double] { [y[1], -y[0]] }
+  let ev_term = @ode.EventSpec::new(fn(_t, y) { y[0] }, direction=-1, terminal=true)
+  let (esol, ehits) = @ode.rk45_events(osc, [1.0, 0.0], 0.0, 100.0, [ev_term], rtol=1.0e-8, atol=1.0e-11)
+  assert_true(esol.success)
+  assert_eq(ehits.length(), 1)
+  assert_true(@numeric.approx_eq(ehits[0].t, 0.5 * @numeric.PI, atol=1.0e-7))
+  assert_true(esol.t[esol.t.length() - 1] < 2.0)
+
+  // Nonlinear BVP: Bratu problem y'' + exp(y) = 0, y(0) = 0, y(1) = 0
+  let bratu_f = fn(_x : Double, y : Array[Double]) -> Array[Double] {
+    [y[1], -@math.exp(y[0])]
+  }
+  let bratu_bc = fn(ya : Array[Double], yb : Array[Double]) -> Array[Double] {
+    [ya[0], yb[0]]
+  }
+  let xm = [0.0, 0.25, 0.5, 0.75, 1.0]
+  let yi = Array::makei(xm.length(), fn(_) { [0.1, 0.0] })
+  let bsol = @ode.solve_bvp(bratu_f, bratu_bc, xm, yi, tol=1.0e-7)
+  assert_true(bsol.success)
+  assert_true(bsol.max_residual < 1.0e-6)
+}

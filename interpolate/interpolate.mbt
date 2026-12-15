@@ -43,6 +43,97 @@ fn find_interval(xs : Array[Double], x : Double) -> Int {
 }
 
 ///|
+/// Galloping interval search using previous interval index `hint` for O(1) sorted/local queries.
+fn find_interval_hint(xs : Array[Double], x : Double, hint : Int) -> Int {
+  let n = xs.length()
+  let max_i = n - 2
+  if x <= xs[0] {
+    return 0
+  }
+  if x >= xs[n - 1] {
+    return max_i
+  }
+  let h = if hint < 0 { 0 } else if hint > max_i { max_i } else { hint }
+  if x >= xs[h] {
+    if x <= xs[h + 1] {
+      return h
+    }
+    if h + 1 <= max_i && x <= xs[h + 2] {
+      return h + 1
+    }
+    // Exponential gallop upward
+    let mut lo = h + 1
+    let mut step = 2
+    let mut hi = lo + step
+    while hi < n - 1 && xs[hi] <= x {
+      lo = hi
+      step = step * 2
+      hi = lo + step
+    }
+    if hi >= n - 1 {
+      hi = n - 1
+    }
+    while hi - lo > 1 {
+      let mid = (lo + hi) / 2
+      if xs[mid] <= x {
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+    lo
+  } else {
+    if h - 1 >= 0 && x >= xs[h - 1] {
+      return h - 1
+    }
+    // Exponential gallop downward
+    let mut hi = h
+    let mut step = 2
+    let mut lo = hi - step
+    while lo > 0 && xs[lo] > x {
+      hi = lo
+      step = step * 2
+      lo = hi - step
+    }
+    if lo < 0 {
+      lo = 0
+    }
+    while hi - lo > 1 {
+      let mid = (lo + hi) / 2
+      if xs[mid] <= x {
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+    lo
+  }
+}
+
+///|
+/// Binary search on `FixedArray[Double]` returning `i` with `xs[i] <= x <= xs[i+1]`.
+fn find_interval_fixed(xs : FixedArray[Double], x : Double) -> Int {
+  let n = xs.length()
+  if x <= xs.unsafe_get(0) {
+    return 0
+  }
+  if x >= xs.unsafe_get(n - 1) {
+    return n - 2
+  }
+  let mut lo = 0
+  let mut hi = n - 1
+  while hi - lo > 1 {
+    let mid = (lo + hi) / 2
+    if xs.unsafe_get(mid) <= x {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+///|
 /// 1D piecewise linear interpolation at a single query point `x` (clamps/extrapolates linearly).
 pub fn interp1d_linear(
   xs : Array[Double],
@@ -233,7 +324,17 @@ pub fn CubicSpline::eval_array(
   self : CubicSpline,
   queries : Array[Double],
 ) -> Array[Double] {
-  queries.map(fn(x) { self.eval(x) })
+  let qlen = queries.length()
+  let out = Array::make(qlen, 0.0)
+  let mut prev = 0
+  for k = 0; k < qlen; k = k + 1 {
+    let x = queries[k]
+    let i = find_interval_hint(self.xs, x, prev)
+    prev = i
+    let dx = x - self.xs[i]
+    out[k] = ((self.d[i] * dx + self.c[i]) * dx + self.b[i]) * dx + self.a[i]
+  }
+  out
 }
 
 ///|
@@ -289,6 +390,8 @@ pub struct PchipInterpolator {
   xs : Array[Double]
   ys : Array[Double]
   slopes : Array[Double]
+  priv c2 : FixedArray[Double]
+  priv c3 : FixedArray[Double]
 }
 
 ///|
@@ -344,24 +447,26 @@ pub fn PchipInterpolator::new(
       delta[m - 2],
     )
   }
-  { xs: xs.copy(), ys: ys.copy(), slopes }
+  let c2 = FixedArray::make(m, 0.0)
+  let c3 = FixedArray::make(m, 0.0)
+  for i = 0; i < m; i = i + 1 {
+    let hi = h[i]
+    let di = delta[i]
+    let s0 = slopes[i]
+    let s1 = slopes[i + 1]
+    c2[i] = (3.0 * di - 2.0 * s0 - s1) / hi
+    c3[i] = (s0 + s1 - 2.0 * di) / (hi * hi)
+  }
+  { xs: xs.copy(), ys: ys.copy(), slopes, c2, c3 }
 }
 
 ///|
 pub fn PchipInterpolator::eval(self : PchipInterpolator, x : Double) -> Double {
   let i = find_interval(self.xs, x)
-  let h = self.xs[i + 1] - self.xs[i]
-  let t = (x - self.xs[i]) / h
-  let t2 = t * t
-  let t3 = t2 * t
-  let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
-  let h10 = t3 - 2.0 * t2 + t
-  let h01 = -2.0 * t3 + 3.0 * t2
-  let h11 = t3 - t2
-  h00 * self.ys[i] +
-  h10 * h * self.slopes[i] +
-  h01 * self.ys[i + 1] +
-  h11 * h * self.slopes[i + 1]
+  let dx = x - self.xs[i]
+  ((self.c3.unsafe_get(i) * dx + self.c2.unsafe_get(i)) * dx + self.slopes[i]) *
+  dx +
+  self.ys[i]
 }
 
 ///|
@@ -369,7 +474,20 @@ pub fn PchipInterpolator::eval_array(
   self : PchipInterpolator,
   queries : Array[Double],
 ) -> Array[Double] {
-  queries.map(fn(x) { self.eval(x) })
+  let qlen = queries.length()
+  let out = Array::make(qlen, 0.0)
+  let mut prev = 0
+  for k = 0; k < qlen; k = k + 1 {
+    let x = queries[k]
+    let i = find_interval_hint(self.xs, x, prev)
+    prev = i
+    let dx = x - self.xs[i]
+    out[k] = ((self.c3.unsafe_get(i) * dx + self.c2.unsafe_get(i)) * dx +
+      self.slopes[i]) *
+      dx +
+      self.ys[i]
+  }
+  out
 }
 
 ///|
@@ -420,8 +538,74 @@ pub fn BilinearInterpolator::eval(
 }
 
 ///|
+fn build_clamped_uniform_knots(n_basis : Int, degree : Int) -> FixedArray[Double] {
+  let n_knots = n_basis + degree + 1
+  let n_int = n_basis - (degree + 1)
+  let t = FixedArray::make(n_knots, 0.0)
+  for j = 0; j <= degree; j = j + 1 {
+    t.unsafe_set(j, 0.0)
+    t.unsafe_set(n_basis + j, 1.0)
+  }
+  let inv_denom = 1.0 / (n_int + 1).to_double()
+  for j = 0; j < n_int; j = j + 1 {
+    t.unsafe_set(degree + 1 + j, (j + 1).to_double() * inv_denom)
+  }
+  t
+}
+
+///|
+/// Locates knot span `k` such that `t[k] <= uu < t[k + 1]` (or `n_basis - 1` when `uu >= 1.0`)
+/// and evaluates the `degree + 1` nonzero B-spline basis values into `nb[0..degree]` via
+/// Piegl & Tiller Algorithm A2.2 in O(degree^2) time with zero allocations.
+fn bspline_eval_nonzero(
+  uu : Double,
+  t : FixedArray[Double],
+  n_basis : Int,
+  degree : Int,
+  left : FixedArray[Double],
+  right : FixedArray[Double],
+  nb : FixedArray[Double],
+) -> Int {
+  let span = if uu >= 1.0 {
+    n_basis - 1
+  } else {
+    let n_int = n_basis - (degree + 1)
+    let mut s = if n_int <= 0 {
+      degree
+    } else {
+      let idx = (uu * (n_int + 1).to_double()).to_int()
+      let clamped = if idx < 0 { 0 } else if idx > n_int { n_int } else { idx }
+      degree + clamped
+    }
+    while s > degree && uu < t.unsafe_get(s) {
+      s -= 1
+    }
+    while s < n_basis - 1 && uu >= t.unsafe_get(s + 1) {
+      s += 1
+    }
+    s
+  }
+  nb.unsafe_set(0, 1.0)
+  for j = 1; j <= degree; j = j + 1 {
+    left.unsafe_set(j, uu - t.unsafe_get(span + 1 - j))
+    right.unsafe_set(j, t.unsafe_get(span + j) - uu)
+    let mut saved = 0.0
+    for r = 0; r < j; r = r + 1 {
+      let r1 = right.unsafe_get(r + 1)
+      let ljr = left.unsafe_get(j - r)
+      let denom = r1 + ljr
+      let temp = if denom > 1.0e-15 { nb.unsafe_get(r) / denom } else { 0.0 }
+      nb.unsafe_set(r, saved + r1 * temp)
+      saved = ljr * temp
+    }
+    nb.unsafe_set(j, saved)
+  }
+  span
+}
+
+///|
 /// Evaluates all `n_basis` clamped uniform-knot B-spline basis functions of polynomial `degree`
-/// (default `3`, cubic) at parameter `u in [0, 1]` via Cox-de Boor recursion.
+/// (default `3`, cubic) at parameter `u in [0, 1]` via Cox-de Boor / Piegl-Tiller Alg A2.2.
 /// Requires `n_basis >= degree + 1`. Basis values form a non-negative partition of unity (`sum == 1`).
 pub fn bspline_basis_row(
   u : Double,
@@ -436,53 +620,18 @@ pub fn bspline_basis_row(
       "bspline_basis_row: requires n_basis >= degree + 1 (got \{n_basis}, degree \{degree})",
     )
   }
-  let n_knots = n_basis + degree + 1
-  let n_int = n_basis - (degree + 1)
-  let t = FixedArray::make(n_knots, 0.0)
-  for j = 0; j <= degree; j = j + 1 {
-    t.unsafe_set(j, 0.0)
-    t.unsafe_set(n_basis + j, 1.0)
-  }
-  for j = 0; j < n_int; j = j + 1 {
-    t.unsafe_set(
-      degree + 1 + j,
-      (j + 1).to_double() / (n_int + 1).to_double(),
-    )
-  }
+  let t = build_clamped_uniform_knots(n_basis, degree)
   let uu = @numeric.clamp(u, 0.0, 1.0)
-  let mut b = FixedArray::make(n_basis + degree, 0.0)
-  if uu >= 1.0 {
-    b.unsafe_set(n_basis - 1, 1.0)
-  } else {
-    for j = 0; j < n_basis + degree; j = j + 1 {
-      if uu >= t.unsafe_get(j) && uu < t.unsafe_get(j + 1) {
-        b.unsafe_set(j, 1.0)
-        break
-      }
-    }
+  let left = FixedArray::make(degree + 1, 0.0)
+  let right = FixedArray::make(degree + 1, 0.0)
+  let nb = FixedArray::make(degree + 1, 0.0)
+  let span = bspline_eval_nonzero(uu, t, n_basis, degree, left, right, nb)
+  let out = Array::make(n_basis, 0.0)
+  let base = span - degree
+  for r = 0; r <= degree; r = r + 1 {
+    out[base + r] = nb.unsafe_get(r)
   }
-  for deg = 1; deg <= degree; deg = deg + 1 {
-    let next_len = n_basis + degree - deg
-    let next = FixedArray::make(next_len, 0.0)
-    for j = 0; j < next_len; j = j + 1 {
-      let tj = t.unsafe_get(j)
-      let tjd = t.unsafe_get(j + deg)
-      let tj1 = t.unsafe_get(j + 1)
-      let tjd1 = t.unsafe_get(j + deg + 1)
-      let d1 = tjd - tj
-      let d2 = tjd1 - tj1
-      let mut val = 0.0
-      if d1 > 1.0e-15 {
-        val += (uu - tj) / d1 * b.unsafe_get(j)
-      }
-      if d2 > 1.0e-15 {
-        val += (tjd1 - uu) / d2 * b.unsafe_get(j + 1)
-      }
-      next.unsafe_set(j, val)
-    }
-    b = next
-  }
-  Array::makei(n_basis, fn(j) { b.unsafe_get(j) })
+  out
 }
 
 ///|
@@ -493,12 +642,26 @@ pub fn bspline_basis_matrix(
   n_basis : Int,
   degree? : Int = 3,
 ) -> @matrix.Matrix raise @numeric.NumericError {
+  if degree < 0 {
+    raise @numeric.InvalidInput("bspline_basis_row: degree must be >= 0")
+  }
+  if n_basis < degree + 1 {
+    raise @numeric.InvalidInput(
+      "bspline_basis_row: requires n_basis >= degree + 1 (got \{n_basis}, degree \{degree})",
+    )
+  }
   let m = us.length()
   let mat = @matrix.Matrix::zeros(m, n_basis)
+  let t = build_clamped_uniform_knots(n_basis, degree)
+  let left = FixedArray::make(degree + 1, 0.0)
+  let right = FixedArray::make(degree + 1, 0.0)
+  let nb = FixedArray::make(degree + 1, 0.0)
   for i = 0; i < m; i = i + 1 {
-    let row = bspline_basis_row(us[i], n_basis, degree~)
-    for j = 0; j < n_basis; j = j + 1 {
-      mat.unsafe_set(i, j, row.unsafe_get(j))
+    let uu = @numeric.clamp(us[i], 0.0, 1.0)
+    let span = bspline_eval_nonzero(uu, t, n_basis, degree, left, right, nb)
+    let base = span - degree
+    for r = 0; r <= degree; r = r + 1 {
+      mat.unsafe_set(i, base + r, nb.unsafe_get(r))
     }
   }
   mat

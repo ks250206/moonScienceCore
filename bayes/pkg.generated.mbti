@@ -51,6 +51,7 @@ pub struct GaussianProcess {
   alpha : Array[Double]
   chol : @linalg.CholeskyResult
   log_marginal_likelihood : Double
+  // private fields
 }
 pub fn GaussianProcess::fit(Array[Array[Double]], Array[Double], kernel? : Kernel, noise_var? : Double) -> Self raise @numeric.NumericError
 pub fn GaussianProcess::fit_auto(Array[Array[Double]], Array[Double], family? : KernelFamily, optimize_noise? : Bool, fixed_noise_var? : Double) -> Self raise @numeric.NumericError

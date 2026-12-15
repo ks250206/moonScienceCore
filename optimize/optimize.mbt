@@ -315,15 +315,42 @@ pub fn nelder_mead(
   if n == 0 {
     raise @numeric.InvalidInput("nelder_mead: empty initial guess")
   }
-  let simplex : Array[Array[Double]] = [x0.copy()]
+  let simplex : Array[Array[Double]] = Array(capacity=n + 1)
+  simplex.push(x0.copy())
   for i = 0; i < n; i = i + 1 {
     let v = x0.copy()
     let step = if v[i].abs() > 1.0e-12 { 0.05 * v[i] } else { 0.00025 }
     v[i] += step
     simplex.push(v)
   }
-  let fvals = Array::makei(n + 1, fn(i) { f(simplex[i]) })
+  let fvals = FixedArray::makei(n + 1, fn(i) { f(simplex[i]) })
   let mut n_fev = n + 1
+  // Initial full sort of simplex ascending by fval
+  for i = 1; i <= n; i = i + 1 {
+    let kv = fvals[i]
+    let kp = simplex[i]
+    let mut j = i - 1
+    while j >= 0 && fvals[j] > kv {
+      fvals[j + 1] = fvals[j]
+      simplex[j + 1] = simplex[j]
+      j -= 1
+    }
+    fvals[j + 1] = kv
+    simplex[j + 1] = kp
+  }
+  // Maintain incremental sum of the best n vertices in O(n) per iteration
+  let best_sum = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let si = simplex[i]
+    for k = 0; k < n; k = k + 1 {
+      best_sum[k] += si[k]
+    }
+  }
+  let centroid = FixedArray::make(n, 0.0)
+  let mut xr = Array::make(n, 0.0)
+  let mut xe = Array::make(n, 0.0)
+  let mut xc = Array::make(n, 0.0)
+  let inv_n = 1.0 / n.to_double()
   let alpha = 1.0
   let gamma = 2.0
   let rho = 0.5
@@ -331,87 +358,129 @@ pub fn nelder_mead(
   let mut iter = 0
   let mut converged = false
   let mut status = TerminationReason::MaxIterations
+  // Helper: replace simplex[n] with new vertex (already evaluated at fv), re-insert in O(n), and update best_sum in O(n)
+  let replace_worst = fn(v_new : Array[Double], fv : Double) -> Array[Double] {
+    let old_worst = simplex[n]
+    if fv >= fvals[n - 1] {
+      // Still worst: best_sum unchanged
+      simplex[n] = v_new
+      fvals[n] = fv
+      return old_worst
+    }
+    // Former simplex[n - 1] drops out of best-n set, v_new enters best-n set
+    let dropped = simplex[n - 1]
+    for k = 0; k < n; k = k + 1 {
+      best_sum[k] = best_sum[k] - dropped[k] + v_new[k]
+    }
+    // Single O(n) insertion pass from index n downward
+    let mut j = n - 1
+    while j >= 0 && fvals[j] > fv {
+      fvals[j + 1] = fvals[j]
+      simplex[j + 1] = simplex[j]
+      j -= 1
+    }
+    fvals[j + 1] = fv
+    simplex[j + 1] = v_new
+    old_worst
+  }
   while iter < max_iter {
     iter += 1
-    // Sort vertices ascending by fval
-    for i = 1; i <= n; i = i + 1 {
-      let kv = fvals[i]
-      let kp = simplex[i]
-      let mut j = i - 1
-      while j >= 0 && fvals[j] > kv {
-        fvals[j + 1] = fvals[j]
-        simplex[j + 1] = simplex[j]
-        j -= 1
-      }
-      fvals[j + 1] = kv
-      simplex[j + 1] = kp
-    }
     // Check convergence (simplex size & function spread)
     let f_spread = (fvals[n] - fvals[0]).abs()
-    let mut max_dx = 0.0
-    for i = 1; i <= n; i = i + 1 {
-      for k = 0; k < n; k = k + 1 {
-        let d = (simplex[i][k] - simplex[0][k]).abs()
-        if d > max_dx {
-          max_dx = d
+    if f_spread <= tol {
+      let mut max_dx = 0.0
+      let s0 = simplex[0]
+      for i = 1; i <= n; i = i + 1 {
+        let si = simplex[i]
+        for k = 0; k < n; k = k + 1 {
+          let d = (si[k] - s0[k]).abs()
+          if d > max_dx {
+            max_dx = d
+          }
         }
       }
-    }
-    if f_spread <= tol && max_dx <= tol {
-      converged = true
-      status = TerminationReason::FunctionTolerance
-      break
-    }
-    // Centroid of best n points
-    let centroid = Array::make(n, 0.0)
-    for i = 0; i < n; i = i + 1 {
-      for k = 0; k < n; k = k + 1 {
-        centroid[k] += simplex[i][k]
+      if max_dx <= tol {
+        converged = true
+        status = TerminationReason::FunctionTolerance
+        break
       }
     }
-    let inv_n = 1.0 / n.to_double()
+    // Centroid from incremental best_sum in O(n)
     for k = 0; k < n; k = k + 1 {
-      centroid[k] *= inv_n
+      centroid[k] = best_sum[k] * inv_n
     }
+    let worst = simplex[n]
     // Reflection
-    let xr = Array::makei(n, fn(k) { centroid[k] + alpha * (centroid[k] - simplex[n][k]) })
+    for k = 0; k < n; k = k + 1 {
+      let ck = centroid[k]
+      xr[k] = ck + alpha * (ck - worst[k])
+    }
     let fr = f(xr)
     n_fev += 1
     if fr < fvals[0] {
       // Expansion
-      let xe = Array::makei(n, fn(k) { centroid[k] + gamma * (xr[k] - centroid[k]) })
+      for k = 0; k < n; k = k + 1 {
+        let ck = centroid[k]
+        xe[k] = ck + gamma * (xr[k] - ck)
+      }
       let fe = f(xe)
       n_fev += 1
       if fe < fr {
-        simplex[n] = xe
-        fvals[n] = fe
+        xe = replace_worst(xe, fe)
       } else {
-        simplex[n] = xr
-        fvals[n] = fr
+        xr = replace_worst(xr, fr)
       }
     } else if fr < fvals[n - 1] {
-      simplex[n] = xr
-      fvals[n] = fr
+      xr = replace_worst(xr, fr)
     } else {
       // Contraction
-      let xc = if fr < fvals[n] {
-        Array::makei(n, fn(k) { centroid[k] + rho * (xr[k] - centroid[k]) })
+      if fr < fvals[n] {
+        for k = 0; k < n; k = k + 1 {
+          let ck = centroid[k]
+          xc[k] = ck + rho * (xr[k] - ck)
+        }
       } else {
-        Array::makei(n, fn(k) { centroid[k] + rho * (simplex[n][k] - centroid[k]) })
+        for k = 0; k < n; k = k + 1 {
+          let ck = centroid[k]
+          xc[k] = ck + rho * (worst[k] - ck)
+        }
       }
       let fc = f(xc)
       n_fev += 1
       if fc < @cmp.minimum(fr, fvals[n]) {
-        simplex[n] = xc
-        fvals[n] = fc
+        xc = replace_worst(xc, fc)
       } else {
         // Shrink
+        let s0 = simplex[0]
         for i = 1; i <= n; i = i + 1 {
+          let si = simplex[i]
           for k = 0; k < n; k = k + 1 {
-            simplex[i][k] = simplex[0][k] + sigma * (simplex[i][k] - simplex[0][k])
+            si[k] = s0[k] + sigma * (si[k] - s0[k])
           }
-          fvals[i] = f(simplex[i])
+          fvals[i] = f(si)
           n_fev += 1
+        }
+        // Full re-sort and recompute best_sum after shrink
+        for i = 1; i <= n; i = i + 1 {
+          let kv = fvals[i]
+          let kp = simplex[i]
+          let mut j = i - 1
+          while j >= 0 && fvals[j] > kv {
+            fvals[j + 1] = fvals[j]
+            simplex[j + 1] = simplex[j]
+            j -= 1
+          }
+          fvals[j + 1] = kv
+          simplex[j + 1] = kp
+        }
+        for k = 0; k < n; k = k + 1 {
+          best_sum[k] = 0.0
+        }
+        for i = 0; i < n; i = i + 1 {
+          let si = simplex[i]
+          for k = 0; k < n; k = k + 1 {
+            best_sum[k] += si[k]
+          }
         }
       }
     }
@@ -451,8 +520,14 @@ pub fn bfgs(
   let mut fx = f(x)
   let mut g = grad_fn(x)
   let mut n_fev = 1
-  // Inverse Hessian approximation H initialized to I
+  // Inverse Hessian approximation H initialized to I (flat raw array)
   let h = @matrix.Matrix::identity(n)
+  let h_raw = h.raw_data()
+  let p = FixedArray::make(n, 0.0)
+  let s = FixedArray::make(n, 0.0)
+  let y = FixedArray::make(n, 0.0)
+  let hy = FixedArray::make(n, 0.0)
+  let mut x_next = Array::make(n, 0.0)
   let mut iter = 0
   let mut converged = false
   let mut status = TerminationReason::MaxIterations
@@ -465,23 +540,33 @@ pub fn bfgs(
     }
     iter += 1
     // Search direction p = -H * g
-    let hg = h.mat_vec(g)
-    let p = Array::makei(n, fn(i) { -hg[i] })
-    let mut dg = vec_dot(g, p)
+    let mut dg = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let row = i * n
+      let mut acc = 0.0
+      for j = 0; j < n; j = j + 1 {
+        acc += h_raw.unsafe_get(row + j) * g[j]
+      }
+      let pi = -acc
+      p[i] = pi
+      dg += g[i] * pi
+    }
     if dg >= 0.0 {
       // Reset H to identity if not a descent direction
+      dg = 0.0
       for i = 0; i < n; i = i + 1 {
+        let row = i * n
         for j = 0; j < n; j = j + 1 {
-          h.unsafe_set(i, j, if i == j { 1.0 } else { 0.0 })
+          h_raw.unsafe_set(row + j, if i == j { 1.0 } else { 0.0 })
         }
-        p[i] = -g[i]
+        let gi = g[i]
+        p[i] = -gi
+        dg -= gi * gi
       }
-      dg = vec_dot(g, p)
     }
     // Backtracking Armijo line search
     let mut alpha = 1.0
     let c1 = 1.0e-4
-    let x_next = x.copy()
     let mut fx_next = fx
     let mut accepted = false
     for _ls = 0; _ls < 40; _ls = _ls + 1 {
@@ -502,26 +587,49 @@ pub fn bfgs(
       break
     }
     let g_next = grad_fn(x_next)
-    let s = Array::makei(n, fn(i) { x_next[i] - x[i] })
-    let y = Array::makei(n, fn(i) { g_next[i] - g[i] })
-    let sy = vec_dot(s, y)
-    if sy > 1.0e-14 * vec_norm(s) * vec_norm(y) {
+    let mut sy = 0.0
+    let mut ss = 0.0
+    let mut yy = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let si = x_next[i] - x[i]
+      let yi = g_next[i] - g[i]
+      s[i] = si
+      y[i] = yi
+      sy += si * yi
+      ss += si * si
+      yy += yi * yi
+    }
+    if sy > 1.0e-14 * (ss * yy).sqrt() {
       let rho = 1.0 / sy
-      let hy = h.mat_vec(y)
-      let yhy = vec_dot(y, hy)
-      // BFGS inverse Hessian update:
-      // H <- H + (sy + y^T H y) / sy^2 * (s s^T) - (H y s^T + s y^T H) / sy
+      let mut yhy = 0.0
+      for i = 0; i < n; i = i + 1 {
+        let row = i * n
+        let mut acc = 0.0
+        for j = 0; j < n; j = j + 1 {
+          acc += h_raw.unsafe_get(row + j) * y[j]
+        }
+        hy[i] = acc
+        yhy += y[i] * acc
+      }
+      // Symmetric BFGS inverse Hessian update
       let c_ss = (sy + yhy) * rho * rho
       for i = 0; i < n; i = i + 1 {
-        for j = 0; j < n; j = j + 1 {
-          let hij = h.unsafe_get(i, j) +
-            c_ss * s[i] * s[j] -
-            rho * (hy[i] * s[j] + s[i] * hy[j])
-          h.unsafe_set(i, j, hij)
+        let row = i * n
+        let si = s[i]
+        let hyi = hy[i]
+        for j = i; j < n; j = j + 1 {
+          let hij = h_raw.unsafe_get(row + j) +
+            c_ss * si * s[j] -
+            rho * (hyi * s[j] + si * hy[j])
+          h_raw.unsafe_set(row + j, hij)
+          h_raw.unsafe_set(j * n + i, hij)
         }
       }
     }
+    // Swap x and x_next to reuse buffers with zero allocations
+    let tmp = x
     x = x_next
+    x_next = tmp
     fx = fx_next
     g = g_next
   }
@@ -586,90 +694,148 @@ pub fn l_bfgs_b(
     Some(gf) => gf
     None => fn(v) { @numeric.numerical_gradient(f, v) }
   }
+  // Pre-extract box bounds into flat FixedArrays
+  let has_lo = FixedArray::make(n, false)
+  let lo_val = FixedArray::make(n, 0.0)
+  let has_hi = FixedArray::make(n, false)
+  let hi_val = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    match bounds.lower[i] {
+      Some(lo) => {
+        has_lo[i] = true
+        lo_val[i] = lo
+      }
+      None => ()
+    }
+    match bounds.upper[i] {
+      Some(hi) => {
+        has_hi[i] = true
+        hi_val[i] = hi
+      }
+      None => ()
+    }
+  }
   let mut x = project_bounds(x0, bounds)
   let mut fx = f(x)
   let mut g = grad_fn(x)
   let mut n_fev = 1
-  let s_hist : Array[Array[Double]] = []
-  let y_hist : Array[Array[Double]] = []
-  let rho_hist : Array[Double] = []
+  // Ring buffer of m history slots stored in flat FixedArrays
+  let m_cap = @cmp.maximum(1, m)
+  let s_ring = FixedArray::make(m_cap * n, 0.0)
+  let y_ring = FixedArray::make(m_cap * n, 0.0)
+  let rho_ring = FixedArray::make(m_cap, 0.0)
+  let mut head = 0 // index of oldest entry when count == m_cap
+  let mut count = 0
+  // Reusable scratch buffers
+  let active = FixedArray::make(n, false)
+  let q = FixedArray::make(n, 0.0)
+  let r = FixedArray::make(n, 0.0)
+  let p = FixedArray::make(n, 0.0)
+  let alphas = FixedArray::make(m_cap, 0.0)
+  let mut x_next = Array::make(n, 0.0)
   let mut iter = 0
   let mut converged = false
   let mut status = TerminationReason::MaxIterations
   while iter < max_iter {
-    let pg = projected_gradient(x, g, bounds)
-    let pgnorm = vec_inf_norm(pg)
+    // Compute projected gradient infinity norm & active set in a single pass
+    let mut pgnorm = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let xi = x[i]
+      let gi = g[i]
+      let blo = has_lo[i] && xi <= lo_val[i] && gi > 0.0
+      let bhi = has_hi[i] && xi >= hi_val[i] && gi < 0.0
+      if !(blo || bhi) {
+        let ag = gi.abs()
+        if ag > pgnorm {
+          pgnorm = ag
+        }
+      }
+      let at_lo = has_lo[i] && xi <= lo_val[i] + 1.0e-14 && gi > 0.0
+      let at_hi = has_hi[i] && xi >= hi_val[i] - 1.0e-14 && gi < 0.0
+      active[i] = at_lo || at_hi
+      q[i] = if at_lo || at_hi { 0.0 } else { gi }
+    }
     if pgnorm <= gtol {
       converged = true
       status = TerminationReason::GradientTolerance
       break
     }
     iter += 1
-    // Identify active bound mask: variable is active if at bound and -g points outward
-    let active = Array::make(n, false)
-    for i = 0; i < n; i = i + 1 {
-      let at_lo = match bounds.lower[i] {
-        Some(lo) => x[i] <= lo + 1.0e-14 && g[i] > 0.0
-        None => false
+    // Two-loop L-BFGS recursion on free subspace using ring buffer
+    for idx = count - 1; idx >= 0; idx = idx - 1 {
+      let slot = (head + idx) % m_cap
+      let off = slot * n
+      let mut sq = 0.0
+      for i = 0; i < n; i = i + 1 {
+        sq += s_ring.unsafe_get(off + i) * q[i]
       }
-      let at_hi = match bounds.upper[i] {
-        Some(hi) => x[i] >= hi - 1.0e-14 && g[i] < 0.0
-        None => false
-      }
-      active[i] = at_lo || at_hi
-    }
-    // Two-loop L-BFGS recursion on free subspace
-    let q = Array::makei(n, fn(i) { if active[i] { 0.0 } else { g[i] } })
-    let k = s_hist.length()
-    let alphas = Array::make(k, 0.0)
-    for idx = k - 1; idx >= 0; idx = idx - 1 {
-      let a = rho_hist[idx] * vec_dot(s_hist[idx], q)
+      let a = rho_ring[slot] * sq
       alphas[idx] = a
       for i = 0; i < n; i = i + 1 {
         if !active[i] {
-          q[i] -= a * y_hist[idx][i]
+          q[i] -= a * y_ring.unsafe_get(off + i)
         }
       }
     }
-    let gamma_scale = if k > 0 {
-      let y_last = y_hist[k - 1]
-      let yy = vec_dot(y_last, y_last)
-      if yy > 1.0e-30 {
-        vec_dot(s_hist[k - 1], y_last) / yy
-      } else {
-        1.0
+    let gamma_scale = if count > 0 {
+      let last_slot = (head + count - 1) % m_cap
+      let off = last_slot * n
+      let mut yy = 0.0
+      let mut sy = 0.0
+      for i = 0; i < n; i = i + 1 {
+        let yi = y_ring.unsafe_get(off + i)
+        yy += yi * yi
+        sy += s_ring.unsafe_get(off + i) * yi
       }
+      if yy > 1.0e-30 { sy / yy } else { 1.0 }
     } else {
       1.0
     }
-    let r = Array::makei(n, fn(i) {
-      if active[i] { 0.0 } else { gamma_scale * q[i] }
-    })
-    for idx = 0; idx < k; idx = idx + 1 {
-      let b = rho_hist[idx] * vec_dot(y_hist[idx], r)
-      let diff = alphas[idx] - b
+    for i = 0; i < n; i = i + 1 {
+      r[i] = if active[i] { 0.0 } else { gamma_scale * q[i] }
+    }
+    for idx = 0; idx < count; idx = idx + 1 {
+      let slot = (head + idx) % m_cap
+      let off = slot * n
+      let mut yr = 0.0
+      for i = 0; i < n; i = i + 1 {
+        yr += y_ring.unsafe_get(off + i) * r[i]
+      }
+      let diff = alphas[idx] - rho_ring[slot] * yr
       for i = 0; i < n; i = i + 1 {
         if !active[i] {
-          r[i] += s_hist[idx][i] * diff
+          r[i] += s_ring.unsafe_get(off + i) * diff
         }
       }
     }
-    let p = Array::makei(n, fn(i) { if active[i] { 0.0 } else { -r[i] } })
-    if vec_dot(g, p) >= 0.0 {
+    let mut gp = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let pi = if active[i] { 0.0 } else { -r[i] }
+      p[i] = pi
+      gp += g[i] * pi
+    }
+    if gp >= 0.0 {
       for i = 0; i < n; i = i + 1 {
         p[i] = if active[i] { 0.0 } else { -g[i] }
       }
     }
     // Projected backtracking line search
     let mut step = 1.0
-    let mut x_next = x.copy()
     let mut fx_next = fx
     let mut accepted = false
     for _ls = 0; _ls < 40; _ls = _ls + 1 {
-      let trial = Array::makei(n, fn(i) { x[i] + step * p[i] })
-      x_next = project_bounds(trial, bounds)
-      let d_actual = Array::makei(n, fn(i) { x_next[i] - x[i] })
-      let gd = vec_dot(g, d_actual)
+      let mut gd = 0.0
+      for i = 0; i < n; i = i + 1 {
+        let mut v = x[i] + step * p[i]
+        if has_lo[i] && v < lo_val[i] {
+          v = lo_val[i]
+        }
+        if has_hi[i] && v > hi_val[i] {
+          v = hi_val[i]
+        }
+        x_next[i] = v
+        gd += g[i] * (v - x[i])
+      }
       fx_next = f(x_next)
       n_fev += 1
       if @numeric.is_finite(fx_next) && fx_next <= fx + 1.0e-4 * gd {
@@ -684,20 +850,36 @@ pub fn l_bfgs_b(
       break
     }
     let g_next = grad_fn(x_next)
-    let s = Array::makei(n, fn(i) { x_next[i] - x[i] })
-    let y = Array::makei(n, fn(i) { g_next[i] - g[i] })
-    let sy = vec_dot(s, y)
-    if sy > 1.0e-14 * vec_norm(s) * vec_norm(y) {
-      if s_hist.length() == m {
-        ignore(s_hist.remove(0))
-        ignore(y_hist.remove(0))
-        ignore(rho_hist.remove(0))
-      }
-      s_hist.push(s)
-      y_hist.push(y)
-      rho_hist.push(1.0 / sy)
+    let mut sy = 0.0
+    let mut ss = 0.0
+    let mut yy = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let si = x_next[i] - x[i]
+      let yi = g_next[i] - g[i]
+      sy += si * yi
+      ss += si * si
+      yy += yi * yi
     }
+    if sy > 1.0e-14 * (ss * yy).sqrt() {
+      let write_slot = if count < m_cap {
+        let sl = (head + count) % m_cap
+        count += 1
+        sl
+      } else {
+        let sl = head
+        head = (head + 1) % m_cap
+        sl
+      }
+      let off = write_slot * n
+      for i = 0; i < n; i = i + 1 {
+        s_ring.unsafe_set(off + i, x_next[i] - x[i])
+        y_ring.unsafe_set(off + i, g_next[i] - g[i])
+      }
+      rho_ring[write_slot] = 1.0 / sy
+    }
+    let tmp = x
     x = x_next
+    x_next = tmp
     fx = fx_next
     g = g_next
   }
@@ -1316,22 +1498,48 @@ pub fn trust_region_reflective(
   let mut grad_norm = 0.0
   let mut cos_grad = 0.0
 
+  // Reusable flat workspace buffers for row-streamed J^T W J and in-place n x n Cholesky solve
+  let a_raw = FixedArray::make(n * n, 0.0)
+  let l_work = FixedArray::make(n * n, 0.0)
+  let y_work = FixedArray::make(n, 0.0)
+  let g = Array::make(n, 0.0)
+  let g_s = FixedArray::make(n, 0.0)
+  let a_s_g = FixedArray::make(n, 0.0)
+  let p_u_s = FixedArray::make(n, 0.0)
+  let p_gn_s = FixedArray::make(n, 0.0)
+  let p_s = FixedArray::make(n, 0.0)
+  let p_act = Array::make(n, 0.0)
+  let free_idx = FixedArray::make(n, 0)
+
   while iter < max_iter {
-    let a = @matrix.Matrix::zeros(n, n)
-    let g = Array::make(n, 0.0)
+    // Row-streamed accumulation of A = J^T W J and g = J^T W r
+    for idx = 0; idx < n * n; idx = idx + 1 {
+      a_raw.unsafe_set(idx, 0.0)
+    }
     for col = 0; col < n; col = col + 1 {
-      let mut gv = 0.0
-      for i = 0; i < m; i = i + 1 {
-        gv += j_mat.unsafe_get(i, col) * weights[i] * r[i]
-      }
-      g[col] = gv
-      for col2 = col; col2 < n; col2 = col2 + 1 {
-        let mut s = 0.0
-        for i = 0; i < m; i = i + 1 {
-          s += j_mat.unsafe_get(i, col) * weights[i] * j_mat.unsafe_get(i, col2)
+      g.unsafe_set(col, 0.0)
+    }
+    let j_raw = j_mat.raw_data()
+    for i = 0; i < m; i = i + 1 {
+      let wi = weights.unsafe_get(i)
+      let wr = wi * r.unsafe_get(i)
+      let row_off = i * n
+      for col = 0; col < n; col = col + 1 {
+        let jic = j_raw.unsafe_get(row_off + col)
+        g.unsafe_set(col, g.unsafe_get(col) + jic * wr)
+        let wj = wi * jic
+        let a_row = col * n
+        for col2 = col; col2 < n; col2 = col2 + 1 {
+          a_raw.unsafe_set(
+            a_row + col2,
+            a_raw.unsafe_get(a_row + col2) + wj * j_raw.unsafe_get(row_off + col2),
+          )
         }
-        a.unsafe_set(col, col2, s)
-        a.unsafe_set(col2, col, s)
+      }
+    }
+    for col = 0; col < n; col = col + 1 {
+      for col2 = col + 1; col2 < n; col2 = col2 + 1 {
+        a_raw.unsafe_set(col2 * n + col, a_raw.unsafe_get(col * n + col2))
       }
     }
     let pg = projected_gradient(x, g, bnd)
@@ -1352,66 +1560,187 @@ pub fn trust_region_reflective(
     let x_scaled_norm = scaled_vec_norm(x, scales)
     // Work in scaled coordinates u = x / scales so trust-region radius is scale-invariant:
     // g_s[k] = scales[k] * pg[k], A_s[i,j] = scales[i] * A[i,j] * scales[j]
-    let g_s = Array::makei(n, fn(k) { scales[k] * pg[k] })
-    let a_s_g = Array::make(n, 0.0)
+    let mut g_sq = 0.0
+    for k = 0; k < n; k = k + 1 {
+      let gsk = scales.unsafe_get(k) * pg.unsafe_get(k)
+      g_s.unsafe_set(k, gsk)
+      g_sq += gsk * gsk
+    }
+    let mut gag = 0.0
     for i = 0; i < n; i = i + 1 {
-      let si = scales[i]
+      let si = scales.unsafe_get(i)
+      let row = i * n
       let mut s = 0.0
       for j = 0; j < n; j = j + 1 {
-        s += a.unsafe_get(i, j) * (scales[j] * g_s[j])
+        s += a_raw.unsafe_get(row + j) * (scales.unsafe_get(j) * g_s.unsafe_get(j))
       }
-      a_s_g[i] = si * s
+      let asgi = si * s
+      a_s_g.unsafe_set(i, asgi)
+      gag += g_s.unsafe_get(i) * asgi
     }
-    let g_sq = vec_dot(g_s, g_s)
-    let gag = vec_dot(g_s, a_s_g)
     let tau_c = if gag > 0.0 {
       g_sq / gag
     } else {
       delta / @cmp.maximum(1.0e-300, g_sq.sqrt())
     }
-    let p_u_s = Array::makei(n, fn(k) { -tau_c * g_s[k] })
-    // Gauss-Newton step in scaled coordinates: (sqrt(W)*J*diag(scales)) * p_s = -sqrt(W)*r
-    let j_w = @matrix.Matrix::zeros(m, n)
-    let r_w = Array::make(m, 0.0)
-    for i = 0; i < m; i = i + 1 {
-      let sw = weights[i].sqrt()
-      r_w[i] = -sw * r[i]
-      for col = 0; col < n; col = col + 1 {
-        if pg[col] == 0.0 && g[col] != 0.0 {
-          j_w.unsafe_set(i, col, 0.0)
-        } else {
-          j_w.unsafe_set(i, col, sw * j_mat.unsafe_get(i, col) * scales[col])
+    let mut pu_sq = 0.0
+    for k = 0; k < n; k = k + 1 {
+      let puk = -tau_c * g_s.unsafe_get(k)
+      p_u_s.unsafe_set(k, puk)
+      pu_sq += puk * puk
+    }
+    let pu_norm = pu_sq.sqrt()
+    // Fast O(n^3 / 6) in-place Cholesky Gauss-Newton solve on D * A_free * D * p_gn_s = -g_s
+    // (avoids full m x n SVD unless singular/ill-conditioned)
+    let mut n_free = 0
+    for col = 0; col < n; col = col + 1 {
+      p_gn_s.unsafe_set(col, 0.0)
+      if !(pg.unsafe_get(col) == 0.0 && g.unsafe_get(col) != 0.0) {
+        free_idx.unsafe_set(n_free, col)
+        n_free += 1
+      }
+    }
+    let mut chol_ok = n_free > 0
+    if chol_ok {
+      let mut max_diag = 0.0
+      for ii = 0; ii < n_free; ii = ii + 1 {
+        let ci = free_idx.unsafe_get(ii)
+        let si = scales.unsafe_get(ci)
+        let d = si * si * a_raw.unsafe_get(ci * n + ci)
+        if d > max_diag {
+          max_diag = d
+        }
+      }
+      if max_diag <= 0.0 || !@numeric.is_finite(max_diag) {
+        chol_ok = false
+      } else {
+        let piv_floor = @cmp.maximum(1.0e-12 * max_diag, 1.0e-300)
+        for ii = 0; ii < n_free; ii = ii + 1 {
+          let ci = free_idx.unsafe_get(ii)
+          let si = scales.unsafe_get(ci)
+          let ri = ii * n_free
+          for jj = 0; jj <= ii; jj = jj + 1 {
+            let cj = free_idx.unsafe_get(jj)
+            let rj = jj * n_free
+            let mut s = si * scales.unsafe_get(cj) * a_raw.unsafe_get(ci * n + cj)
+            for kk = 0; kk < jj; kk = kk + 1 {
+              s -= l_work.unsafe_get(ri + kk) * l_work.unsafe_get(rj + kk)
+            }
+            if ii == jj {
+              if s <= piv_floor || !@numeric.is_finite(s) {
+                chol_ok = false
+                break
+              }
+              l_work.unsafe_set(ri + ii, s.sqrt())
+            } else {
+              l_work.unsafe_set(ri + jj, s / l_work.unsafe_get(rj + jj))
+            }
+          }
+          if !chol_ok {
+            break
+          }
+        }
+      }
+      if chol_ok {
+        for ii = 0; ii < n_free; ii = ii + 1 {
+          let ci = free_idx.unsafe_get(ii)
+          let ri = ii * n_free
+          let mut s = -g_s.unsafe_get(ci)
+          for jj = 0; jj < ii; jj = jj + 1 {
+            s -= l_work.unsafe_get(ri + jj) * y_work.unsafe_get(jj)
+          }
+          y_work.unsafe_set(ii, s / l_work.unsafe_get(ri + ii))
+        }
+        for ii = n_free - 1; ii >= 0; ii = ii - 1 {
+          let mut s = y_work.unsafe_get(ii)
+          for jj = ii + 1; jj < n_free; jj = jj + 1 {
+            s -= l_work.unsafe_get(jj * n_free + ii) * y_work.unsafe_get(jj)
+          }
+          let sol_i = s / l_work.unsafe_get(ii * n_free + ii)
+          y_work.unsafe_set(ii, sol_i)
+          p_gn_s.unsafe_set(free_idx.unsafe_get(ii), sol_i)
         }
       }
     }
-    let p_gn_s = @linalg.lstsq(j_w, r_w).x
+    if !chol_ok && n_free > 0 {
+      // Fallback to SVD least squares only if scaled normal equations are singular/ill-conditioned
+      let j_w = @matrix.Matrix::zeros(m, n)
+      let jw_raw = j_w.raw_data()
+      let r_w = Array::make(m, 0.0)
+      for i = 0; i < m; i = i + 1 {
+        let sw = weights.unsafe_get(i).sqrt()
+        r_w[i] = -sw * r.unsafe_get(i)
+        let roff = i * n
+        for col = 0; col < n; col = col + 1 {
+          if pg.unsafe_get(col) == 0.0 && g.unsafe_get(col) != 0.0 {
+            jw_raw.unsafe_set(roff + col, 0.0)
+          } else {
+            jw_raw.unsafe_set(
+              roff + col,
+              sw * j_raw.unsafe_get(roff + col) * scales.unsafe_get(col),
+            )
+          }
+        }
+      }
+      let svd_sol = @linalg.lstsq(j_w, r_w).x
+      for col = 0; col < n; col = col + 1 {
+        p_gn_s.unsafe_set(col, svd_sol.unsafe_get(col))
+      }
+    }
+    let mut pgn_sq = 0.0
+    for k = 0; k < n; k = k + 1 {
+      let v = p_gn_s.unsafe_get(k)
+      pgn_sq += v * v
+    }
+    let pgn_norm = pgn_sq.sqrt()
     // Dogleg combination inside trust region of radius delta (in scaled coordinates)
     let mut accepted = false
     for sub = 0; sub < 25; sub = sub + 1 {
-      let p_s = if vec_norm(p_gn_s) <= delta {
-        p_gn_s
-      } else if vec_norm(p_u_s) >= delta {
-        let sc = delta / @cmp.maximum(1.0e-300, vec_norm(p_u_s))
-        Array::makei(n, fn(k) { sc * p_u_s[k] })
+      if pgn_norm <= delta {
+        for k = 0; k < n; k = k + 1 {
+          p_s.unsafe_set(k, p_gn_s.unsafe_get(k))
+        }
+      } else if pu_norm >= delta {
+        let sc = delta / @cmp.maximum(1.0e-300, pu_norm)
+        for k = 0; k < n; k = k + 1 {
+          p_s.unsafe_set(k, sc * p_u_s.unsafe_get(k))
+        }
       } else {
         // Solve ||p_u_s + tau*(p_gn_s - p_u_s)||^2 = delta^2 for tau in [0, 1]
-        let diff = Array::makei(n, fn(k) { p_gn_s[k] - p_u_s[k] })
-        let qa = vec_dot(diff, diff)
-        let qb = 2.0 * vec_dot(p_u_s, diff)
-        let qc = vec_dot(p_u_s, p_u_s) - delta * delta
+        let mut qa = 0.0
+        let mut qb = 0.0
+        for k = 0; k < n; k = k + 1 {
+          let puk = p_u_s.unsafe_get(k)
+          let dk = p_gn_s.unsafe_get(k) - puk
+          qa += dk * dk
+          qb += 2.0 * puk * dk
+        }
+        let qc = pu_sq - delta * delta
         let disc = @cmp.maximum(0.0, qb * qb - 4.0 * qa * qc)
         let tau = if qa > 0.0 {
           @numeric.clamp((-qb + disc.sqrt()) / (2.0 * qa), 0.0, 1.0)
         } else {
           0.0
         }
-        Array::makei(n, fn(k) { p_u_s[k] + tau * diff[k] })
+        for k = 0; k < n; k = k + 1 {
+          let puk = p_u_s.unsafe_get(k)
+          p_s.unsafe_set(k, puk + tau * (p_gn_s.unsafe_get(k) - puk))
+        }
       }
-      let cand = project_bounds(
-        Array::makei(n, fn(k) { x[k] + p_s[k] * scales[k] }),
-        bnd,
-      )
-      let p_act = Array::makei(n, fn(k) { cand[k] - x[k] })
+      let cand = Array::make(n, 0.0)
+      for k = 0; k < n; k = k + 1 {
+        let mut v = x.unsafe_get(k) + p_s.unsafe_get(k) * scales.unsafe_get(k)
+        match bnd.lower[k] {
+          Some(lo) => if v < lo { v = lo }
+          None => ()
+        }
+        match bnd.upper[k] {
+          Some(hi) => if v > hi { v = hi }
+          None => ()
+        }
+        cand[k] = v
+        p_act[k] = v - x.unsafe_get(k)
+      }
       let p_norm = scaled_vec_norm(p_act, scales)
       if p_norm <= xtol * (xtol + x_scaled_norm) {
         if sub == 0 {
@@ -1429,8 +1758,19 @@ pub fn trust_region_reflective(
       }
       n_fev += 1
       let (cost_cand, w_cand) = compute_cost_and_weights(r_cand, loss)
-      let ap = a.mat_vec(p_act)
-      let pred = -(vec_dot(g, p_act) + 0.5 * vec_dot(p_act, ap))
+      let mut gp = 0.0
+      let mut pap = 0.0
+      for row = 0; row < n; row = row + 1 {
+        let pr = p_act.unsafe_get(row)
+        gp += g.unsafe_get(row) * pr
+        let r_off = row * n
+        let mut s = 0.0
+        for col = 0; col < n; col = col + 1 {
+          s += a_raw.unsafe_get(r_off + col) * p_act.unsafe_get(col)
+        }
+        pap += pr * s
+      }
+      let pred = -(gp + 0.5 * pap)
       let act = cost - cost_cand
       let rho = if pred > 0.0 { act / pred } else { -1.0 }
       if rho < 0.25 {
@@ -1550,63 +1890,94 @@ pub fn linprog(
   }
   let total_vars = n + m_ub + n_art
   let cols = total_vars + 1 // last col is RHS
-  // Tableau has m + 1 rows (last row is objective)
-  let tab = Array::makei(m + 1, fn(_) { Array::make(cols, 0.0) })
-  let basis = Array::make(m, 0)
+  // Flat contiguous tableau: (m + 1) * cols (last row m is objective)
+  let tab = FixedArray::make((m + 1) * cols, 0.0)
+  let basis = FixedArray::make(m, 0)
+  let nz_cols = FixedArray::make(cols, 0)
   for i = 0; i < m_ub; i = i + 1 {
     let sgn = row_signs[i]
+    let roff = i * cols
     for j = 0; j < n; j = j + 1 {
-      tab[i][j] = sgn * a_ub.unsafe_get(i, j)
+      tab.unsafe_set(roff + j, sgn * a_ub.unsafe_get(i, j))
     }
-    tab[i][n + i] = sgn // slack
+    tab.unsafe_set(roff + n + i, sgn) // slack
     if art_for_row[i] >= 0 {
       let acol = n + m_ub + art_for_row[i]
-      tab[i][acol] = 1.0
-      basis[i] = acol
+      tab.unsafe_set(roff + acol, 1.0)
+      basis.unsafe_set(i, acol)
     } else {
-      basis[i] = n + i
+      basis.unsafe_set(i, n + i)
     }
-    tab[i][total_vars] = rhs[i]
+    tab.unsafe_set(roff + total_vars, rhs[i])
   }
   for i = 0; i < m_eq; i = i + 1 {
     let r = m_ub + i
     let sgn = row_signs[r]
+    let roff = r * cols
     for j = 0; j < n; j = j + 1 {
-      tab[r][j] = sgn * eq_mat.unsafe_get(i, j)
+      tab.unsafe_set(roff + j, sgn * eq_mat.unsafe_get(i, j))
     }
     let acol = n + m_ub + art_for_row[r]
-    tab[r][acol] = 1.0
-    basis[r] = acol
-    tab[r][total_vars] = rhs[r]
+    tab.unsafe_set(roff + acol, 1.0)
+    basis.unsafe_set(r, acol)
+    tab.unsafe_set(roff + total_vars, rhs[r])
   }
 
   let pivot_fn = fn(p_row : Int, p_col : Int) {
-    let piv = tab[p_row][p_col]
+    let prow_off = p_row * cols
+    let inv_piv = 1.0 / tab.unsafe_get(prow_off + p_col)
+    let mut n_nz = 0
     for j = 0; j < cols; j = j + 1 {
-      tab[p_row][j] /= piv
+      let v = tab.unsafe_get(prow_off + j)
+      if v != 0.0 {
+        let scaled = v * inv_piv
+        tab.unsafe_set(prow_off + j, scaled)
+        nz_cols.unsafe_set(n_nz, j)
+        n_nz += 1
+      }
     }
+    tab.unsafe_set(prow_off + p_col, 1.0)
     for i = 0; i <= m; i = i + 1 {
       if i != p_row {
-        let factor = tab[i][p_col]
+        let i_off = i * cols
+        let factor = tab.unsafe_get(i_off + p_col)
         if factor != 0.0 {
-          for j = 0; j < cols; j = j + 1 {
-            tab[i][j] -= factor * tab[p_row][j]
+          for k = 0; k < n_nz; k = k + 1 {
+            let j = nz_cols.unsafe_get(k)
+            tab.unsafe_set(
+              i_off + j,
+              tab.unsafe_get(i_off + j) - factor * tab.unsafe_get(prow_off + j),
+            )
           }
+          tab.unsafe_set(i_off + p_col, 0.0)
         }
       }
     }
-    basis[p_row] = p_col
+    basis.unsafe_set(p_row, p_col)
   }
 
+  let obj_off = m * cols
   let run_simplex = fn(active_vars : Int, budget : Int) -> (Int, TerminationReason) {
     let mut it = 0
+    let mut degen_streak = 0
     while it < budget {
-      // Bland's rule: choose smallest entering index with reduced cost < -eps
+      // Dantzig's most-negative reduced-cost pricing; switch to Bland's rule after 10 degenerate pivots
       let mut enter = -1
-      for j = 0; j < active_vars; j = j + 1 {
-        if tab[m][j] < -1.0e-11 {
-          enter = j
-          break
+      if degen_streak >= 10 {
+        for j = 0; j < active_vars; j = j + 1 {
+          if tab.unsafe_get(obj_off + j) < -1.0e-11 {
+            enter = j
+            break
+          }
+        }
+      } else {
+        let mut best_rc = -1.0e-11
+        for j = 0; j < active_vars; j = j + 1 {
+          let rc = tab.unsafe_get(obj_off + j)
+          if rc < best_rc {
+            best_rc = rc
+            enter = j
+          }
         }
       }
       if enter < 0 {
@@ -1616,12 +1987,13 @@ pub fn linprog(
       let mut leave = -1
       let mut best_ratio = 1.0e300
       for i = 0; i < m; i = i + 1 {
-        let a_ie = tab[i][enter]
+        let i_off = i * cols
+        let a_ie = tab.unsafe_get(i_off + enter)
         if a_ie > 1.0e-12 {
-          let ratio = tab[i][total_vars] / a_ie
+          let ratio = tab.unsafe_get(i_off + total_vars) / a_ie
           if ratio < best_ratio - 1.0e-12 ||
             ((ratio - best_ratio).abs() <= 1.0e-12 &&
-              (leave < 0 || basis[i] < basis[leave])) {
+              (leave < 0 || basis.unsafe_get(i) < basis.unsafe_get(leave))) {
             best_ratio = ratio
             leave = i
           }
@@ -1629,6 +2001,11 @@ pub fn linprog(
       }
       if leave < 0 {
         return (it, TerminationReason::Unbounded)
+      }
+      if best_ratio <= 1.0e-12 {
+        degen_streak += 1
+      } else {
+        degen_streak = 0
       }
       pivot_fn(leave, enter)
       it += 1
@@ -1640,23 +2017,27 @@ pub fn linprog(
   // Phase 1: minimize sum of artificial variables if any exist
   if n_art > 0 {
     for j = 0; j < cols; j = j + 1 {
-      tab[m][j] = 0.0
+      tab.unsafe_set(obj_off + j, 0.0)
     }
     for a_idx = 0; a_idx < n_art; a_idx = a_idx + 1 {
-      tab[m][n + m_ub + a_idx] = 1.0
+      tab.unsafe_set(obj_off + n + m_ub + a_idx, 1.0)
     }
     // Eliminate basic artificials from objective row
     for i = 0; i < m; i = i + 1 {
-      if basis[i] >= n + m_ub {
+      if basis.unsafe_get(i) >= n + m_ub {
+        let i_off = i * cols
         for j = 0; j < cols; j = j + 1 {
-          tab[m][j] -= tab[i][j]
+          tab.unsafe_set(
+            obj_off + j,
+            tab.unsafe_get(obj_off + j) - tab.unsafe_get(i_off + j),
+          )
         }
       }
     }
     let (it1, st1) = run_simplex(total_vars, max_iter)
     total_iter += it1
     // Note: tab[m][total_vars] holds -obj_value
-    let phase1_obj = -tab[m][total_vars]
+    let phase1_obj = -tab.unsafe_get(obj_off + total_vars)
     if st1 != TerminationReason::Optimal || phase1_obj > 1.0e-7 {
       return {
         x: Array::make(n, 0.0),
@@ -1671,9 +2052,10 @@ pub fn linprog(
     }
     // Drive any degenerate zero-valued artificials out of basis
     for i = 0; i < m; i = i + 1 {
-      if basis[i] >= n + m_ub {
+      if basis.unsafe_get(i) >= n + m_ub {
+        let i_off = i * cols
         for j = 0; j < n + m_ub; j = j + 1 {
-          if tab[i][j].abs() > 1.0e-10 {
+          if tab.unsafe_get(i_off + j).abs() > 1.0e-10 {
             pivot_fn(i, j)
             break
           }
@@ -1683,18 +2065,22 @@ pub fn linprog(
   }
   // Phase 2: original objective c^T * x
   for j = 0; j < cols; j = j + 1 {
-    tab[m][j] = 0.0
+    tab.unsafe_set(obj_off + j, 0.0)
   }
   for j = 0; j < n; j = j + 1 {
-    tab[m][j] = c[j]
+    tab.unsafe_set(obj_off + j, c[j])
   }
   for i = 0; i < m; i = i + 1 {
-    let bcol = basis[i]
+    let bcol = basis.unsafe_get(i)
     if bcol < n {
-      let cb = tab[m][bcol]
+      let cb = tab.unsafe_get(obj_off + bcol)
       if cb != 0.0 {
+        let i_off = i * cols
         for j = 0; j < cols; j = j + 1 {
-          tab[m][j] -= cb * tab[i][j]
+          tab.unsafe_set(
+            obj_off + j,
+            tab.unsafe_get(obj_off + j) - cb * tab.unsafe_get(i_off + j),
+          )
         }
       }
     }
@@ -1703,8 +2089,9 @@ pub fn linprog(
   total_iter += it2
   let x = Array::make(n, 0.0)
   for i = 0; i < m; i = i + 1 {
-    if basis[i] < n {
-      x[basis[i]] = @cmp.maximum(0.0, tab[i][total_vars])
+    let bcol = basis.unsafe_get(i)
+    if bcol < n {
+      x[bcol] = @cmp.maximum(0.0, tab.unsafe_get(i * cols + total_vars))
     }
   }
   let fun = vec_dot(c, x)
@@ -1864,33 +2251,227 @@ pub fn quadprog(
         }
       }
   }
-  // Initialize working set with active inequalities at x
+  // Pre-factor H = L * L^T once for fast Schur-complement equality-QP solves (fallback to KKT if indefinite)
+  let h_raw = h.raw_data()
+  let h_chol = FixedArray::make(n * n, 0.0)
+  let mut h_spd = n > 0
+  if h_spd {
+    let mut max_diag = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let d = h_raw.unsafe_get(i * n + i)
+      if d > max_diag {
+        max_diag = d
+      }
+    }
+    if max_diag <= 0.0 || !@numeric.is_finite(max_diag) {
+      h_spd = false
+    } else {
+      let piv_floor = @cmp.maximum(1.0e-12 * max_diag, 1.0e-300)
+      for i = 0; i < n; i = i + 1 {
+        let ri = i * n
+        for j = 0; j <= i; j = j + 1 {
+          let rj = j * n
+          let mut s = 0.5 * (h_raw.unsafe_get(ri + j) + h_raw.unsafe_get(rj + i))
+          for k = 0; k < j; k = k + 1 {
+            s -= h_chol.unsafe_get(ri + k) * h_chol.unsafe_get(rj + k)
+          }
+          if i == j {
+            if s <= piv_floor || !@numeric.is_finite(s) {
+              h_spd = false
+              break
+            }
+            h_chol.unsafe_set(ri + i, s.sqrt())
+          } else {
+            h_chol.unsafe_set(ri + j, s / h_chol.unsafe_get(rj + j))
+          }
+        }
+        if !h_spd {
+          break
+        }
+      }
+    }
+  }
+  let chol_solve_h = fn(rhs_v : Array[Double]) -> FixedArray[Double] {
+    let y = FixedArray::make(n, 0.0)
+    for i = 0; i < n; i = i + 1 {
+      let ri = i * n
+      let mut s = rhs_v[i]
+      for j = 0; j < i; j = j + 1 {
+        s -= h_chol.unsafe_get(ri + j) * y.unsafe_get(j)
+      }
+      y.unsafe_set(i, s / h_chol.unsafe_get(ri + i))
+    }
+    let sol = FixedArray::make(n, 0.0)
+    for i = n - 1; i >= 0; i = i - 1 {
+      let mut s = y.unsafe_get(i)
+      for j = i + 1; j < n; j = j + 1 {
+        s -= h_chol.unsafe_get(j * n + i) * sol.unsafe_get(j)
+      }
+      sol.unsafe_set(i, s / h_chol.unsafe_get(i * n + i))
+    }
+    sol
+  }
+  // Precompute H^{-1} * a_i for every equality and inequality row when H is SPD
+  let hinv_eq : Array[FixedArray[Double]] = if h_spd {
+    Array::makei(m_eq, fn(i) { chol_solve_h(eq_rows[i]) })
+  } else {
+    []
+  }
+  let hinv_ineq : Array[FixedArray[Double]] = if h_spd {
+    Array::makei(m_ineq, fn(i) { chol_solve_h(ineq_rows[i]) })
+  } else {
+    []
+  }
+  // Initialize working set with active inequalities at x + O(1) boolean mask
   let working : Array[Int] = []
+  let in_working = FixedArray::make(m_ineq, false)
   for i = 0; i < m_ineq; i = i + 1 {
     if (vec_dot(ineq_rows[i], x) - ineq_vals[i]).abs() <= 1.0e-9 {
       working.push(i)
+      in_working.unsafe_set(i, true)
     }
   }
   let mut iter = 0
   let mut converged = false
   let mut status = TerminationReason::MaxIterations
+  let g = Array::make(n, 0.0)
   while iter < max_iter {
     iter += 1
     // Gradient at x: g = H*x + c
-    let hx = h.mat_vec(x)
-    let g = Array::makei(n, fn(i) { hx[i] + c[i] })
-    // Build active constraint matrix for subproblem: A_w * p = 0
-    let w_rows : Array[Array[Double]] = []
-    let w_rhs : Array[Double] = []
-    for i = 0; i < m_eq; i = i + 1 {
-      w_rows.push(eq_rows[i])
-      w_rhs.push(eq_vals[i] - vec_dot(eq_rows[i], x))
+    for i = 0; i < n; i = i + 1 {
+      let ri = i * n
+      let mut s = c[i]
+      for j = 0; j < n; j = j + 1 {
+        s += h_raw.unsafe_get(ri + j) * x[j]
+      }
+      g[i] = s
     }
-    for idx in working {
-      w_rows.push(ineq_rows[idx])
-      w_rhs.push(ineq_vals[idx] - vec_dot(ineq_rows[idx], x))
+    let mw = m_eq + working.length()
+    // Try fast Schur-complement solve using pre-factored H = L L^T
+    let mut solved_fast = false
+    let mut p : Array[Double] = []
+    let mut lam : Array[Double] = []
+    if h_spd {
+      let neg_g = Array::makei(n, fn(i) { -g[i] })
+      let p0 = chol_solve_h(neg_g)
+      if mw == 0 {
+        p = Array::makei(n, fn(i) { p0.unsafe_get(i) })
+        lam = []
+        solved_fast = true
+      } else {
+        // Schur complement S = A_w * H^{-1} * A_w^T (mw x mw SPD when active rows independent)
+        let s_mat = FixedArray::make(mw * mw, 0.0)
+        let s_rhs = FixedArray::make(mw, 0.0)
+        let s_chol = FixedArray::make(mw * mw, 0.0)
+        for r = 0; r < mw; r = r + 1 {
+          let a_r = if r < m_eq { eq_rows[r] } else { ineq_rows[working[r - m_eq]] }
+          let b_r = if r < m_eq {
+            eq_vals[r] - vec_dot(a_r, x)
+          } else {
+            ineq_vals[working[r - m_eq]] - vec_dot(a_r, x)
+          }
+          let mut ap0 = 0.0
+          for j = 0; j < n; j = j + 1 {
+            ap0 += a_r[j] * p0.unsafe_get(j)
+          }
+          // A_w (p0 - H^{-1} A_w^T lam) = b => S lam = A_w p0 - b
+          s_rhs.unsafe_set(r, ap0 - b_r)
+          for cc = 0; cc <= r; cc = cc + 1 {
+            let v_c = if cc < m_eq {
+              hinv_eq[cc]
+            } else {
+              hinv_ineq[working[cc - m_eq]]
+            }
+            let mut dot_rc = 0.0
+            for j = 0; j < n; j = j + 1 {
+              dot_rc += a_r[j] * v_c.unsafe_get(j)
+            }
+            s_mat.unsafe_set(r * mw + cc, dot_rc)
+            s_mat.unsafe_set(cc * mw + r, dot_rc)
+          }
+        }
+        let mut s_ok = true
+        let mut s_max_d = 0.0
+        for r = 0; r < mw; r = r + 1 {
+          let d = s_mat.unsafe_get(r * mw + r)
+          if d > s_max_d { s_max_d = d }
+        }
+        if s_max_d <= 0.0 || !@numeric.is_finite(s_max_d) {
+          s_ok = false
+        } else {
+          let s_floor = @cmp.maximum(1.0e-12 * s_max_d, 1.0e-300)
+          for r = 0; r < mw; r = r + 1 {
+            let rr = r * mw
+            for cc = 0; cc <= r; cc = cc + 1 {
+              let rc = cc * mw
+              let mut s = s_mat.unsafe_get(rr + cc)
+              for k = 0; k < cc; k = k + 1 {
+                s -= s_chol.unsafe_get(rr + k) * s_chol.unsafe_get(rc + k)
+              }
+              if r == cc {
+                if s <= s_floor || !@numeric.is_finite(s) {
+                  s_ok = false
+                  break
+                }
+                s_chol.unsafe_set(rr + r, s.sqrt())
+              } else {
+                s_chol.unsafe_set(rr + cc, s / s_chol.unsafe_get(rc + cc))
+              }
+            }
+            if !s_ok { break }
+          }
+        }
+        if s_ok {
+          let sy = FixedArray::make(mw, 0.0)
+          for r = 0; r < mw; r = r + 1 {
+            let rr = r * mw
+            let mut s = s_rhs.unsafe_get(r)
+            for k = 0; k < r; k = k + 1 {
+              s -= s_chol.unsafe_get(rr + k) * sy.unsafe_get(k)
+            }
+            sy.unsafe_set(r, s / s_chol.unsafe_get(rr + r))
+          }
+          lam = Array::make(mw, 0.0)
+          for r = mw - 1; r >= 0; r = r - 1 {
+            let mut s = sy.unsafe_get(r)
+            for k = r + 1; k < mw; k = k + 1 {
+              s -= s_chol.unsafe_get(k * mw + r) * lam[k]
+            }
+            lam[r] = s / s_chol.unsafe_get(r * mw + r)
+          }
+          p = Array::makei(n, fn(j) { p0.unsafe_get(j) })
+          for r = 0; r < mw; r = r + 1 {
+            let lr = lam[r]
+            if lr != 0.0 {
+              let v_r = if r < m_eq {
+                hinv_eq[r]
+              } else {
+                hinv_ineq[working[r - m_eq]]
+              }
+              for j = 0; j < n; j = j + 1 {
+                p[j] -= lr * v_r.unsafe_get(j)
+              }
+            }
+          }
+          solved_fast = true
+        }
+      }
     }
-    let (p, lam) = solve_eq_qp(h, g, w_rows, w_rhs)
+    if !solved_fast {
+      let w_rows : Array[Array[Double]] = []
+      let w_rhs : Array[Double] = []
+      for i = 0; i < m_eq; i = i + 1 {
+        w_rows.push(eq_rows[i])
+        w_rhs.push(eq_vals[i] - vec_dot(eq_rows[i], x))
+      }
+      for idx in working {
+        w_rows.push(ineq_rows[idx])
+        w_rhs.push(ineq_vals[idx] - vec_dot(ineq_rows[idx], x))
+      }
+      let (p_kkt, lam_kkt) = solve_eq_qp(h, g, w_rows, w_rhs)
+      p = p_kkt
+      lam = lam_kkt
+    }
     if vec_norm(p) <= 1.0e-11 {
       // Check Lagrange multipliers of inequality constraints (must be >= 0 for A_ineq*x <= b_ineq)
       let mut min_lam = 0.0
@@ -1907,21 +2488,15 @@ pub fn quadprog(
         status = TerminationReason::Optimal
         break
       } else {
-        ignore(working.remove(drop_pos))
+        let dropped_i = working.remove(drop_pos)
+        in_working.unsafe_set(dropped_i, false)
       }
     } else {
-      // Line search to nearest blocking inequality constraint
+      // Line search to nearest blocking inequality constraint with O(1) working-mask check
       let mut alpha = 1.0
       let mut block_idx = -1
       for i = 0; i < m_ineq; i = i + 1 {
-        let mut in_w = false
-        for w in working {
-          if w == i {
-            in_w = true
-            break
-          }
-        }
-        if in_w {
+        if in_working.unsafe_get(i) {
           continue
         }
         let ap = vec_dot(ineq_rows[i], p)
@@ -1938,6 +2513,7 @@ pub fn quadprog(
       }
       if block_idx >= 0 {
         working.push(block_idx)
+        in_working.unsafe_set(block_idx, true)
       }
     }
   }

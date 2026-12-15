@@ -39,4 +39,11 @@ test "Multi-Objective Bayesian Optimization (2D EHVI and ParEGO) and hypervolume
   )
   assert_true(res_parego.pareto_x.length() >= 4)
   assert_true(res_parego.hypervolume > 0.9)
+
+  // 2D Pareto front sweep with duplicates and dominated points
+  let xs = [[0.0], [1.0], [2.0], [3.0], [4.0]]
+  let ys = [[1.0, 3.0], [1.0, 3.0], [2.0, 3.0], [2.0, 1.0], [3.0, 2.0]]
+  let (px, py) = @bayes.pareto_front(xs, ys)
+  assert_eq(px.length(), 3)
+  assert_eq(py, [[1.0, 3.0], [1.0, 3.0], [2.0, 1.0]])
 }

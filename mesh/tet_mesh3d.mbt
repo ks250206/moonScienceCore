@@ -75,7 +75,9 @@ pub fn TetMesh3D::box(
   let idx = fn(ix : Int, iy : Int, iz : Int) -> Int {
     (iz * py + iy) * px + ix
   }
-  let tets : Array[(Int, Int, Int, Int)] = []
+  let tets : Array[(Int, Int, Int, Int)] = Array(
+    capacity=nx * ny * nz * 6,
+  )
   for iz = 0; iz < nz; iz = iz + 1 {
     for iy = 0; iy < ny; iy = iy + 1 {
       for ix = 0; ix < nx; ix = ix + 1 {
@@ -87,23 +89,13 @@ pub fn TetMesh3D::box(
         let v101 = idx(ix + 1, iy, iz + 1)
         let v011 = idx(ix, iy + 1, iz + 1)
         let v111 = idx(ix + 1, iy + 1, iz + 1)
-        // 6 Kuhn tetrahedra (every permutation of (x, y, z) steps from v000 to v111),
-        // oriented with strictly positive volume
-        let raw = [
-          (v000, v100, v110, v111),
-          (v000, v110, v010, v111),
-          (v000, v010, v011, v111),
-          (v000, v011, v001, v111),
-          (v000, v001, v101, v111),
-          (v000, v101, v100, v111),
-        ]
-        for t in raw {
-          if signed_tet_vol(points[t.0], points[t.1], points[t.2], points[t.3]) < 0.0 {
-            tets.push((t.0, t.2, t.1, t.3))
-          } else {
-            tets.push(t)
-          }
-        }
+        // 6 pre-oriented Kuhn tetrahedra with strictly positive volume (+dx*dy*dz / 6)
+        tets.push((v000, v100, v110, v111))
+        tets.push((v000, v110, v010, v111))
+        tets.push((v000, v010, v011, v111))
+        tets.push((v000, v011, v001, v111))
+        tets.push((v000, v001, v101, v111))
+        tets.push((v000, v101, v100, v111))
       }
     }
   }
@@ -113,47 +105,102 @@ pub fn TetMesh3D::box(
 ///|
 /// Build an unstructured 3D tetrahedral mesh from scattered 3D points via
 /// `@spatial.delaunay_3d`, automatically tagging boundary nodes belonging to
-/// exterior triangular faces (faces incident to only 1 tetrahedron).
+/// exterior triangular faces (faces incident to only 1 tetrahedron) in O(T log T).
 pub fn TetMesh3D::from_points(
   points : Array[@vector.Vec3],
 ) -> TetMesh3D raise @numeric.NumericError {
   let n = points.length()
   let tets = @spatial.delaunay_3d(points)
   let boundary_nodes = Array::make(n, false)
-  // Collect canonical sorted face triples
-  let keys : Array[(Int, Int, Int)] = []
-  let canonical = fn(a : Int, b : Int, c : Int) -> (Int, Int, Int) {
-    let mut x = a
-    let mut y = b
-    let mut z = c
-    if x > y { let t = x; x = y; y = t }
-    if y > z { let t = y; y = z; z = t }
-    if x > y { let t = x; x = y; y = t }
-    (x, y, z)
+  let nt = tets.length()
+  if nt == 0 {
+    return { points: points.copy(), tets, boundary_nodes }
   }
-  for t in tets {
-    keys.push(canonical(t.0, t.1, t.2))
-    keys.push(canonical(t.0, t.1, t.3))
-    keys.push(canonical(t.0, t.2, t.3))
-    keys.push(canonical(t.1, t.2, t.3))
-  }
-  let nf = keys.length()
-  for i = 0; i < nf; i = i + 1 {
-    let ki = keys[i]
-    let mut count = 0
-    for j = 0; j < nf; j = j + 1 {
-      let kj = keys[j]
-      if ki.0 == kj.0 && ki.1 == kj.1 && ki.2 == kj.2 {
-        count += 1
-        if count > 1 {
+  if n < (1 << 21) {
+    // Pack canonical sorted face (a, b, c) into a single Int64 for zero-boxing O(T log T) sort
+    let nf = nt * 4
+    let keys = Array::make(nf, 0L)
+    let pack = fn(a : Int, b : Int, c : Int) -> Int64 {
+      let mut x = a
+      let mut y = b
+      let mut z = c
+      if x > y { let t = x; x = y; y = t }
+      if y > z { let t = y; y = z; z = t }
+      if x > y { let t = x; x = y; y = t }
+      (x.to_int64() << 42) | (y.to_int64() << 21) | z.to_int64()
+    }
+    for ti = 0; ti < nt; ti = ti + 1 {
+      let t = tets.unsafe_get(ti)
+      let base = ti * 4
+      keys.unsafe_set(base, pack(t.0, t.1, t.2))
+      keys.unsafe_set(base + 1, pack(t.0, t.1, t.3))
+      keys.unsafe_set(base + 2, pack(t.0, t.2, t.3))
+      keys.unsafe_set(base + 3, pack(t.1, t.2, t.3))
+    }
+    keys.sort()
+    let mask = (1L << 21) - 1L
+    let mut i = 0
+    while i < nf {
+      let k = keys.unsafe_get(i)
+      let mut j = i + 1
+      while j < nf && keys.unsafe_get(j) == k {
+        j += 1
+      }
+      if j - i == 1 {
+        let a = (k >> 42).to_int()
+        let b = ((k >> 21) & mask).to_int()
+        let c = (k & mask).to_int()
+        boundary_nodes.unsafe_set(a, true)
+        boundary_nodes.unsafe_set(b, true)
+        boundary_nodes.unsafe_set(c, true)
+      }
+      i = j
+    }
+  } else {
+    let keys : Array[(Int, Int, Int)] = Array(capacity=nt * 4)
+    let canonical = fn(a : Int, b : Int, c : Int) -> (Int, Int, Int) {
+      let mut x = a
+      let mut y = b
+      let mut z = c
+      if x > y { let t = x; x = y; y = t }
+      if y > z { let t = y; y = z; z = t }
+      if x > y { let t = x; x = y; y = t }
+      (x, y, z)
+    }
+    for t in tets {
+      keys.push(canonical(t.0, t.1, t.2))
+      keys.push(canonical(t.0, t.1, t.3))
+      keys.push(canonical(t.0, t.2, t.3))
+      keys.push(canonical(t.1, t.2, t.3))
+    }
+    keys.sort_by(fn(u, v) {
+      if u.0 != v.0 {
+        u.0 - v.0
+      } else if u.1 != v.1 {
+        u.1 - v.1
+      } else {
+        u.2 - v.2
+      }
+    })
+    let nf = keys.length()
+    let mut i = 0
+    while i < nf {
+      let ki = keys.unsafe_get(i)
+      let mut j = i + 1
+      while j < nf {
+        let kj = keys.unsafe_get(j)
+        if ki.0 == kj.0 && ki.1 == kj.1 && ki.2 == kj.2 {
+          j += 1
+        } else {
           break
         }
       }
-    }
-    if count == 1 {
-      boundary_nodes[ki.0] = true
-      boundary_nodes[ki.1] = true
-      boundary_nodes[ki.2] = true
+      if j - i == 1 {
+        boundary_nodes.unsafe_set(ki.0, true)
+        boundary_nodes.unsafe_set(ki.1, true)
+        boundary_nodes.unsafe_set(ki.2, true)
+      }
+      i = j
     }
   }
   { points: points.copy(), tets, boundary_nodes }
@@ -194,39 +241,80 @@ pub fn TetMesh3D::quality(self : TetMesh3D) -> TetQuality {
       n_tets: 0,
     }
   }
+  let pts = self.points
+  let tets = self.tets
+  let inv_2sqrt6 = 1.0 / (2.0 * (6.0 : Double).sqrt())
   let mut min_v = 1.0e300
   let mut max_v = 0.0
   let mut tot_v = 0.0
   let mut max_ar = 0.0
   for ti = 0; ti < nt; ti = ti + 1 {
-    let t = self.tets[ti]
-    let p0 = self.points[t.0]
-    let p1 = self.points[t.1]
-    let p2 = self.points[t.2]
-    let p3 = self.points[t.3]
-    let v = signed_tet_vol(p0, p1, p2, p3).abs()
+    let t = tets.unsafe_get(ti)
+    let p0 = pts.unsafe_get(t.0)
+    let p1 = pts.unsafe_get(t.1)
+    let p2 = pts.unsafe_get(t.2)
+    let p3 = pts.unsafe_get(t.3)
+    // Edge vectors from p0
+    let e1x = p1.x - p0.x
+    let e1y = p1.y - p0.y
+    let e1z = p1.z - p0.z
+    let e2x = p2.x - p0.x
+    let e2y = p2.y - p0.y
+    let e2z = p2.z - p0.z
+    let e3x = p3.x - p0.x
+    let e3y = p3.y - p0.y
+    let e3z = p3.z - p0.z
+    // Cross products c12 = e1 x e2, c13 = e1 x e3, c23 = e2 x e3
+    let c12x = e1y * e2z - e1z * e2y
+    let c12y = e1z * e2x - e1x * e2z
+    let c12z = e1x * e2y - e1y * e2x
+    let c13x = e1y * e3z - e1z * e3y
+    let c13y = e1z * e3x - e1x * e3z
+    let c13z = e1x * e3y - e1y * e3x
+    let c23x = e2y * e3z - e2z * e3y
+    let c23y = e2z * e3x - e2x * e3z
+    let c23z = e2x * e3y - e2y * e3x
+    // Face 4 normal: (e2 - e1) x (e3 - e1) = c23 + c12 - c13
+    let c4x = c23x + c12x - c13x
+    let c4y = c23y + c12y - c13y
+    let c4z = c23z + c12z - c13z
+    let v = (c12x * e3x + c12y * e3y + c12z * e3z).abs() / 6.0
     tot_v += v
     if v < min_v { min_v = v }
     if v > max_v { max_v = v }
-    let a0 = 0.5 * (p1 - p0).cross(p2 - p0).norm()
-    let a1 = 0.5 * (p1 - p0).cross(p3 - p0).norm()
-    let a2 = 0.5 * (p2 - p0).cross(p3 - p0).norm()
-    let a3 = 0.5 * (p2 - p1).cross(p3 - p1).norm()
-    let surf = a0 + a1 + a2 + a3
+    let surf = 0.5 * (
+        (c12x * c12x + c12y * c12y + c12z * c12z).sqrt() +
+        (c13x * c13x + c13y * c13y + c13z * c13z).sqrt() +
+        (c23x * c23x + c23y * c23y + c23z * c23z).sqrt() +
+        (c4x * c4x + c4y * c4y + c4z * c4z).sqrt()
+      )
     let inradius = if surf > 1.0e-30 { 3.0 * v / surf } else { 0.0 }
-    let edges = [
-      (p1 - p0).norm(),
-      (p2 - p0).norm(),
-      (p3 - p0).norm(),
-      (p2 - p1).norm(),
-      (p3 - p1).norm(),
-      (p3 - p2).norm(),
-    ]
-    let mut h_max = 0.0
-    for e in edges {
-      if e > h_max { h_max = e }
+    // Track max squared edge length -> 1 sqrt per tet instead of 6
+    let mut h_max_sq = e1x * e1x + e1y * e1y + e1z * e1z
+    let d2 = e2x * e2x + e2y * e2y + e2z * e2z
+    if d2 > h_max_sq { h_max_sq = d2 }
+    let d3 = e3x * e3x + e3y * e3y + e3z * e3z
+    if d3 > h_max_sq { h_max_sq = d3 }
+    let dx12 = e2x - e1x
+    let dy12 = e2y - e1y
+    let dz12 = e2z - e1z
+    let d12 = dx12 * dx12 + dy12 * dy12 + dz12 * dz12
+    if d12 > h_max_sq { h_max_sq = d12 }
+    let dx13 = e3x - e1x
+    let dy13 = e3y - e1y
+    let dz13 = e3z - e1z
+    let d13 = dx13 * dx13 + dy13 * dy13 + dz13 * dz13
+    if d13 > h_max_sq { h_max_sq = d13 }
+    let dx23 = e3x - e2x
+    let dy23 = e3y - e2y
+    let dz23 = e3z - e2z
+    let d23 = dx23 * dx23 + dy23 * dy23 + dz23 * dz23
+    if d23 > h_max_sq { h_max_sq = d23 }
+    let ar = if inradius > 1.0e-30 {
+      h_max_sq.sqrt() * inv_2sqrt6 / inradius
+    } else {
+      1.0e30
     }
-    let ar = if inradius > 1.0e-30 { h_max / (2.0 * (6.0).sqrt() * inradius) } else { 1.0e30 }
     if ar > max_ar { max_ar = ar }
   }
   {

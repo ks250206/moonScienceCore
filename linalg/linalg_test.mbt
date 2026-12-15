@@ -129,3 +129,75 @@ test "O(N) tridiagonal and symmetric pentadiagonal solvers" {
   let x_dense = @linalg.solve(dense, rhs)
   assert_true(@numeric.all_close(x_fast, x_dense, rtol=1.0e-11, atol=1.0e-11))
 }
+
+///|
+test "linalg: Level-3 blocked LU/Cholesky (n=72), Chan R-SVD (90x25), svd_values_only, adaptive expm" {
+  // 72x72 SPD matrix exercises Level-3 blocked LU & Cholesky (n >= 64) and LAPACK crossover (n >= 24)
+  let n = 72
+  let spd = @matrix.Matrix::from_fn(n, n, fn(i, j) {
+    if i == j { 12.0 + (i % 5).to_double() * 0.3 } else { 0.4 / ((i - j).abs() + 1).to_double() }
+  })
+  let rhs = Array::makei(n, fn(i) { ((i * 7) % 13 - 6).to_double() * 0.25 })
+  let x = @linalg.solve(spd, rhs)
+  assert_true(@numeric.all_close(spd.mat_vec(x), rhs, rtol=1.0e-10, atol=1.0e-10))
+  let chol = @linalg.cholesky(spd)
+  assert_true(chol.l.mat_mul(chol.l.transpose()).approx_eq(spd, rtol=1.0e-10, atol=1.0e-10))
+  let xc = @linalg.cholesky_solve(chol, rhs)
+  assert_true(@numeric.all_close(xc, x, rtol=1.0e-10, atol=1.0e-10))
+  let inv_s = @linalg.inv(spd)
+  assert_true(spd.mat_mul(inv_s).approx_eq(@matrix.Matrix::identity(n), rtol=1.0e-10, atol=1.0e-10))
+
+  // Tall 90x25 matrix exercises Chan's R-SVD (m >= 2*n), QR, rank, cond, pinv
+  let tall = @matrix.Matrix::from_fn(90, 25, fn(i, j) {
+    @math.sin((i + 1).to_double() * (j + 1).to_double() * 0.13) +
+      (if i == j { 3.0 } else { 0.0 })
+  })
+  let qr_r = @linalg.qr(tall)
+  assert_true(qr_r.q.mat_mul(qr_r.r).approx_eq(tall, rtol=1.0e-10, atol=1.0e-10))
+  assert_true(qr_r.q.transpose().mat_mul(qr_r.q).approx_eq(@matrix.Matrix::identity(25), atol=1.0e-10))
+  let svd_r = @linalg.svd(tall)
+  let rec = svd_r.u.mat_mul(@matrix.Matrix::diag(svd_r.s)).mat_mul(svd_r.vt)
+  assert_true(rec.approx_eq(tall, rtol=1.0e-10, atol=1.0e-10))
+  assert_eq(@linalg.rank(tall), 25)
+  assert_true(@numeric.approx_eq(@linalg.cond(tall), svd_r.s[0] / svd_r.s[24], rtol=1.0e-10))
+  let p_tall = @linalg.pinv(tall)
+  assert_true(p_tall.mat_mul(tall).approx_eq(@matrix.Matrix::identity(25), rtol=1.0e-10, atol=1.0e-10))
+
+  // Symmetric eigh (40x40) & eigh_generalized (28x28)
+  let m40 = @matrix.Matrix::from_fn(40, 40, fn(i, j) {
+    if i == j { 5.0 + i.to_double() * 0.1 } else { 0.5 / ((i - j).abs() + 1).to_double() }
+  })
+  let e40 = @linalg.eigh(m40)
+  let recon40 = e40.eigenvectors.mat_mul(@matrix.Matrix::diag(e40.eigenvalues)).mat_mul(e40.eigenvectors.transpose())
+  assert_true(recon40.approx_eq(m40, rtol=1.0e-10, atol=1.0e-10))
+
+  let g_a = @matrix.Matrix::from_fn(28, 28, fn(i, j) {
+    if i == j { 4.0 + i.to_double() * 0.05 } else { 0.3 / ((i - j).abs() + 1).to_double() }
+  })
+  let g_b = @matrix.Matrix::from_fn(28, 28, fn(i, j) {
+    if i == j { 6.0 } else { 0.2 / ((i - j).abs() + 1).to_double() }
+  })
+  let ge = @linalg.eigh_generalized(g_a, g_b)
+  let gv = ge.eigenvectors
+  assert_true(gv.transpose().mat_mul(g_b).mat_mul(gv).approx_eq(@matrix.Matrix::identity(28), atol=1.0e-10))
+  assert_true(
+    g_a.mat_mul(gv).approx_eq(g_b.mat_mul(gv).mat_mul(@matrix.Matrix::diag(ge.eigenvalues)), rtol=1.0e-10, atol=1.0e-10),
+  )
+
+  // Adaptive Higham expm across all 5 Padé orders (3, 5, 7, 9, 13 + squaring)
+  let base = @matrix.Matrix::from_rows([
+    [0.2, -0.5, 0.3, -0.1],
+    [0.4, 0.1, -0.2, 0.3],
+    [-0.1, 0.3, -0.2, 0.4],
+    [0.2, -0.1, 0.2, 0.0],
+  ])
+  let scales = [0.005, 0.12, 0.5, 1.3, 6.5]
+  for sc in scales {
+    let m_sc = base.scale(sc)
+    let em = @linalg.expm(m_sc)
+    let em_neg = @linalg.expm(-m_sc)
+    assert_true(em.mat_mul(em_neg).approx_eq(@matrix.Matrix::identity(4), rtol=1.0e-10, atol=1.0e-10))
+    let em2 = @linalg.expm(m_sc.scale(2.0))
+    assert_true(em.mat_mul(em).approx_eq(em2, rtol=1.0e-10, atol=1.0e-10))
+  }
+}

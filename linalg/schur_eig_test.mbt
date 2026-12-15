@@ -70,3 +70,42 @@ test "linalg::sqrtm SPD and non-symmetric with complex eigenvalues" {
   let s2 = @linalg.sqrtm(ns)
   assert_true(s2.mat_mul(s2).approx_eq(ns, atol=1.0e-10))
 }
+
+///|
+test "linalg::schur, eig, sqrtm on 16x16 mixed real/complex block matrix" {
+  // Build 16x16 matrix with multiple 2x2 rotation blocks (complex conjugate pairs) and 1x1 real blocks
+  let n = 16
+  let a = @matrix.Matrix::from_fn(n, n, fn(i, j) {
+    if i == j {
+      6.0 + (i % 4).to_double() * 0.5
+    } else if i % 2 == 0 && j == i + 1 {
+      -2.0 - (i / 2).to_double() * 0.2
+    } else if i % 2 == 1 && j == i - 1 {
+      2.0 + (i / 2).to_double() * 0.2
+    } else if j > i {
+      0.15 / (j - i + 1).to_double()
+    } else {
+      0.05 / (i - j + 2).to_double()
+    }
+  })
+  let sc = @linalg.schur(a)
+  assert_true(sc.z.transpose().mat_mul(sc.z).approx_eq(@matrix.Matrix::identity(n), atol=1.0e-10))
+  assert_true(sc.z.mat_mul(sc.t).mat_mul(sc.z.transpose()).approx_eq(a, rtol=1.0e-10, atol=1.0e-10))
+
+  let ev = @linalg.eig(a)
+  assert_eq(ev.eigenvalues.length(), n)
+  for k = 0; k < n; k = k + 1 {
+    let lam = ev.eigenvalues[k]
+    let v = ev.eigenvectors[k]
+    for i = 0; i < n; i = i + 1 {
+      let mut av_i = @complex.Complex::zero()
+      for j = 0; j < n; j = j + 1 {
+        av_i = av_i + v[j].scale(a.unsafe_get(i, j))
+      }
+      assert_true((av_i - lam * v[i]).norm() < 1.0e-9)
+    }
+  }
+
+  let sq = @linalg.sqrtm(a)
+  assert_true(sq.mat_mul(sq).approx_eq(a, rtol=1.0e-9, atol=1.0e-9))
+}

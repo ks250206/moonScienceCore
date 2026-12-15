@@ -6,55 +6,55 @@
 /// in both C-order and Fortran-order.
 
 ///|
-fn push_u64_le(buf : Array[Byte], v : UInt64) -> Unit {
-  buf.push((v & 0xFFUL).to_byte())
-  buf.push(((v >> 8) & 0xFFUL).to_byte())
-  buf.push(((v >> 16) & 0xFFUL).to_byte())
-  buf.push(((v >> 24) & 0xFFUL).to_byte())
-  buf.push(((v >> 32) & 0xFFUL).to_byte())
-  buf.push(((v >> 40) & 0xFFUL).to_byte())
-  buf.push(((v >> 48) & 0xFFUL).to_byte())
-  buf.push(((v >> 56) & 0xFFUL).to_byte())
+fn write_u64_le(buf : FixedArray[Byte], off : Int, v : UInt64) -> Unit {
+  buf.unsafe_set(off, v.to_byte())
+  buf.unsafe_set(off + 1, (v >> 8).to_byte())
+  buf.unsafe_set(off + 2, (v >> 16).to_byte())
+  buf.unsafe_set(off + 3, (v >> 24).to_byte())
+  buf.unsafe_set(off + 4, (v >> 32).to_byte())
+  buf.unsafe_set(off + 5, (v >> 40).to_byte())
+  buf.unsafe_set(off + 6, (v >> 48).to_byte())
+  buf.unsafe_set(off + 7, (v >> 56).to_byte())
 }
 
 ///|
 fn read_u64_le(data : Bytes, off : Int) -> UInt64 {
-  data[off].to_uint64() |
-  (data[off + 1].to_uint64() << 8) |
-  (data[off + 2].to_uint64() << 16) |
-  (data[off + 3].to_uint64() << 24) |
-  (data[off + 4].to_uint64() << 32) |
-  (data[off + 5].to_uint64() << 40) |
-  (data[off + 6].to_uint64() << 48) |
-  (data[off + 7].to_uint64() << 56)
+  data.unsafe_get(off).to_uint64() |
+  (data.unsafe_get(off + 1).to_uint64() << 8) |
+  (data.unsafe_get(off + 2).to_uint64() << 16) |
+  (data.unsafe_get(off + 3).to_uint64() << 24) |
+  (data.unsafe_get(off + 4).to_uint64() << 32) |
+  (data.unsafe_get(off + 5).to_uint64() << 40) |
+  (data.unsafe_get(off + 6).to_uint64() << 48) |
+  (data.unsafe_get(off + 7).to_uint64() << 56)
 }
 
 ///|
 fn read_u64_be(data : Bytes, off : Int) -> UInt64 {
-  (data[off].to_uint64() << 56) |
-  (data[off + 1].to_uint64() << 48) |
-  (data[off + 2].to_uint64() << 40) |
-  (data[off + 3].to_uint64() << 32) |
-  (data[off + 4].to_uint64() << 24) |
-  (data[off + 5].to_uint64() << 16) |
-  (data[off + 6].to_uint64() << 8) |
-  data[off + 7].to_uint64()
+  (data.unsafe_get(off).to_uint64() << 56) |
+  (data.unsafe_get(off + 1).to_uint64() << 48) |
+  (data.unsafe_get(off + 2).to_uint64() << 40) |
+  (data.unsafe_get(off + 3).to_uint64() << 32) |
+  (data.unsafe_get(off + 4).to_uint64() << 24) |
+  (data.unsafe_get(off + 5).to_uint64() << 16) |
+  (data.unsafe_get(off + 6).to_uint64() << 8) |
+  data.unsafe_get(off + 7).to_uint64()
 }
 
 ///|
 fn read_u32_le(data : Bytes, off : Int) -> UInt {
-  data[off].to_uint() |
-  (data[off + 1].to_uint() << 8) |
-  (data[off + 2].to_uint() << 16) |
-  (data[off + 3].to_uint() << 24)
+  data.unsafe_get(off).to_uint() |
+  (data.unsafe_get(off + 1).to_uint() << 8) |
+  (data.unsafe_get(off + 2).to_uint() << 16) |
+  (data.unsafe_get(off + 3).to_uint() << 24)
 }
 
 ///|
 fn read_u32_be(data : Bytes, off : Int) -> UInt {
-  (data[off].to_uint() << 24) |
-  (data[off + 1].to_uint() << 16) |
-  (data[off + 2].to_uint() << 8) |
-  data[off + 3].to_uint()
+  (data.unsafe_get(off).to_uint() << 24) |
+  (data.unsafe_get(off + 1).to_uint() << 16) |
+  (data.unsafe_get(off + 2).to_uint() << 8) |
+  data.unsafe_get(off + 3).to_uint()
 }
 
 ///|
@@ -75,81 +75,102 @@ fn format_shape_tuple(shape : Array[Int]) -> String {
 }
 
 ///|
-/// Encodes a `@tensor.Tensor` into NumPy `.npy` v1.0 (or v2.0 for huge headers) binary bytes
-/// with dtype `<f8` (little-endian IEEE-754 float64) and C-contiguous layout.
-pub fn encode_npy_tensor(t : @tensor.Tensor) -> Bytes {
-  let shape_str = format_shape_tuple(t.shape)
+fn write_npy_header(
+  buf : FixedArray[Byte],
+  header_base : String,
+  use_v2 : Bool,
+  header_len : Int,
+  pad_spaces : Int,
+) -> Int {
+  buf.unsafe_set(0, b'\x93')
+  buf.unsafe_set(1, b'N')
+  buf.unsafe_set(2, b'U')
+  buf.unsafe_set(3, b'M')
+  buf.unsafe_set(4, b'P')
+  buf.unsafe_set(5, b'Y')
+  let mut pos = 6
+  if use_v2 {
+    buf.unsafe_set(6, b'\x02')
+    buf.unsafe_set(7, b'\x00')
+    let hl = header_len.reinterpret_as_uint()
+    buf.unsafe_set(8, (hl & 0xFFU).to_byte())
+    buf.unsafe_set(9, ((hl >> 8) & 0xFFU).to_byte())
+    buf.unsafe_set(10, ((hl >> 16) & 0xFFU).to_byte())
+    buf.unsafe_set(11, ((hl >> 24) & 0xFFU).to_byte())
+    pos = 12
+  } else {
+    buf.unsafe_set(6, b'\x01')
+    buf.unsafe_set(7, b'\x00')
+    buf.unsafe_set(8, (header_len & 0xFF).to_byte())
+    buf.unsafe_set(9, ((header_len >> 8) & 0xFF).to_byte())
+    pos = 10
+  }
+  let hb_len = header_base.length()
+  for i = 0; i < hb_len; i = i + 1 {
+    buf.unsafe_set(pos, header_base.code_unit_at(i).to_int().to_byte())
+    pos += 1
+  }
+  for _p = 0; _p < pad_spaces; _p = _p + 1 {
+    buf.unsafe_set(pos, b' ')
+    pos += 1
+  }
+  buf.unsafe_set(pos, b'\n')
+  pos + 1
+}
+
+///|
+fn encode_npy_f64_raw(shape : Array[Int], src : FixedArray[Double]) -> Bytes {
+  let shape_str = format_shape_tuple(shape)
   let header_base = "{'descr': '<f8', 'fortran_order': False, 'shape': \{shape_str}, }"
-  // Determine v1.0 (10-byte preamble) vs v2.0 (12-byte preamble), padded to 64-byte boundary
-  let base_bytes = header_base.length() + 1 // +1 for trailing '\n'
+  let base_bytes = header_base.length() + 1
   let use_v2 = base_bytes > 65000
   let preamble_len = if use_v2 { 12 } else { 10 }
   let total_header = ((preamble_len + base_bytes + 63) / 64) * 64
   let header_len = total_header - preamble_len
   let pad_spaces = header_len - base_bytes
-
-  let out : Array[Byte] = []
-  // Magic: \x93NUMPY
-  out.push(b'\x93')
-  out.push(b'N')
-  out.push(b'U')
-  out.push(b'M')
-  out.push(b'P')
-  out.push(b'Y')
-  if use_v2 {
-    out.push(b'\x02')
-    out.push(b'\x00')
-    let hl = header_len.reinterpret_as_uint()
-    out.push((hl & 0xFFU).to_byte())
-    out.push(((hl >> 8) & 0xFFU).to_byte())
-    out.push(((hl >> 16) & 0xFFU).to_byte())
-    out.push(((hl >> 24) & 0xFFU).to_byte())
-  } else {
-    out.push(b'\x01')
-    out.push(b'\x00')
-    out.push((header_len & 0xFF).to_byte())
-    out.push(((header_len >> 8) & 0xFF).to_byte())
-  }
-  for c in header_base {
-    out.push(c.to_int().to_byte())
-  }
-  for _p = 0; _p < pad_spaces; _p = _p + 1 {
-    out.push(b' ')
-  }
-  out.push(b'\n')
-  // Payload: raw little-endian float64
-  let n = t.data.length()
+  let n = src.length()
+  let buf = FixedArray::make(total_header + n * 8, b'\x00')
+  let mut off = write_npy_header(buf, header_base, use_v2, header_len, pad_spaces)
   for i = 0; i < n; i = i + 1 {
-    push_u64_le(out, t.data.unsafe_get(i).reinterpret_as_uint64())
+    write_u64_le(buf, off, src.unsafe_get(i).reinterpret_as_uint64())
+    off += 8
   }
-  Bytes::from_array(out)
+  buf.unsafe_reinterpret_as_bytes()
+}
+
+///|
+/// Encodes a `@tensor.Tensor` into NumPy `.npy` v1.0 (or v2.0 for huge headers) binary bytes
+/// with dtype `<f8` (little-endian IEEE-754 float64) and C-contiguous layout.
+pub fn encode_npy_tensor(t : @tensor.Tensor) -> Bytes {
+  encode_npy_f64_raw(t.shape, t.data)
 }
 
 ///|
 /// Encodes a 2D `@matrix.Matrix` directly into NumPy `.npy` binary bytes (`dtype='<f8'`).
 pub fn encode_npy_matrix(m : @matrix.Matrix) -> Bytes {
-  encode_npy_tensor(@tensor.Tensor::from_matrix(m))
+  encode_npy_f64_raw([m.rows(), m.cols()], m.raw_data())
 }
 
 ///|
 fn find_substring(haystack : String, needle : String) -> Int? {
-  let h_chars = haystack.to_array()
-  let n_chars = needle.to_array()
-  let hl = h_chars.length()
-  let nl = n_chars.length()
+  let hl = haystack.length()
+  let nl = needle.length()
   if nl == 0 || nl > hl {
     return None
   }
+  let n0 = needle.code_unit_at(0)
   for i = 0; i <= hl - nl; i = i + 1 {
-    let mut ok = true
-    for j = 0; j < nl; j = j + 1 {
-      if h_chars[i + j] != n_chars[j] {
-        ok = false
-        break
+    if haystack.code_unit_at(i) == n0 {
+      let mut ok = true
+      for j = 1; j < nl; j = j + 1 {
+        if haystack.code_unit_at(i + j) != needle.code_unit_at(j) {
+          ok = false
+          break
+        }
       }
-    }
-    if ok {
-      return Some(i)
+      if ok {
+        return Some(i)
+      }
     }
   }
   None
@@ -159,8 +180,7 @@ fn find_substring(haystack : String, needle : String) -> Int? {
 fn parse_npy_header(
   header : String,
 ) -> (String, Bool, Array[Int]) raise @numeric.NumericError {
-  // Extract descr string
-  let h_chars = header.to_array()
+  let hlen = header.length()
   let descr_pos = match find_substring(header, "'descr'") {
     Some(p) => p
     None =>
@@ -170,28 +190,25 @@ fn parse_npy_header(
       }
   }
   let mut i = descr_pos + 7
-  while i < h_chars.length() && h_chars[i] != '\'' && h_chars[i] != '"' {
+  while i < hlen && header.code_unit_at(i) != 39 && header.code_unit_at(i) != 34 {
     i += 1
   }
-  if i >= h_chars.length() {
+  if i >= hlen {
     raise @numeric.InvalidInput("decode_npy: malformed 'descr'")
   }
-  let quote = h_chars[i]
+  let quote = header.code_unit_at(i)
   i += 1
-  let d_buf = StringBuilder()
-  while i < h_chars.length() && h_chars[i] != quote {
-    d_buf.write_char(h_chars[i])
+  let d_start = i
+  while i < hlen && header.code_unit_at(i) != quote {
     i += 1
   }
-  let descr = d_buf.to_string()
+  let descr = header.unsafe_substring(start=d_start, end=i)
 
-  // Extract fortran_order
   let fortran_order = match find_substring(header, "True") {
     Some(_) => true
     None => false
   }
 
-  // Extract shape tuple (...)
   let shape_pos = match find_substring(header, "'shape'") {
     Some(p) => p
     None =>
@@ -201,40 +218,37 @@ fn parse_npy_header(
       }
   }
   let mut j = shape_pos
-  while j < h_chars.length() && h_chars[j] != '(' {
+  while j < hlen && header.code_unit_at(j) != 40 { // '('
     j += 1
   }
-  if j >= h_chars.length() {
+  if j >= hlen {
     raise @numeric.InvalidInput("decode_npy: malformed 'shape'")
   }
   j += 1
   let shape : Array[Int] = []
-  let num_buf = StringBuilder()
-  while j < h_chars.length() && h_chars[j] != ')' {
-    let ch = h_chars[j]
-    if ch >= '0' && ch <= '9' {
-      num_buf.write_char(ch)
-    } else if ch == ',' {
-      let s = num_buf.to_string()
-      if !s.is_empty() {
-        let v = @string.parse_int(s) catch {
-          _ => raise @numeric.InvalidInput("decode_npy: invalid shape integer")
-        }
-        shape.push(v)
-        num_buf.reset()
+  let mut num = 0
+  let mut has_num = false
+  while j < hlen && header.code_unit_at(j) != 41 { // ')'
+    let cu = header.code_unit_at(j).to_int()
+    if cu >= 48 && cu <= 57 {
+      if num > 214748364 {
+        raise @numeric.InvalidInput("decode_npy: invalid shape integer")
+      }
+      num = num * 10 + (cu - 48)
+      has_num = true
+    } else if cu == 44 { // ','
+      if has_num {
+        shape.push(num)
+        num = 0
+        has_num = false
       }
     }
     j += 1
   }
-  let tail = num_buf.to_string()
-  if !tail.is_empty() {
-    let v = @string.parse_int(tail) catch {
-      _ => raise @numeric.InvalidInput("decode_npy: invalid shape integer")
-    }
-    shape.push(v)
+  if has_num {
+    shape.push(num)
   }
   if shape.is_empty() {
-    // 0-D scalar array -> represent as 1-element 1D tensor [1]
     shape.push(1)
   }
   (descr, fortran_order, shape)
@@ -275,7 +289,7 @@ pub fn decode_npy_tensor(data : Bytes) -> @tensor.Tensor raise @numeric.NumericE
   let hdr_start = data_offset - header_len
   let h_buf = StringBuilder()
   for i = hdr_start; i < data_offset; i = i + 1 {
-    h_buf.write_char(data[i].to_int().unsafe_to_char())
+    h_buf.write_char(data.unsafe_get(i).to_int().unsafe_to_char())
   }
   let (descr, fortran_order, shape) = parse_npy_header(h_buf.to_string())
   let mut total64 : Int64 = 1L
@@ -321,20 +335,84 @@ pub fn decode_npy_tensor(data : Bytes) -> @tensor.Tensor raise @numeric.NumericE
     raise @numeric.InvalidInput("decode_npy: truncated payload")
   }
   let raw = Array::make(total, 0.0)
-  for idx = 0; idx < total; idx = idx + 1 {
-    let off = data_offset + idx * elem_size
-    raw[idx] = match kind {
-      0 => read_u64_le(data, off).reinterpret_as_double()
-      1 => read_u64_be(data, off).reinterpret_as_double()
-      2 => Float::reinterpret_from_uint(read_u32_le(data, off)).to_double()
-      3 => Float::reinterpret_from_uint(read_u32_be(data, off)).to_double()
-      4 => read_u32_le(data, off).reinterpret_as_int().to_double()
-      5 => read_u32_be(data, off).reinterpret_as_int().to_double()
-      6 => read_u64_le(data, off).reinterpret_as_int64().to_double()
-      7 => read_u64_be(data, off).reinterpret_as_int64().to_double()
-      8 => read_u32_le(data, off).to_double()
-      9 => read_u64_le(data, off).to_double()
-      _ => data[off].to_int().to_double()
+  // Hoist dtype dispatch outside the element decode loop
+  match kind {
+    0 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u64_le(data, off).reinterpret_as_double())
+        off += 8
+      }
+    }
+    1 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u64_be(data, off).reinterpret_as_double())
+        off += 8
+      }
+    }
+    2 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_le(data, off)).to_double())
+        off += 4
+      }
+    }
+    3 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_be(data, off)).to_double())
+        off += 4
+      }
+    }
+    4 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u32_le(data, off).reinterpret_as_int().to_double())
+        off += 4
+      }
+    }
+    5 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u32_be(data, off).reinterpret_as_int().to_double())
+        off += 4
+      }
+    }
+    6 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u64_le(data, off).reinterpret_as_int64().to_double())
+        off += 8
+      }
+    }
+    7 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u64_be(data, off).reinterpret_as_int64().to_double())
+        off += 8
+      }
+    }
+    8 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u32_le(data, off).to_double())
+        off += 4
+      }
+    }
+    9 => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, read_u64_le(data, off).to_double())
+        off += 8
+      }
+    }
+    _ => {
+      let mut off = data_offset
+      for idx = 0; idx < total; idx = idx + 1 {
+        raw.unsafe_set(idx, data.unsafe_get(off).to_int().to_double())
+        off += 1
+      }
     }
   }
   if !fortran_order || shape.length() <= 1 {
@@ -342,25 +420,25 @@ pub fn decode_npy_tensor(data : Bytes) -> @tensor.Tensor raise @numeric.NumericE
   }
   // Convert Fortran (column-major) order to C (row-major) order
   let ndim = shape.length()
-  let c_strides = Array::make(ndim, 1)
+  let c_strides = FixedArray::make(ndim, 1)
   for d = ndim - 2; d >= 0; d = d - 1 {
-    c_strides[d] = c_strides[d + 1] * shape[d + 1]
+    c_strides.unsafe_set(d, c_strides.unsafe_get(d + 1) * shape[d + 1])
   }
   let c_data = Array::make(total, 0.0)
-  let coords = Array::make(ndim, 0)
+  let coords = FixedArray::make(ndim, 0)
   for f_idx = 0; f_idx < total; f_idx = f_idx + 1 {
     let mut c_idx = 0
     for d = 0; d < ndim; d = d + 1 {
-      c_idx += coords[d] * c_strides[d]
+      c_idx += coords.unsafe_get(d) * c_strides.unsafe_get(d)
     }
-    c_data[c_idx] = raw[f_idx]
-    // Increment Fortran coordinates (dimension 0 fastest)
+    c_data.unsafe_set(c_idx, raw.unsafe_get(f_idx))
     for d = 0; d < ndim; d = d + 1 {
-      coords[d] = coords[d] + 1
-      if coords[d] < shape[d] {
+      let nxt = coords.unsafe_get(d) + 1
+      if nxt < shape[d] {
+        coords.unsafe_set(d, nxt)
         break
       }
-      coords[d] = 0
+      coords.unsafe_set(d, 0)
     }
   }
   @tensor.Tensor::new(shape, c_data)
@@ -377,7 +455,9 @@ pub fn decode_npy_matrix(data : Bytes) -> @matrix.Matrix raise @numeric.NumericE
 /// Encodes a `@matrix.ComplexMatrix` into NumPy `.npy` v1.0/v2.0 binary bytes with dtype `<c16`
 /// (interleaved IEEE-754 little-endian `[re, im]` float64 pairs, byte-compatible with `numpy.load`).
 pub fn encode_npy_complex_matrix(m : @matrix.ComplexMatrix) -> Bytes {
-  let shape_str = format_shape_tuple([m.rows(), m.cols()])
+  let r = m.rows()
+  let c = m.cols()
+  let shape_str = format_shape_tuple([r, c])
   let header_base = "{'descr': '<c16', 'fortran_order': False, 'shape': \{shape_str}, }"
   let base_bytes = header_base.length() + 1
   let use_v2 = base_bytes > 65000
@@ -385,44 +465,17 @@ pub fn encode_npy_complex_matrix(m : @matrix.ComplexMatrix) -> Bytes {
   let total_header = ((preamble_len + base_bytes + 63) / 64) * 64
   let header_len = total_header - preamble_len
   let pad_spaces = header_len - base_bytes
-
-  let out : Array[Byte] = []
-  out.push(b'\x93')
-  out.push(b'N')
-  out.push(b'U')
-  out.push(b'M')
-  out.push(b'P')
-  out.push(b'Y')
-  if use_v2 {
-    out.push(b'\x02')
-    out.push(b'\x00')
-    let hl = header_len.reinterpret_as_uint()
-    out.push((hl & 0xFFU).to_byte())
-    out.push(((hl >> 8) & 0xFFU).to_byte())
-    out.push(((hl >> 16) & 0xFFU).to_byte())
-    out.push(((hl >> 24) & 0xFFU).to_byte())
-  } else {
-    out.push(b'\x01')
-    out.push(b'\x00')
-    out.push((header_len & 0xFF).to_byte())
-    out.push(((header_len >> 8) & 0xFF).to_byte())
+  let n = r * c
+  let buf = FixedArray::make(total_header + n * 16, b'\x00')
+  let mut off = write_npy_header(buf, header_base, use_v2, header_len, pad_spaces)
+  let re_arr = m.re
+  let im_arr = m.im
+  for i = 0; i < n; i = i + 1 {
+    write_u64_le(buf, off, re_arr.unsafe_get(i).reinterpret_as_uint64())
+    write_u64_le(buf, off + 8, im_arr.unsafe_get(i).reinterpret_as_uint64())
+    off += 16
   }
-  for c in header_base {
-    out.push(c.to_int().to_byte())
-  }
-  for _p = 0; _p < pad_spaces; _p = _p + 1 {
-    out.push(b' ')
-  }
-  out.push(b'\n')
-  let r = m.rows()
-  let c = m.cols()
-  for i = 0; i < r; i = i + 1 {
-    for j = 0; j < c; j = j + 1 {
-      push_u64_le(out, m.unsafe_get_re(i, j).reinterpret_as_uint64())
-      push_u64_le(out, m.unsafe_get_im(i, j).reinterpret_as_uint64())
-    }
-  }
-  Bytes::from_array(out)
+  buf.unsafe_reinterpret_as_bytes()
 }
 
 ///|
@@ -461,12 +514,11 @@ pub fn decode_npy_complex_matrix(
   let hdr_start = data_offset - header_len
   let h_buf = StringBuilder()
   for i = hdr_start; i < data_offset; i = i + 1 {
-    h_buf.write_char(data[i].to_int().unsafe_to_char())
+    h_buf.write_char(data.unsafe_get(i).to_int().unsafe_to_char())
   }
   let (descr, fortran_order, shape) = parse_npy_header(h_buf.to_string())
   if descr != "<c16" && descr != "=c16" && descr != "c16" && descr != ">c16" &&
     descr != "<c8" && descr != "=c8" && descr != "c8" && descr != ">c8" {
-    // Fallback: decode as real matrix and promote to ComplexMatrix
     return @matrix.ComplexMatrix::from_real(decode_npy_matrix(data))
   }
   if shape.length() != 2 {
@@ -490,19 +542,73 @@ pub fn decode_npy_complex_matrix(
     raise @numeric.InvalidInput("decode_npy_complex_matrix: truncated payload")
   }
   let out = @matrix.ComplexMatrix::zeros(nr, nc)
-  for idx = 0; idx < total; idx = idx + 1 {
-    let off = data_offset + idx * elem_size
-    let (re, im) = if is_c8 {
-      let r_bits = if is_be { read_u32_be(data, off) } else { read_u32_le(data, off) }
-      let i_bits = if is_be { read_u32_be(data, off + 4) } else { read_u32_le(data, off + 4) }
-      (Float::reinterpret_from_uint(r_bits).to_double(), Float::reinterpret_from_uint(i_bits).to_double())
-    } else {
-      let r_bits = if is_be { read_u64_be(data, off) } else { read_u64_le(data, off) }
-      let i_bits = if is_be { read_u64_be(data, off + 8) } else { read_u64_le(data, off + 8) }
-      (r_bits.reinterpret_as_double(), i_bits.reinterpret_as_double())
+  let out_re = out.re
+  let out_im = out.im
+  let ckind = (if is_c8 { 2 } else { 0 }) | (if is_be { 1 } else { 0 })
+  if !fortran_order {
+    match ckind {
+      0 => {
+        let mut off = data_offset
+        for idx = 0; idx < total; idx = idx + 1 {
+          out_re.unsafe_set(idx, read_u64_le(data, off).reinterpret_as_double())
+          out_im.unsafe_set(idx, read_u64_le(data, off + 8).reinterpret_as_double())
+          off += 16
+        }
+      }
+      1 => {
+        let mut off = data_offset
+        for idx = 0; idx < total; idx = idx + 1 {
+          out_re.unsafe_set(idx, read_u64_be(data, off).reinterpret_as_double())
+          out_im.unsafe_set(idx, read_u64_be(data, off + 8).reinterpret_as_double())
+          off += 16
+        }
+      }
+      2 => {
+        let mut off = data_offset
+        for idx = 0; idx < total; idx = idx + 1 {
+          out_re.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_le(data, off)).to_double())
+          out_im.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_le(data, off + 4)).to_double())
+          off += 8
+        }
+      }
+      _ => {
+        let mut off = data_offset
+        for idx = 0; idx < total; idx = idx + 1 {
+          out_re.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_be(data, off)).to_double())
+          out_im.unsafe_set(idx, Float::reinterpret_from_uint(read_u32_be(data, off + 4)).to_double())
+          off += 8
+        }
+      }
     }
-    let (row, col) = if fortran_order { (idx % nr, idx / nr) } else { (idx / nc, idx % nc) }
-    out.set(row, col, @complex.Complex::new(re, im))
+  } else {
+    let mut off = data_offset
+    for col = 0; col < nc; col = col + 1 {
+      for row = 0; row < nr; row = row + 1 {
+        let dst = row * nc + col
+        match ckind {
+          0 => {
+            out_re.unsafe_set(dst, read_u64_le(data, off).reinterpret_as_double())
+            out_im.unsafe_set(dst, read_u64_le(data, off + 8).reinterpret_as_double())
+            off += 16
+          }
+          1 => {
+            out_re.unsafe_set(dst, read_u64_be(data, off).reinterpret_as_double())
+            out_im.unsafe_set(dst, read_u64_be(data, off + 8).reinterpret_as_double())
+            off += 16
+          }
+          2 => {
+            out_re.unsafe_set(dst, Float::reinterpret_from_uint(read_u32_le(data, off)).to_double())
+            out_im.unsafe_set(dst, Float::reinterpret_from_uint(read_u32_le(data, off + 4)).to_double())
+            off += 8
+          }
+          _ => {
+            out_re.unsafe_set(dst, Float::reinterpret_from_uint(read_u32_be(data, off)).to_double())
+            out_im.unsafe_set(dst, Float::reinterpret_from_uint(read_u32_be(data, off + 4)).to_double())
+            off += 8
+          }
+        }
+      }
+    }
   }
   out
 }

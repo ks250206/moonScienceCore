@@ -1,7 +1,7 @@
 ///|
 /// Advanced PDE solvers:
 /// - 1D Upwind-stabilized Advection-Diffusion FDM (`-D u'' + v u' = s`)
-/// - 2D Time-Dependent Heat/Diffusion Backward-Euler FDM (`@sparse.cg`)
+/// - 2D Time-Dependent Heat/Diffusion Backward-Euler FDM (precomputed `bc_rhs` + `IC(0)` PCG)
 /// - 2D P1 Triangular FEM with mixed Dirichlet + Robin/Neumann boundaries (`du/dn + gamma*u = g`).
 
 ///|
@@ -31,12 +31,10 @@ pub fn solve_advection_diffusion_1d(
   rhs[n - 1] = u_right
   for i = 1; i < n - 1; i = i + 1 {
     if velocity >= 0.0 {
-      // Backward difference for u'
       lower[i - 1] = -d_coeff - velocity / h
       diag[i] = 2.0 * d_coeff + velocity / h
       upper[i] = -d_coeff
     } else {
-      // Forward difference for u'
       lower[i - 1] = -d_coeff
       diag[i] = 2.0 * d_coeff - velocity / h
       upper[i] = -d_coeff + velocity / h
@@ -47,7 +45,8 @@ pub fn solve_advection_diffusion_1d(
 
 ///|
 /// 2D Time-dependent Heat/Diffusion `du/dt = alpha * nabla^2 u` on `Grid2D`
-/// using unconditionally stable Backward-Euler time stepping solved via sparse CG.
+/// using unconditionally stable Backward-Euler time stepping solved via precomputed
+/// `IC(0)`-PCG and precomputed constant boundary lifting `bc_rhs`.
 pub fn solve_heat_2d_fdm(
   grid : @mesh.Grid2D,
   u0 : Array[Double],
@@ -63,61 +62,83 @@ pub fn solve_heat_2d_fdm(
   if u0.length() != n_total || alpha <= 0.0 || dt <= 0.0 {
     raise @numeric.InvalidInput("solve_heat_2d_fdm: invalid inputs")
   }
-  let hx = grid.x[1] - grid.x[0]
-  let hy = grid.y[1] - grid.y[0]
+  if n_steps == 0 {
+    return u0.copy()
+  }
+  let hx = grid.x.unsafe_get(1) - grid.x.unsafe_get(0)
+  let hy = grid.y.unsafe_get(1) - grid.y.unsafe_get(0)
   let rx = alpha * dt / (hx * hx)
   let ry = alpha * dt / (hy * hy)
+  let diag_c = 1.0 + 2.0 * (rx + ry)
+  let is_bc = FixedArray::make(n_total, false)
+  let bc_rhs = FixedArray::make(n_total, 0.0)
+  // Precompute boundary values once
+  for ix = 0; ix < nx; ix = ix + 1 {
+    let x = grid.x.unsafe_get(ix)
+    let id0 = ix
+    is_bc.unsafe_set(id0, true)
+    bc_rhs.unsafe_set(id0, bc_fn(x, grid.y.unsafe_get(0)))
+    let id1 = (ny - 1) * nx + ix
+    is_bc.unsafe_set(id1, true)
+    bc_rhs.unsafe_set(id1, bc_fn(x, grid.y.unsafe_get(ny - 1)))
+  }
+  for iy = 1; iy < ny - 1; iy = iy + 1 {
+    let y = grid.y.unsafe_get(iy)
+    let id0 = iy * nx
+    is_bc.unsafe_set(id0, true)
+    bc_rhs.unsafe_set(id0, bc_fn(grid.x.unsafe_get(0), y))
+    let id1 = iy * nx + (nx - 1)
+    is_bc.unsafe_set(id1, true)
+    bc_rhs.unsafe_set(id1, bc_fn(grid.x.unsafe_get(nx - 1), y))
+  }
+  // Assemble constant SPD matrix and precompute boundary RHS contributions for interior nodes
   let coo = @sparse.CooMatrix::new(n_total, n_total)
   for iy = 0; iy < ny; iy = iy + 1 {
+    let row_off = iy * nx
     for ix = 0; ix < nx; ix = ix + 1 {
-      let id = grid.node_index(ix, iy)
-      if ix == 0 || ix == nx - 1 || iy == 0 || iy == ny - 1 {
+      let id = row_off + ix
+      if is_bc.unsafe_get(id) {
         coo.push(id, id, 1.0)
       } else {
-        coo.push(id, id, 1.0 + 2.0 * (rx + ry))
-        let nbs = [
-          (ix - 1, iy, rx),
-          (ix + 1, iy, rx),
-          (ix, iy - 1, ry),
-          (ix, iy + 1, ry),
-        ]
-        for nb in nbs {
-          let (nx_i, ny_i, w) = nb
-          if !(nx_i == 0 || nx_i == nx - 1 || ny_i == 0 || ny_i == ny - 1) {
-            coo.push(id, grid.node_index(nx_i, ny_i), -w)
-          }
+        coo.push(id, id, diag_c)
+        let mut b_lift = 0.0
+        if ix - 1 == 0 {
+          b_lift += rx * bc_rhs.unsafe_get(id - 1)
+        } else {
+          coo.push(id, id - 1, -rx)
         }
+        if ix + 1 == nx - 1 {
+          b_lift += rx * bc_rhs.unsafe_get(id + 1)
+        } else {
+          coo.push(id, id + 1, -rx)
+        }
+        if iy - 1 == 0 {
+          b_lift += ry * bc_rhs.unsafe_get(id - nx)
+        } else {
+          coo.push(id, id - nx, -ry)
+        }
+        if iy + 1 == ny - 1 {
+          b_lift += ry * bc_rhs.unsafe_get(id + nx)
+        } else {
+          coo.push(id, id + nx, -ry)
+        }
+        bc_rhs.unsafe_set(id, b_lift)
       }
     }
   }
   let csr = coo.to_csr()
+  let precond = @sparse.ic0(csr)
   let mut u = u0.copy()
+  let rhs = Array::make(n_total, 0.0)
   for _step = 0; _step < n_steps; _step = _step + 1 {
-    let rhs = Array::make(n_total, 0.0)
-    for iy = 0; iy < ny; iy = iy + 1 {
-      for ix = 0; ix < nx; ix = ix + 1 {
-        let id = grid.node_index(ix, iy)
-        if ix == 0 || ix == nx - 1 || iy == 0 || iy == ny - 1 {
-          rhs[id] = bc_fn(grid.x[ix], grid.y[iy])
-        } else {
-          let mut rv = u[id]
-          let nbs = [
-            (ix - 1, iy, rx),
-            (ix + 1, iy, rx),
-            (ix, iy - 1, ry),
-            (ix, iy + 1, ry),
-          ]
-          for nb in nbs {
-            let (nx_i, ny_i, w) = nb
-            if nx_i == 0 || nx_i == nx - 1 || ny_i == 0 || ny_i == ny - 1 {
-              rv += w * bc_fn(grid.x[nx_i], grid.y[ny_i])
-            }
-          }
-          rhs[id] = rv
-        }
+    for id = 0; id < n_total; id = id + 1 {
+      if is_bc.unsafe_get(id) {
+        rhs.unsafe_set(id, bc_rhs.unsafe_get(id))
+      } else {
+        rhs.unsafe_set(id, u.unsafe_get(id) + bc_rhs.unsafe_get(id))
       }
     }
-    u = @sparse.cg(csr, rhs, x0=u, tol~).x
+    u = @sparse.cg_with_ic0(csr, precond, rhs, x0=u, tol~).x
   }
   u
 }
@@ -135,7 +156,7 @@ pub(all) struct RobinEdge {
 
 ///|
 /// 2D Linear P1 Triangular FEM for `-nabla^2 u = f` supporting mixed Dirichlet nodes
-/// and Robin/Neumann boundary edges (`du/dn + gamma * u = flux`).
+/// and Robin/Neumann boundary edges (`du/dn + gamma * u = flux`), solved via `@sparse.cg_ic0`.
 pub fn solve_poisson_2d_fem_mixed(
   mesh : @mesh.TriMesh2D,
   rhs_fn : (Double, Double) -> Double,
@@ -145,64 +166,94 @@ pub fn solve_poisson_2d_fem_mixed(
   tol? : Double = 1.0e-10,
 ) -> Array[Double] raise @numeric.NumericError {
   let n_nodes = mesh.vertices.length()
-  let is_dir = Array::make(n_nodes, false)
-  let dir_val = Array::make(n_nodes, 0.0)
+  let is_dir = FixedArray::make(n_nodes, false)
+  let dir_val = FixedArray::make(n_nodes, 0.0)
+  let verts = mesh.vertices
   for dn in dirichlet_nodes {
-    is_dir[dn] = true
-    let p = mesh.vertices[dn]
-    dir_val[dn] = dirichlet_fn(p.x, p.y)
+    is_dir.unsafe_set(dn, true)
+    let p = verts.unsafe_get(dn)
+    dir_val.unsafe_set(dn, dirichlet_fn(p.x, p.y))
   }
   let coo = @sparse.CooMatrix::new(n_nodes, n_nodes)
   let load = Array::make(n_nodes, 0.0)
+  let b_c = FixedArray::make(3, 0.0)
+  let c_c = FixedArray::make(3, 0.0)
+  let nodes = FixedArray::make(3, 0)
   // Interior stiffness & load assembly
   for tri in mesh.triangles {
     let (i0, i1, i2) = tri
-    let p0 = mesh.vertices[i0]
-    let p1 = mesh.vertices[i1]
-    let p2 = mesh.vertices[i2]
+    let p0 = verts.unsafe_get(i0)
+    let p1 = verts.unsafe_get(i1)
+    let p2 = verts.unsafe_get(i2)
     let det = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)
     let area = 0.5 * det.abs()
-    if area <= 1.0e-18 { continue }
-    let b_c = [p1.y - p2.y, p2.y - p0.y, p0.y - p1.y]
-    let c_c = [p2.x - p1.x, p0.x - p2.x, p1.x - p0.x]
-    let nodes = [i0, i1, i2]
+    if area <= 1.0e-18 {
+      continue
+    }
+    let inv_4a = 0.25 / area
+    b_c.unsafe_set(0, p1.y - p2.y)
+    b_c.unsafe_set(1, p2.y - p0.y)
+    b_c.unsafe_set(2, p0.y - p1.y)
+    c_c.unsafe_set(0, p2.x - p1.x)
+    c_c.unsafe_set(1, p0.x - p2.x)
+    c_c.unsafe_set(2, p1.x - p0.x)
+    nodes.unsafe_set(0, i0)
+    nodes.unsafe_set(1, i1)
+    nodes.unsafe_set(2, i2)
     let cx = (p0.x + p1.x + p2.x) / 3.0
     let cy = (p0.y + p1.y + p2.y) / 3.0
     let f_elem = rhs_fn(cx, cy) * area / 3.0
     for a = 0; a < 3; a = a + 1 {
-      let na = nodes[a]
-      if !is_dir[na] { load[na] += f_elem }
-      for b = 0; b < 3; b = b + 1 {
-        let nb = nodes[b]
-        let ke = (b_c[a] * b_c[b] + c_c[a] * c_c[b]) / (4.0 * area)
-        if !is_dir[na] {
-          if is_dir[nb] {
-            load[na] -= ke * dir_val[nb]
+      let na = nodes.unsafe_get(a)
+      let na_dir = is_dir.unsafe_get(na)
+      if !na_dir {
+        load.unsafe_set(na, load.unsafe_get(na) + f_elem)
+      }
+      let ba = b_c.unsafe_get(a)
+      let ca = c_c.unsafe_get(a)
+      for b = a; b < 3; b = b + 1 {
+        let nb = nodes.unsafe_get(b)
+        let ke = (ba * b_c.unsafe_get(b) + ca * c_c.unsafe_get(b)) * inv_4a
+        let nb_dir = is_dir.unsafe_get(nb)
+        if !na_dir {
+          if nb_dir {
+            load.unsafe_set(na, load.unsafe_get(na) - ke * dir_val.unsafe_get(nb))
           } else {
             coo.push(na, nb, ke)
+          }
+        }
+        if b != a && !nb_dir {
+          if na_dir {
+            load.unsafe_set(nb, load.unsafe_get(nb) - ke * dir_val.unsafe_get(na))
+          } else {
+            coo.push(nb, na, ke)
           }
         }
       }
     }
   }
   // Robin/Neumann edge contributions: int_e gamma * phi_a * phi_b ds and int_e flux * phi_a ds
+  let enodes = FixedArray::make(2, 0)
   for edge in robin_edges {
-    let p0 = mesh.vertices[edge.n0]
-    let p1 = mesh.vertices[edge.n1]
-    let elen = p0.distance(p1)
-    let enodes = [edge.n0, edge.n1]
+    let p0 = verts.unsafe_get(edge.n0)
+    let p1 = verts.unsafe_get(edge.n1)
+    let dx = p1.x - p0.x
+    let dy = p1.y - p0.y
+    let elen = (dx * dx + dy * dy).sqrt()
+    enodes.unsafe_set(0, edge.n0)
+    enodes.unsafe_set(1, edge.n1)
     for a = 0; a < 2; a = a + 1 {
-      let na = enodes[a]
-      if !is_dir[na] {
-        load[na] += 0.5 * elen * edge.flux
+      let na = enodes.unsafe_get(a)
+      if !is_dir.unsafe_get(na) {
+        load.unsafe_set(na, load.unsafe_get(na) + 0.5 * elen * edge.flux)
       }
       if edge.gamma != 0.0 {
         for b = 0; b < 2; b = b + 1 {
-          let nb = enodes[b]
+          let nb = enodes.unsafe_get(b)
           let me = edge.gamma * elen * (if a == b { 1.0 / 3.0 } else { 1.0 / 6.0 })
-          if !is_dir[na] {
-            if is_dir[nb] {
-              load[na] -= me * dir_val[nb]
+          if !is_dir.unsafe_get(na) {
+            if is_dir.unsafe_get(nb) {
+              load.unsafe_set(na, load.unsafe_get(na) - me * dir_val.unsafe_get(nb))
             } else {
               coo.push(na, nb, me)
             }
@@ -213,7 +264,7 @@ pub fn solve_poisson_2d_fem_mixed(
   }
   for dn in dirichlet_nodes {
     coo.push(dn, dn, 1.0)
-    load[dn] = dir_val[dn]
+    load.unsafe_set(dn, dir_val.unsafe_get(dn))
   }
-  @sparse.cg(coo.to_csr(), load, tol~).x
+  @sparse.cg_ic0(coo.to_csr(), load, tol~).x
 }

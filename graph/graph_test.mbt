@@ -69,3 +69,60 @@ test "graph dijkstra, astar, components, SCC, topo_sort, MST, and linear_sum_ass
   assert_eq(asgn2.col_ind, [1, 0])
   assert_true((asgn2.total_cost - 3.0).abs() < 1.0e-12)
 }
+
+///|
+test "linear_sum_assignment optimality on ties, maximize, wide rectangular, and 5x5 brute-force" {
+  // All-equal degenerate cost matrix
+  let eq_cost = @matrix.Matrix::from_rows([
+    [5.0, 5.0, 5.0, 5.0],
+    [5.0, 5.0, 5.0, 5.0],
+    [5.0, 5.0, 5.0, 5.0],
+    [5.0, 5.0, 5.0, 5.0],
+  ])
+  let eq_res = @graph.linear_sum_assignment(eq_cost)
+  assert_true((eq_res.total_cost - 20.0).abs() < 1.0e-12)
+
+  // Maximize with negative and positive costs
+  let max_cost = @matrix.Matrix::from_rows([
+    [-1.0, 10.0, 3.0],
+    [8.0, 2.0, -5.0],
+    [4.0, 9.0, 7.0],
+  ])
+  let max_res = @graph.linear_sum_assignment(max_cost, maximize=true)
+  assert_true((max_res.total_cost - 25.0).abs() < 1.0e-12)
+
+  // Wide rectangular 2x5
+  let wide = @matrix.Matrix::from_rows([
+    [10.0, 2.0, 9.0, 1.0, 8.0],
+    [7.0, 3.0, 6.0, 1.5, 4.0],
+  ])
+  let wide_res = @graph.linear_sum_assignment(wide)
+  assert_true((wide_res.total_cost - 3.5).abs() < 1.0e-12)
+
+  // Exact brute-force check on 5x5 matrix
+  let c5 = @matrix.Matrix::from_rows([
+    [7.0, 2.0, 9.0, 4.0, 6.0],
+    [3.0, 8.0, 1.0, 5.0, 7.0],
+    [6.0, 4.0, 8.0, 2.0, 3.0],
+    [9.0, 1.0, 5.0, 7.0, 4.0],
+    [2.0, 6.0, 3.0, 8.0, 1.0],
+  ])
+  let res5 = @graph.linear_sum_assignment(c5)
+  let mut bf_min = 1.0e300
+  for p0 = 0; p0 < 5; p0 = p0 + 1 {
+    for p1 = 0; p1 < 5; p1 = p1 + 1 {
+      if p1 == p0 { continue }
+      for p2 = 0; p2 < 5; p2 = p2 + 1 {
+        if p2 == p0 || p2 == p1 { continue }
+        for p3 = 0; p3 < 5; p3 = p3 + 1 {
+          if p3 == p0 || p3 == p1 || p3 == p2 { continue }
+          let p4 = 10 - p0 - p1 - p2 - p3
+          let s = c5.unsafe_get(0, p0) + c5.unsafe_get(1, p1) + c5.unsafe_get(2, p2) +
+            c5.unsafe_get(3, p3) + c5.unsafe_get(4, p4)
+          if s < bf_min { bf_min = s }
+        }
+      }
+    }
+  }
+  assert_true((res5.total_cost - bf_min).abs() < 1.0e-12)
+}

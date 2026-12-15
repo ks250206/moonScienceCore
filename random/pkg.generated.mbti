@@ -16,7 +16,8 @@ pub struct Rng {
   mut s1 : UInt64
   mut s2 : UInt64
   mut s3 : UInt64
-  mut spare_normal : Double?
+  mut has_spare : Bool
+  mut spare : Double
 }
 pub fn Rng::bernoulli(Self, Double) -> Bool raise @numeric.NumericError
 pub fn Rng::beta(Self, Double, Double) -> Double raise @numeric.NumericError
@@ -37,7 +38,7 @@ pub struct SobolSeq {
   dim : Int32
   mut index : UInt32
   x : FixedArray[UInt32]
-  v : Array[FixedArray[UInt32]]
+  v : FixedArray[UInt32]
 }
 pub fn SobolSeq::new(Int32) -> Self raise @numeric.NumericError
 pub fn SobolSeq::next(Self) -> Array[Double]

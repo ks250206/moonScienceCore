@@ -183,13 +183,15 @@ pub fn Parameters::resolve(
 
 ///|
 /// Composable parametric 1D model supporting `+` and `*` model algebra, zero-allocation
-/// `eval_into`, and individual component inspection.
+/// `eval_into`, individual component inspection, and internal analytic/component-sparse Jacobians.
 pub struct Model {
   name : String
   param_names : Array[String]
   eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
   eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError
   components : Array[(String, (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError)]
+  priv analytic_jac_fn : ((Array[Double], Map[String, Double], Map[String, Int], FixedArray[Double], Int, Array[Double]?) -> Unit raise @numeric.NumericError)?
+  priv add_parts : Array[Model]?
 }
 
 ///|
@@ -251,14 +253,38 @@ fn merge_unique(a : Array[String], b : Array[String]) -> Array[String] {
 }
 
 ///|
-/// Additive model composition `m1 + m2` preserving individual component evaluators
-/// and zero-allocation in-place accumulation via `eval_into`.
+/// Additive model composition `m1 + m2` preserving individual component evaluators,
+/// zero-allocation in-place accumulation via `eval_into`, and analytic/component-sparse Jacobians.
 pub impl Add for Model with fn add(self, other) {
   let f1_into = self.eval_into_fn
   let f2_into = other.eval_into_fn
   let comps = self.components.copy()
   for c in other.components {
     comps.push(c)
+  }
+  let parts : Array[Model] = []
+  match self.add_parts {
+    Some(ps) => for p in ps { parts.push(p) }
+    None => parts.push(self)
+  }
+  match other.add_parts {
+    Some(ps) => for p in ps { parts.push(p) }
+    None => parts.push(other)
+  }
+  let analytic_jac_fn = match (self.analytic_jac_fn, other.analytic_jac_fn) {
+    (Some(j1), Some(j2)) =>
+      Some(fn(
+        x : Array[Double],
+        vals : Map[String, Double],
+        col_map : Map[String, Int],
+        jraw : FixedArray[Double],
+        n_vary : Int,
+        weights : Array[Double]?,
+      ) -> Unit raise @numeric.NumericError {
+        j1(x, vals, col_map, jraw, n_vary, weights)
+        j2(x, vals, col_map, jraw, n_vary, weights)
+      })
+    _ => None
   }
   let eval_into_fn = fn(
     x : Array[Double],
@@ -279,6 +305,8 @@ pub impl Add for Model with fn add(self, other) {
     },
     eval_into_fn,
     components: comps,
+    analytic_jac_fn,
+    add_parts: Some(parts),
   }
 }
 
@@ -323,6 +351,8 @@ pub impl Mul for Model with fn mul(self, other) {
     eval_fn,
     eval_into_fn,
     components: [(combined_name, eval_fn)],
+    analytic_jac_fn: None,
+    add_parts: None,
   }
 }
 
@@ -352,7 +382,42 @@ fn fast_model(
     eval_into_fn(x, vals, out, false)
     out
   }
-  { name, param_names, eval_fn, eval_into_fn, components: [(name, eval_fn)] }
+  {
+    name,
+    param_names,
+    eval_fn,
+    eval_into_fn,
+    components: [(name, eval_fn)],
+    analytic_jac_fn: None,
+    add_parts: None,
+  }
+}
+
+///|
+/// Internal helper creating a zero-allocation `Model` with an analytic Jacobian accumulator.
+fn fast_model_analytic(
+  name : String,
+  param_names : Array[String],
+  eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError,
+  analytic_jac_fn : (Array[Double], Map[String, Double], Map[String, Int], FixedArray[Double], Int, Array[Double]?) -> Unit raise @numeric.NumericError,
+) -> Model {
+  let eval_fn = fn(
+    x : Array[Double],
+    vals : Map[String, Double],
+  ) -> Array[Double] raise @numeric.NumericError {
+    let out = Array::make(x.length(), 0.0)
+    eval_into_fn(x, vals, out, false)
+    out
+  }
+  {
+    name,
+    param_names,
+    eval_fn,
+    eval_into_fn,
+    components: [(name, eval_fn)],
+    analytic_jac_fn: Some(analytic_jac_fn),
+    add_parts: None,
+  }
 }
 
 ///|
@@ -380,7 +445,15 @@ pub fn custom_model(
       }
     }
   }
-  { name, param_names, eval_fn, eval_into_fn, components: [(name, eval_fn)] }
+  {
+    name,
+    param_names,
+    eval_fn,
+    eval_into_fn,
+    components: [(name, eval_fn)],
+    analytic_jac_fn: None,
+    add_parts: None,
+  }
 }
 
 ///|
@@ -388,19 +461,44 @@ pub fn custom_model(
 pub fn constant_model(prefix? : String = "") -> Model {
   let p_c = "\{prefix}c"
   let cname = if prefix == "" { "constant" } else { "\{prefix}constant" }
-  fast_model(cname, [p_c], (x, vals, out, acc) => {
-    let c = require_param(vals, p_c)
-    let n = x.length()
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, out.unsafe_get(i) + c)
+  fast_model_analytic(
+    cname,
+    [p_c],
+    (x, vals, out, acc) => {
+      let c = require_param(vals, p_c)
+      let n = x.length()
+      if acc {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, out.unsafe_get(i) + c)
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, c)
+        }
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, c)
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let _ = require_param(vals, p_c)
+      match col_map.get(p_c) {
+        Some(col) => {
+          let n = x.length()
+          match weights {
+            Some(w) =>
+              for i = 0; i < n; i = i + 1 {
+                let idx = i * n_vary + col
+                jraw.unsafe_set(idx, jraw.unsafe_get(idx) + w.unsafe_get(i))
+              }
+            None =>
+              for i = 0; i < n; i = i + 1 {
+                let idx = i * n_vary + col
+                jraw.unsafe_set(idx, jraw.unsafe_get(idx) + 1.0)
+              }
+          }
+        }
+        None => ()
       }
-    }
-  })
+    },
+  )
 }
 
 ///|
@@ -409,20 +507,57 @@ pub fn linear_model(prefix? : String = "") -> Model {
   let p_s = "\{prefix}slope"
   let p_i = "\{prefix}intercept"
   let cname = if prefix == "" { "linear" } else { "\{prefix}linear" }
-  fast_model(cname, [p_s, p_i], (x, vals, out, acc) => {
-    let slope = require_param(vals, p_s)
-    let intercept = require_param(vals, p_i)
-    let n = x.length()
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, out.unsafe_get(i) + slope * x.unsafe_get(i) + intercept)
+  fast_model_analytic(
+    cname,
+    [p_s, p_i],
+    (x, vals, out, acc) => {
+      let slope = require_param(vals, p_s)
+      let intercept = require_param(vals, p_i)
+      let n = x.length()
+      if acc {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, out.unsafe_get(i) + slope * x.unsafe_get(i) + intercept)
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, slope * x.unsafe_get(i) + intercept)
+        }
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, slope * x.unsafe_get(i) + intercept)
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let _ = require_param(vals, p_s)
+      let _ = require_param(vals, p_i)
+      let cs = col_map.get(p_s).unwrap_or(-1)
+      let ci = col_map.get(p_i).unwrap_or(-1)
+      if cs < 0 && ci < 0 {
+        return
       }
-    }
-  })
+      let n = x.length()
+      match weights {
+        Some(w) =>
+          for i = 0; i < n; i = i + 1 {
+            let wi = w.unsafe_get(i)
+            let row = i * n_vary
+            if cs >= 0 {
+              jraw.unsafe_set(row + cs, jraw.unsafe_get(row + cs) + wi * x.unsafe_get(i))
+            }
+            if ci >= 0 {
+              jraw.unsafe_set(row + ci, jraw.unsafe_get(row + ci) + wi)
+            }
+          }
+        None =>
+          for i = 0; i < n; i = i + 1 {
+            let row = i * n_vary
+            if cs >= 0 {
+              jraw.unsafe_set(row + cs, jraw.unsafe_get(row + cs) + x.unsafe_get(i))
+            }
+            if ci >= 0 {
+              jraw.unsafe_set(row + ci, jraw.unsafe_get(row + ci) + 1.0)
+            }
+          }
+      }
+    },
+  )
 }
 
 ///|
@@ -430,32 +565,81 @@ pub fn linear_model(prefix? : String = "") -> Model {
 pub fn polynomial_model(degree : Int, prefix? : String = "") -> Model {
   let names = Array::makei(degree + 1, fn(k) { "\{prefix}c\{k}" })
   let cname = if prefix == "" { "poly" } else { "\{prefix}poly" }
-  fast_model(cname, names, (x, vals, out, acc) => {
-    let coeffs = FixedArray::make(degree + 1, 0.0)
-    for k = 0; k <= degree; k = k + 1 {
-      coeffs.unsafe_set(k, require_param(vals, names.unsafe_get(k)))
-    }
-    let n = x.length()
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        let xi = x.unsafe_get(i)
-        let mut h = 0.0
-        for k = degree; k >= 0; k = k - 1 {
-          h = h * xi + coeffs.unsafe_get(k)
-        }
-        out.unsafe_set(i, out.unsafe_get(i) + h)
+  fast_model_analytic(
+    cname,
+    names,
+    (x, vals, out, acc) => {
+      let coeffs = FixedArray::make(degree + 1, 0.0)
+      for k = 0; k <= degree; k = k + 1 {
+        coeffs.unsafe_set(k, require_param(vals, names.unsafe_get(k)))
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        let xi = x.unsafe_get(i)
-        let mut h = 0.0
-        for k = degree; k >= 0; k = k - 1 {
-          h = h * xi + coeffs.unsafe_get(k)
+      let n = x.length()
+      if acc {
+        for i = 0; i < n; i = i + 1 {
+          let xi = x.unsafe_get(i)
+          let mut h = 0.0
+          for k = degree; k >= 0; k = k - 1 {
+            h = h * xi + coeffs.unsafe_get(k)
+          }
+          out.unsafe_set(i, out.unsafe_get(i) + h)
         }
-        out.unsafe_set(i, h)
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          let xi = x.unsafe_get(i)
+          let mut h = 0.0
+          for k = degree; k >= 0; k = k - 1 {
+            h = h * xi + coeffs.unsafe_get(k)
+          }
+          out.unsafe_set(i, h)
+        }
       }
-    }
-  })
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let cols = FixedArray::make(degree + 1, -1)
+      let mut any = false
+      for k = 0; k <= degree; k = k + 1 {
+        let nm = names.unsafe_get(k)
+        let _ = require_param(vals, nm)
+        let c = col_map.get(nm).unwrap_or(-1)
+        cols.unsafe_set(k, c)
+        if c >= 0 {
+          any = true
+        }
+      }
+      if !any {
+        return
+      }
+      let n = x.length()
+      match weights {
+        Some(w) =>
+          for i = 0; i < n; i = i + 1 {
+            let xi = x.unsafe_get(i)
+            let row = i * n_vary
+            let mut pw = w.unsafe_get(i)
+            for k = 0; k <= degree; k = k + 1 {
+              let ck = cols.unsafe_get(k)
+              if ck >= 0 {
+                jraw.unsafe_set(row + ck, jraw.unsafe_get(row + ck) + pw)
+              }
+              pw *= xi
+            }
+          }
+        None =>
+          for i = 0; i < n; i = i + 1 {
+            let xi = x.unsafe_get(i)
+            let row = i * n_vary
+            let mut pw = 1.0
+            for k = 0; k <= degree; k = k + 1 {
+              let ck = cols.unsafe_get(k)
+              if ck >= 0 {
+                jraw.unsafe_set(row + ck, jraw.unsafe_get(row + ck) + pw)
+              }
+              pw *= xi
+            }
+          }
+      }
+    },
+  )
 }
 
 ///|
@@ -465,33 +649,109 @@ pub fn gaussian_model(prefix? : String = "") -> Model {
   let p_c = "\{prefix}center"
   let p_s = "\{prefix}sigma"
   let cname = if prefix == "" { "gaussian" } else { "\{prefix}gaussian" }
-  fast_model(cname, [p_a, p_c, p_s], (x, vals, out, acc) => {
-    let a = require_param(vals, p_a)
-    let c = require_param(vals, p_c)
-    let s = require_param(vals, p_s)
-    let n = x.length()
-    if s <= 0.0 {
-      if !acc {
+  fast_model_analytic(
+    cname,
+    [p_a, p_c, p_s],
+    (x, vals, out, acc) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let s = require_param(vals, p_s)
+      let n = x.length()
+      if s <= 0.0 {
+        if !acc {
+          for i = 0; i < n; i = i + 1 {
+            out.unsafe_set(i, 0.0)
+          }
+        }
+        return
+      }
+      let norm = a / (s * @numeric.SQRT_2 * @numeric.SQRT_PI)
+      let inv_2s2 = -0.5 / (s * s)
+      if acc {
         for i = 0; i < n; i = i + 1 {
-          out.unsafe_set(i, 0.0)
+          let d = x.unsafe_get(i) - c
+          out.unsafe_set(i, out.unsafe_get(i) + norm * @math.exp(d * d * inv_2s2))
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          let d = x.unsafe_get(i) - c
+          out.unsafe_set(i, norm * @math.exp(d * d * inv_2s2))
         }
       }
-      return
-    }
-    let norm = a / (s * @numeric.SQRT_2 * @numeric.SQRT_PI)
-    let inv_2s2 = -0.5 / (s * s)
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        let d = x.unsafe_get(i) - c
-        out.unsafe_set(i, out.unsafe_get(i) + norm * @math.exp(d * d * inv_2s2))
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let s = require_param(vals, p_s)
+      if s <= 0.0 {
+        return
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        let d = x.unsafe_get(i) - c
-        out.unsafe_set(i, norm * @math.exp(d * d * inv_2s2))
+      let ca = col_map.get(p_a).unwrap_or(-1)
+      let cc = col_map.get(p_c).unwrap_or(-1)
+      let cs = col_map.get(p_s).unwrap_or(-1)
+      if ca < 0 && cc < 0 && cs < 0 {
+        return
       }
-    }
-  })
+      let inv_s = 1.0 / s
+      let inv_s2 = inv_s * inv_s
+      let inv_2s2 = -0.5 * inv_s2
+      let inv_norm_unit = inv_s / (@numeric.SQRT_2 * @numeric.SQRT_PI)
+      let n = x.length()
+      match weights {
+        Some(w) =>
+          for i = 0; i < n; i = i + 1 {
+            let d = x.unsafe_get(i) - c
+            let d2 = d * d
+            let g0 = inv_norm_unit * @math.exp(d2 * inv_2s2)
+            let wi = w.unsafe_get(i)
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + wi * g0)
+            }
+            if cc >= 0 || cs >= 0 {
+              let wg = wi * a * g0
+              if cc >= 0 {
+                jraw.unsafe_set(
+                  row + cc,
+                  jraw.unsafe_get(row + cc) + wg * d * inv_s2,
+                )
+              }
+              if cs >= 0 {
+                jraw.unsafe_set(
+                  row + cs,
+                  jraw.unsafe_get(row + cs) + wg * (d2 * inv_s2 - 1.0) * inv_s,
+                )
+              }
+            }
+          }
+        None =>
+          for i = 0; i < n; i = i + 1 {
+            let d = x.unsafe_get(i) - c
+            let d2 = d * d
+            let g0 = inv_norm_unit * @math.exp(d2 * inv_2s2)
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + g0)
+            }
+            if cc >= 0 || cs >= 0 {
+              let ag = a * g0
+              if cc >= 0 {
+                jraw.unsafe_set(
+                  row + cc,
+                  jraw.unsafe_get(row + cc) + ag * d * inv_s2,
+                )
+              }
+              if cs >= 0 {
+                jraw.unsafe_set(
+                  row + cs,
+                  jraw.unsafe_get(row + cs) + ag * (d2 * inv_s2 - 1.0) * inv_s,
+                )
+              }
+            }
+          }
+      }
+    },
+  )
 }
 
 ///|
@@ -501,33 +761,106 @@ pub fn lorentzian_model(prefix? : String = "") -> Model {
   let p_c = "\{prefix}center"
   let p_g = "\{prefix}gamma"
   let cname = if prefix == "" { "lorentzian" } else { "\{prefix}lorentzian" }
-  fast_model(cname, [p_a, p_c, p_g], (x, vals, out, acc) => {
-    let a = require_param(vals, p_a)
-    let c = require_param(vals, p_c)
-    let g = require_param(vals, p_g)
-    let n = x.length()
-    if g <= 0.0 {
-      if !acc {
+  fast_model_analytic(
+    cname,
+    [p_a, p_c, p_g],
+    (x, vals, out, acc) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let g = require_param(vals, p_g)
+      let n = x.length()
+      if g <= 0.0 {
+        if !acc {
+          for i = 0; i < n; i = i + 1 {
+            out.unsafe_set(i, 0.0)
+          }
+        }
+        return
+      }
+      let norm = a * g / @numeric.PI
+      let g2 = g * g
+      if acc {
         for i = 0; i < n; i = i + 1 {
-          out.unsafe_set(i, 0.0)
+          let d = x.unsafe_get(i) - c
+          out.unsafe_set(i, out.unsafe_get(i) + norm / (d * d + g2))
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          let d = x.unsafe_get(i) - c
+          out.unsafe_set(i, norm / (d * d + g2))
         }
       }
-      return
-    }
-    let norm = a * g / @numeric.PI
-    let g2 = g * g
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        let d = x.unsafe_get(i) - c
-        out.unsafe_set(i, out.unsafe_get(i) + norm / (d * d + g2))
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let g = require_param(vals, p_g)
+      if g <= 0.0 {
+        return
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        let d = x.unsafe_get(i) - c
-        out.unsafe_set(i, norm / (d * d + g2))
+      let ca = col_map.get(p_a).unwrap_or(-1)
+      let cc = col_map.get(p_c).unwrap_or(-1)
+      let cg = col_map.get(p_g).unwrap_or(-1)
+      if ca < 0 && cc < 0 && cg < 0 {
+        return
       }
-    }
-  })
+      let g2 = g * g
+      let inv_pi = 1.0 / @numeric.PI
+      let g_pi = g * inv_pi
+      let a_pi = a * inv_pi
+      let two_ag_pi = 2.0 * a * g_pi
+      let n = x.length()
+      match weights {
+        Some(w) =>
+          for i = 0; i < n; i = i + 1 {
+            let d = x.unsafe_get(i) - c
+            let d2 = d * d
+            let inv_den = 1.0 / (d2 + g2)
+            let inv_den2 = inv_den * inv_den
+            let wi = w.unsafe_get(i)
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + wi * g_pi * inv_den)
+            }
+            if cc >= 0 {
+              jraw.unsafe_set(
+                row + cc,
+                jraw.unsafe_get(row + cc) + wi * two_ag_pi * d * inv_den2,
+              )
+            }
+            if cg >= 0 {
+              jraw.unsafe_set(
+                row + cg,
+                jraw.unsafe_get(row + cg) + wi * a_pi * (d2 - g2) * inv_den2,
+              )
+            }
+          }
+        None =>
+          for i = 0; i < n; i = i + 1 {
+            let d = x.unsafe_get(i) - c
+            let d2 = d * d
+            let inv_den = 1.0 / (d2 + g2)
+            let inv_den2 = inv_den * inv_den
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + g_pi * inv_den)
+            }
+            if cc >= 0 {
+              jraw.unsafe_set(
+                row + cc,
+                jraw.unsafe_get(row + cc) + two_ag_pi * d * inv_den2,
+              )
+            }
+            if cg >= 0 {
+              jraw.unsafe_set(
+                row + cg,
+                jraw.unsafe_get(row + cg) + a_pi * (d2 - g2) * inv_den2,
+              )
+            }
+          }
+      }
+    },
+  )
 }
 
 ///|
@@ -564,22 +897,113 @@ pub fn pseudo_voigt_model(prefix? : String = "") -> Model {
   let p_s = "\{prefix}sigma"
   let p_f = "\{prefix}fraction"
   let cname = if prefix == "" { "pseudo_voigt" } else { "\{prefix}pseudo_voigt" }
-  fast_model(cname, [p_a, p_c, p_s, p_f], (x, vals, out, acc) => {
-    let a = require_param(vals, p_a)
-    let c = require_param(vals, p_c)
-    let s = require_param(vals, p_s)
-    let f = require_param(vals, p_f)
-    let n = x.length()
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, out.unsafe_get(i) + @signal.pseudo_voigt(x.unsafe_get(i), a, c, s, f))
+  let sqrt_2ln2 = (2.0 * @numeric.LN_2).sqrt()
+  fast_model_analytic(
+    cname,
+    [p_a, p_c, p_s, p_f],
+    (x, vals, out, acc) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let s = require_param(vals, p_s)
+      let f = require_param(vals, p_f)
+      let n = x.length()
+      if s <= 0.0 {
+        if !acc {
+          for i = 0; i < n; i = i + 1 {
+            out.unsafe_set(i, 0.0)
+          }
+        }
+        return
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, @signal.pseudo_voigt(x.unsafe_get(i), a, c, s, f))
+      let sg = s / sqrt_2ln2
+      let norm_g = (1.0 - f) * a / (sg * @numeric.SQRT_2 * @numeric.SQRT_PI)
+      let inv_2sg2 = -0.5 / (sg * sg)
+      let norm_l = f * a * s / @numeric.PI
+      let s2 = s * s
+      if acc {
+        for i = 0; i < n; i = i + 1 {
+          let d = x.unsafe_get(i) - c
+          let d2 = d * d
+          out.unsafe_set(
+            i,
+            out.unsafe_get(i) + norm_g * @math.exp(d2 * inv_2sg2) + norm_l / (d2 + s2),
+          )
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          let d = x.unsafe_get(i) - c
+          let d2 = d * d
+          out.unsafe_set(i, norm_g * @math.exp(d2 * inv_2sg2) + norm_l / (d2 + s2))
+        }
       }
-    }
-  })
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let a = require_param(vals, p_a)
+      let c = require_param(vals, p_c)
+      let s = require_param(vals, p_s)
+      let f = require_param(vals, p_f)
+      if s <= 0.0 {
+        return
+      }
+      let ca = col_map.get(p_a).unwrap_or(-1)
+      let cc = col_map.get(p_c).unwrap_or(-1)
+      let cs = col_map.get(p_s).unwrap_or(-1)
+      let cf = col_map.get(p_f).unwrap_or(-1)
+      if ca < 0 && cc < 0 && cs < 0 && cf < 0 {
+        return
+      }
+      let sg = s / sqrt_2ln2
+      let inv_s = 1.0 / s
+      let inv_sg2 = 1.0 / (sg * sg)
+      let inv_2sg2 = -0.5 * inv_sg2
+      let inv_g_unit = 1.0 / (sg * @numeric.SQRT_2 * @numeric.SQRT_PI)
+      let inv_pi = 1.0 / @numeric.PI
+      let s_pi = s * inv_pi
+      let s2 = s * s
+      let omf = 1.0 - f
+      let n = x.length()
+      for i = 0; i < n; i = i + 1 {
+        let d = x.unsafe_get(i) - c
+        let d2 = d * d
+        let g0 = inv_g_unit * @math.exp(d2 * inv_2sg2)
+        let inv_den = 1.0 / (d2 + s2)
+        let l0 = s_pi * inv_den
+        let wi = match weights {
+          Some(w) => w.unsafe_get(i)
+          None => 1.0
+        }
+        let row = i * n_vary
+        if ca >= 0 {
+          jraw.unsafe_set(
+            row + ca,
+            jraw.unsafe_get(row + ca) + wi * (omf * g0 + f * l0),
+          )
+        }
+        if cc >= 0 {
+          let dg_dc = a * g0 * d * inv_sg2
+          let dl_dc = 2.0 * a * l0 * d * inv_den
+          jraw.unsafe_set(
+            row + cc,
+            jraw.unsafe_get(row + cc) + wi * (omf * dg_dc + f * dl_dc),
+          )
+        }
+        if cs >= 0 {
+          let dg_ds = a * g0 * (d2 * inv_sg2 - 1.0) * inv_s
+          let dl_ds = a * inv_pi * (d2 - s2) * inv_den * inv_den
+          jraw.unsafe_set(
+            row + cs,
+            jraw.unsafe_get(row + cs) + wi * (omf * dg_ds + f * dl_ds),
+          )
+        }
+        if cf >= 0 {
+          jraw.unsafe_set(
+            row + cf,
+            jraw.unsafe_get(row + cf) + wi * a * (l0 - g0),
+          )
+        }
+      }
+    },
+  )
 }
 
 ///|
@@ -588,21 +1012,70 @@ pub fn exponential_model(prefix? : String = "") -> Model {
   let p_a = "\{prefix}amplitude"
   let p_d = "\{prefix}decay"
   let cname = if prefix == "" { "exponential" } else { "\{prefix}exponential" }
-  fast_model(cname, [p_a, p_d], (x, vals, out, acc) => {
-    let a = require_param(vals, p_a)
-    let d = require_param(vals, p_d)
-    let inv_d = -1.0 / d
-    let n = x.length()
-    if acc {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, out.unsafe_get(i) + a * @math.exp(x.unsafe_get(i) * inv_d))
+  fast_model_analytic(
+    cname,
+    [p_a, p_d],
+    (x, vals, out, acc) => {
+      let a = require_param(vals, p_a)
+      let d = require_param(vals, p_d)
+      let inv_d = -1.0 / d
+      let n = x.length()
+      if acc {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, out.unsafe_get(i) + a * @math.exp(x.unsafe_get(i) * inv_d))
+        }
+      } else {
+        for i = 0; i < n; i = i + 1 {
+          out.unsafe_set(i, a * @math.exp(x.unsafe_get(i) * inv_d))
+        }
       }
-    } else {
-      for i = 0; i < n; i = i + 1 {
-        out.unsafe_set(i, a * @math.exp(x.unsafe_get(i) * inv_d))
+    },
+    (x, vals, col_map, jraw, n_vary, weights) => {
+      let a = require_param(vals, p_a)
+      let d = require_param(vals, p_d)
+      let ca = col_map.get(p_a).unwrap_or(-1)
+      let cd = col_map.get(p_d).unwrap_or(-1)
+      if ca < 0 && cd < 0 {
+        return
       }
-    }
-  })
+      let inv_d = -1.0 / d
+      let a_inv_d2 = a / (d * d)
+      let n = x.length()
+      match weights {
+        Some(w) =>
+          for i = 0; i < n; i = i + 1 {
+            let xi = x.unsafe_get(i)
+            let e = @math.exp(xi * inv_d)
+            let wi = w.unsafe_get(i)
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + wi * e)
+            }
+            if cd >= 0 {
+              jraw.unsafe_set(
+                row + cd,
+                jraw.unsafe_get(row + cd) + wi * a_inv_d2 * xi * e,
+              )
+            }
+          }
+        None =>
+          for i = 0; i < n; i = i + 1 {
+            let xi = x.unsafe_get(i)
+            let e = @math.exp(xi * inv_d)
+            let row = i * n_vary
+            if ca >= 0 {
+              jraw.unsafe_set(row + ca, jraw.unsafe_get(row + ca) + e)
+            }
+            if cd >= 0 {
+              jraw.unsafe_set(
+                row + cd,
+                jraw.unsafe_get(row + cd) + a_inv_d2 * xi * e,
+              )
+            }
+          }
+      }
+    },
+  )
 }
 
 ///|
@@ -685,7 +1158,49 @@ fn compute_cov_from_jacobian(
         )
       }
     }
-    let svd = @linalg.svd(j_eq)
+    let svd_target = if n_data > 2 * n_vary {
+      // Thin in-place Householder QR: J_eq = Q * R (n_vary x n_vary), preserving singular values & V^T
+      for k = 0; k < n_vary; k = k + 1 {
+        let x0 = eq_raw.unsafe_get(k * n_vary + k)
+        let mut tail_sq = 0.0
+        for i = k + 1; i < n_data; i = i + 1 {
+          let v = eq_raw.unsafe_get(i * n_vary + k)
+          tail_sq += v * v
+        }
+        if tail_sq == 0.0 {
+          continue
+        }
+        let norm_x = (x0 * x0 + tail_sq).sqrt()
+        let r_diag = if x0 >= 0.0 { -norm_x } else { norm_x }
+        let u0 = x0 - r_diag
+        let beta = 2.0 / (u0 * u0 + tail_sq)
+        eq_raw.unsafe_set(k * n_vary + k, r_diag)
+        for j = k + 1; j < n_vary; j = j + 1 {
+          let mut dot = u0 * eq_raw.unsafe_get(k * n_vary + j)
+          for i = k + 1; i < n_data; i = i + 1 {
+            dot += eq_raw.unsafe_get(i * n_vary + k) * eq_raw.unsafe_get(i * n_vary + j)
+          }
+          let tau = beta * dot
+          eq_raw.unsafe_set(k * n_vary + j, eq_raw.unsafe_get(k * n_vary + j) - tau * u0)
+          for i = k + 1; i < n_data; i = i + 1 {
+            let idx = i * n_vary + j
+            eq_raw.unsafe_set(idx, eq_raw.unsafe_get(idx) - tau * eq_raw.unsafe_get(i * n_vary + k))
+          }
+        }
+      }
+      let r_mat = @matrix.Matrix::zeros(n_vary, n_vary)
+      let r_raw = r_mat.raw_data()
+      for i = 0; i < n_vary; i = i + 1 {
+        let roff = i * n_vary
+        for j = i; j < n_vary; j = j + 1 {
+          r_raw.unsafe_set(roff + j, eq_raw.unsafe_get(roff + j))
+        }
+      }
+      r_mat
+    } else {
+      j_eq
+    }
+    let svd = @linalg.svd(svd_target)
     let s = svd.s
     let vt = svd.vt
     if s.length() < n_vary || s[0] <= 0.0 || !@numeric.is_finite(s[0]) {
@@ -835,15 +1350,15 @@ fn fit_residuals_core(
   }
   let x_scale : Array[Double]? = if has_custom_scale { Some(scales) } else { None }
   let bounds = @optimize.Bounds::new(lowers, uppers)
-  // Pre-initialize reusable parameter map and expr list once for the whole fit
+  // Pre-compile all parameter constraint expressions and initialize reusable env map once
   let env = params.init_env()
-  let expr_names = params.expr_names()
-  params.resolve_into(free_names, x0, env, expr_names)
+  let resolver = CompiledResolver::new(params, free_names)
+  resolver.resolve_into_env(x0, env)
   let init_r = residual_fn(env)
   let n_data = init_r.length()
   let wrapped_res = fn(x : Array[Double]) -> Array[Double] {
     try {
-      params.resolve_into(free_names, x, env, expr_names)
+      resolver.resolve_into_env(x, env)
       residual_fn(env)
     } catch {
       _ => Array::make(n_data, 1.0e12)
@@ -1169,7 +1684,12 @@ pub fn fit(
   let n_vary = free_names.length()
   let jac_override : ((Array[Double]) -> @matrix.Matrix)? = if n_vary > 0 {
     let j_env = params.init_env()
-    let expr_names = params.expr_names()
+    let j_resolver = CompiledResolver::new(params, free_names)
+    let has_exprs = j_resolver.expr_slots.length() > 0
+    let col_map : Map[String, Int] = Map([])
+    for c = 0; c < n_vary; c = c + 1 {
+      col_map[free_names[c]] = c
+    }
     let lo_bnds : Array[Double?] = Array::makei(n_vary, fn(c) {
       match params.get(free_names[c]) {
         Some(p) => p.min
@@ -1188,96 +1708,199 @@ pub fn fit(
         None => None
       }
     })
-    let buf0 = Array::make(n, 0.0)
-    let bufp = Array::make(n, 0.0)
-    let x_work = Array::make(n_vary, 0.0)
-    Some(fn(pv : Array[Double]) -> @matrix.Matrix {
-      try {
-        for j = 0; j < n_vary; j = j + 1 {
-          x_work.unsafe_set(j, pv.unsafe_get(j))
-        }
-        params.resolve_into(free_names, x_work, j_env, expr_names)
-        model.eval_into(x, j_env, buf0)
-        let jmat = @matrix.Matrix::zeros(n, n_vary)
-        let jraw = jmat.raw_data()
-        for col = 0; col < n_vary; col = col + 1 {
-          let xj = pv.unsafe_get(col)
-          let sc = match param_scales[col] {
-            Some(s) =>
-              if @numeric.is_finite(s) && s.abs() > 0.0 {
-                s.abs()
-              } else if xj.abs() > 0.0 {
-                xj.abs()
-              } else {
-                1.0
-              }
-            None => if xj.abs() > 0.0 { xj.abs() } else { 1.0 }
-          }
-          let h_mag = @cmp.maximum(@numeric.SQRT_EPS * sc, 1.0e-300)
-          // Bounds-safe step: never step outside [lo, hi]
-          let hi_ok = match hi_bnds[col] {
-            Some(hi) => xj + h_mag <= hi
-            None => true
-          }
-          let lo_ok = match lo_bnds[col] {
-            Some(lo) => xj - h_mag >= lo
-            None => true
-          }
-          let mut h = 0.0
-          if hi_ok {
-            h = h_mag
-          } else if lo_ok {
-            h = -h_mag
+    let compute_fd_step = fn(col : Int, xj : Double) -> Double {
+      let sc = match param_scales[col] {
+        Some(s) =>
+          if @numeric.is_finite(s) && s.abs() > 0.0 {
+            s.abs()
+          } else if xj.abs() > 0.0 {
+            xj.abs()
           } else {
-            let room_hi = match hi_bnds[col] {
-              Some(hi) => hi - xj
-              None => h_mag
-            }
-            let room_lo = match lo_bnds[col] {
-              Some(lo) => xj - lo
-              None => h_mag
-            }
-            let min_room = @cmp.maximum(1.0e-15 * sc, 1.0e-300)
-            if room_hi >= room_lo && room_hi > min_room {
-              h = 0.5 * room_hi
-            } else if room_lo > min_room {
-              h = -0.5 * room_lo
-            }
+            1.0
           }
-          if h == 0.0 {
-            continue
-          }
-          x_work.unsafe_set(col, xj + h)
-          params.resolve_into(free_names, x_work, j_env, expr_names)
-          model.eval_into(x, j_env, bufp)
-          x_work.unsafe_set(col, xj)
-          let inv_h = 1.0 / h
-          match weights {
-            Some(w) =>
-              for i = 0; i < n; i = i + 1 {
-                jraw.unsafe_set(
-                  i * n_vary + col,
-                  w.unsafe_get(i) * (bufp.unsafe_get(i) - buf0.unsafe_get(i)) * inv_h,
-                )
-              }
-            None =>
-              for i = 0; i < n; i = i + 1 {
-                jraw.unsafe_set(
-                  i * n_vary + col,
-                  (bufp.unsafe_get(i) - buf0.unsafe_get(i)) * inv_h,
-                )
-              }
-          }
-        }
-        jmat
-      } catch {
-        _ =>
-          // Signal Jacobian evaluation failure via NaN so the optimizer raises InvalidInput
-          @matrix.Matrix::new(n, n_vary, Array::make(n * n_vary, 0.0 / 0.0)) catch {
-            _ => abort("unreachable")
-          }
+        None => if xj.abs() > 0.0 { xj.abs() } else { 1.0 }
       }
-    })
+      let h_mag = @cmp.maximum(@numeric.SQRT_EPS * sc, 1.0e-300)
+      let hi_ok = match hi_bnds[col] {
+        Some(hi) => xj + h_mag <= hi
+        None => true
+      }
+      let lo_ok = match lo_bnds[col] {
+        Some(lo) => xj - h_mag >= lo
+        None => true
+      }
+      if hi_ok {
+        h_mag
+      } else if lo_ok {
+        -h_mag
+      } else {
+        let room_hi = match hi_bnds[col] {
+          Some(hi) => hi - xj
+          None => h_mag
+        }
+        let room_lo = match lo_bnds[col] {
+          Some(lo) => xj - lo
+          None => h_mag
+        }
+        let min_room = @cmp.maximum(1.0e-15 * sc, 1.0e-300)
+        if room_hi >= room_lo && room_hi > min_room {
+          0.5 * room_hi
+        } else if room_lo > min_room {
+          -0.5 * room_lo
+        } else {
+          0.0
+        }
+      }
+    }
+    // Fast path 1: Full exact analytic Jacobian when all parts are analytic and no expr constraints
+    match (has_exprs, model.analytic_jac_fn) {
+      (false, Some(ajf)) =>
+        Some(fn(pv : Array[Double]) -> @matrix.Matrix {
+          try {
+            j_resolver.resolve_into_env(pv, j_env)
+            let jmat = @matrix.Matrix::zeros(n, n_vary)
+            ajf(x, j_env, col_map, jmat.raw_data(), n_vary, weights)
+            jmat
+          } catch {
+            _ =>
+              @matrix.Matrix::new(n, n_vary, Array::make(n * n_vary, 0.0 / 0.0)) catch {
+                _ => abort("unreachable")
+              }
+          }
+        })
+      _ => {
+        // Fast path 2: Component-sparse / hybrid analytic + FD Jacobian for additive models
+        let parts : Array[Model] = match model.add_parts {
+          Some(ps) => ps
+          None => [model]
+        }
+        // Precompute which free columns each part directly depends on (when !has_exprs)
+        let part_cols : Array[Array[Int]] = Array::makei(parts.length(), fn(pi) {
+          let cols : Array[Int] = []
+          for pn in parts[pi].param_names {
+            match col_map.get(pn) {
+              Some(c) => cols.push(c)
+              None => ()
+            }
+          }
+          cols
+        })
+        let buf0 = Array::make(n, 0.0)
+        let bufp = Array::make(n, 0.0)
+        let x_work = Array::make(n_vary, 0.0)
+        if !has_exprs && parts.length() > 1 {
+          Some(fn(pv : Array[Double]) -> @matrix.Matrix {
+            try {
+              for j = 0; j < n_vary; j = j + 1 {
+                x_work.unsafe_set(j, pv.unsafe_get(j))
+              }
+              j_resolver.resolve_into_env(x_work, j_env)
+              let jmat = @matrix.Matrix::zeros(n, n_vary)
+              let jraw = jmat.raw_data()
+              for pi = 0; pi < parts.length(); pi = pi + 1 {
+                let part = parts[pi]
+                let pcols = part_cols[pi]
+                if pcols.is_empty() {
+                  continue
+                }
+                match part.analytic_jac_fn {
+                  Some(ajf) => ajf(x, j_env, col_map, jraw, n_vary, weights)
+                  None => {
+                    part.eval_into(x, j_env, buf0)
+                    for col in pcols {
+                      let xj = pv.unsafe_get(col)
+                      let h = compute_fd_step(col, xj)
+                      if h == 0.0 {
+                        continue
+                      }
+                      j_env[free_names.unsafe_get(col)] = xj + h
+                      part.eval_into(x, j_env, bufp)
+                      j_env[free_names.unsafe_get(col)] = xj
+                      let inv_h = 1.0 / h
+                      match weights {
+                        Some(w) =>
+                          for i = 0; i < n; i = i + 1 {
+                            let idx = i * n_vary + col
+                            jraw.unsafe_set(
+                              idx,
+                              jraw.unsafe_get(idx) +
+                              w.unsafe_get(i) *
+                              (bufp.unsafe_get(i) - buf0.unsafe_get(i)) *
+                              inv_h,
+                            )
+                          }
+                        None =>
+                          for i = 0; i < n; i = i + 1 {
+                            let idx = i * n_vary + col
+                            jraw.unsafe_set(
+                              idx,
+                              jraw.unsafe_get(idx) +
+                              (bufp.unsafe_get(i) - buf0.unsafe_get(i)) * inv_h,
+                            )
+                          }
+                      }
+                    }
+                  }
+                }
+              }
+              jmat
+            } catch {
+              _ =>
+                @matrix.Matrix::new(n, n_vary, Array::make(n * n_vary, 0.0 / 0.0)) catch {
+                  _ => abort("unreachable")
+                }
+            }
+          })
+        } else {
+          // General FD path using pre-compiled CompiledResolver (zero expr parsing allocations)
+          Some(fn(pv : Array[Double]) -> @matrix.Matrix {
+            try {
+              for j = 0; j < n_vary; j = j + 1 {
+                x_work.unsafe_set(j, pv.unsafe_get(j))
+              }
+              j_resolver.resolve_into_env(x_work, j_env)
+              model.eval_into(x, j_env, buf0)
+              let jmat = @matrix.Matrix::zeros(n, n_vary)
+              let jraw = jmat.raw_data()
+              for col = 0; col < n_vary; col = col + 1 {
+                let xj = pv.unsafe_get(col)
+                let h = compute_fd_step(col, xj)
+                if h == 0.0 {
+                  continue
+                }
+                x_work.unsafe_set(col, xj + h)
+                j_resolver.resolve_into_env(x_work, j_env)
+                model.eval_into(x, j_env, bufp)
+                x_work.unsafe_set(col, xj)
+                let inv_h = 1.0 / h
+                match weights {
+                  Some(w) =>
+                    for i = 0; i < n; i = i + 1 {
+                      jraw.unsafe_set(
+                        i * n_vary + col,
+                        w.unsafe_get(i) * (bufp.unsafe_get(i) - buf0.unsafe_get(i)) * inv_h,
+                      )
+                    }
+                  None =>
+                    for i = 0; i < n; i = i + 1 {
+                      jraw.unsafe_set(
+                        i * n_vary + col,
+                        (bufp.unsafe_get(i) - buf0.unsafe_get(i)) * inv_h,
+                      )
+                    }
+                }
+              }
+              jmat
+            } catch {
+              _ =>
+                @matrix.Matrix::new(n, n_vary, Array::make(n * n_vary, 0.0 / 0.0)) catch {
+                  _ => abort("unreachable")
+                }
+            }
+          })
+        }
+      }
+    }
   } else {
     None
   }
@@ -1619,29 +2242,52 @@ pub fn mcmc_uncertainty(
       @matrix.Matrix::diag(diag)
     }
   }
-  let log_post = fn(vec : Array[Double]) -> Double? {
-    // Check box bounds (flat prior inside bounds)
-    for i = 0; i < k; i = i + 1 {
-      match params.get(free_names[i]) {
-        Some(p) => {
-          match p.min {
-            Some(lo) => if vec[i] < lo { return None }
-            None => ()
+  // Pre-extract bounds and reusable buffers for zero-allocation MCMC proposals
+  let has_lo = FixedArray::make(k, false)
+  let lo_val = FixedArray::make(k, 0.0)
+  let has_hi = FixedArray::make(k, false)
+  let hi_val = FixedArray::make(k, 0.0)
+  for i = 0; i < k; i = i + 1 {
+    match params.get(free_names[i]) {
+      Some(p) => {
+        match p.min {
+          Some(lo) => {
+            has_lo[i] = true
+            lo_val[i] = lo
           }
-          match p.max {
-            Some(hi) => if vec[i] > hi { return None }
-            None => ()
-          }
+          None => ()
         }
-        None => ()
+        match p.max {
+          Some(hi) => {
+            has_hi[i] = true
+            hi_val[i] = hi
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let mcmc_env = params.init_env()
+  let resolver = CompiledResolver::new(params, free_names)
+  let n_pts = x.length()
+  let pred_buf = Array::make(n_pts, 0.0)
+  let log_post = fn(vec : Array[Double]) -> Double? {
+    for i = 0; i < k; i = i + 1 {
+      let vi = vec.unsafe_get(i)
+      if has_lo.unsafe_get(i) && vi < lo_val.unsafe_get(i) {
+        return None
+      }
+      if has_hi.unsafe_get(i) && vi > hi_val.unsafe_get(i) {
+        return None
       }
     }
     try {
-      let vals = params.resolve(free_names, vec)
-      let pred = model.eval(x, vals)
+      resolver.resolve_into_env(vec, mcmc_env)
+      model.eval_into(x, mcmc_env, pred_buf)
       let mut ss = 0.0
-      for i = 0; i < x.length(); i = i + 1 {
-        let d = pred[i] - y[i]
+      for i = 0; i < n_pts; i = i + 1 {
+        let d = pred_buf.unsafe_get(i) - y.unsafe_get(i)
         ss += d * d
       }
       Some(-ss * inv_2sig2)
@@ -1650,25 +2296,39 @@ pub fn mcmc_uncertainty(
     }
   }
   let mut curr = Array::makei(k, fn(i) { base.best_values[free_names[i]] })
+  let mut cand = Array::make(k, 0.0)
+  let z_buf = FixedArray::make(k, 0.0)
+  let l_raw = l_prop.raw_data()
   let mut curr_lp = match log_post(curr) {
     Some(v) => v
     None => -1.0e30
   }
   let rng = @random.Rng::new(seed)
-  let traces : Map[String, Array[Double]] = Map([])
-  for name in params.order {
-    traces[name] = []
-  }
+  let kept = n_steps - burn_in
+  let n_all = params.order.length()
+  let trace_arrs : Array[Array[Double]] = Array::makei(n_all, fn(_) {
+    Array(capacity=kept)
+  })
   let mut accepted = 0
   for step = 0; step < n_steps; step = step + 1 {
-    let z = rng.normal_array(k)
-    let delta = l_prop.mat_vec(z)
-    let cand = Array::makei(k, fn(i) { curr[i] + delta[i] })
+    for i = 0; i < k; i = i + 1 {
+      z_buf.unsafe_set(i, rng.normal())
+    }
+    for i = 0; i < k; i = i + 1 {
+      let row = i * k
+      let mut delta_i = 0.0
+      for j = 0; j <= i; j = j + 1 {
+        delta_i += l_raw.unsafe_get(row + j) * z_buf.unsafe_get(j)
+      }
+      cand[i] = curr[i] + delta_i
+    }
     match log_post(cand) {
       Some(cand_lp) => {
         let log_alpha = cand_lp - curr_lp
         if log_alpha >= 0.0 || @math.ln(@cmp.maximum(1.0e-300, rng.uniform())) < log_alpha {
+          let tmp = curr
           curr = cand
+          cand = tmp
           curr_lp = cand_lp
           accepted += 1
         }
@@ -1676,37 +2336,33 @@ pub fn mcmc_uncertainty(
       None => ()
     }
     if step >= burn_in {
-      let vals = params.resolve(free_names, curr)
-      for name in params.order {
-        match (traces.get(name), vals.get(name)) {
-          (Some(arr), Some(v)) => arr.push(v)
-          _ => ()
-        }
+      resolver.resolve_slots(curr)
+      for s = 0; s < n_all; s = s + 1 {
+        trace_arrs[s].push(resolver.slots.unsafe_get(s))
       }
     }
   }
   let stats : Map[String, BootstrapStats] = Map([])
-  let kept = n_steps - burn_in
-  for name, arr in traces {
+  for s = 0; s < n_all; s = s + 1 {
+    let arr = trace_arrs[s]
     if arr.is_empty() {
       continue
     }
-    let sorted = arr.copy()
-    sorted.sort()
-    let m = sorted.length()
-    let mean = @numeric.neumaier_sum(sorted) / m.to_double()
+    arr.sort()
+    let m = arr.length()
+    let mean = @numeric.neumaier_sum(arr) / m.to_double()
     let mut va = 0.0
-    for v in sorted {
+    for v in arr {
       va += (v - mean) * (v - mean)
     }
     let std_dev = (va / @cmp.maximum(1, m - 1).to_double()).sqrt()
     let lo_idx = @cmp.maximum(0, (0.025 * (m - 1).to_double()).to_int())
     let hi_idx = @cmp.minimum(m - 1, (0.975 * (m - 1).to_double()).to_int())
-    stats[name] = {
+    stats[resolver.slot_names[s]] = {
       mean,
       std_dev,
-      ci_low: sorted[lo_idx],
-      ci_high: sorted[hi_idx],
+      ci_low: arr[lo_idx],
+      ci_high: arr[hi_idx],
     }
   }
   {

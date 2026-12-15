@@ -134,6 +134,7 @@ pub struct Model {
   eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
   eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError
   components : Array[(String, (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError)]
+  // private fields
 }
 pub fn Model::eval(Self, Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
 pub fn Model::eval_components(Self, Array[Double], Map[String, Double]) -> Map[String, Array[Double]] raise @numeric.NumericError

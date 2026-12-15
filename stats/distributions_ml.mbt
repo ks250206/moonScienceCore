@@ -419,23 +419,31 @@ pub fn ridge(
   let (xc, yc, x_mean, y_mean) = center_xy(x, y, fit_intercept)
   let p = xc.cols()
   let n = xc.rows()
-  // Solve (X_c^T X_c + alpha I) w = X_c^T y_c
+  // Solve (X_c^T X_c + alpha I) w = X_c^T y_c with row-major sequential accumulation
   let xtx = @matrix.Matrix::zeros(p, p)
+  let xtx_raw = xtx.raw_data()
+  let xc_raw = xc.raw_data()
   let xty = Array::make(p, 0.0)
-  for j = 0; j < p; j = j + 1 {
-    let mut rhs_j = 0.0
-    for i = 0; i < n; i = i + 1 {
-      rhs_j += xc.unsafe_get(i, j) * yc[i]
-    }
-    xty[j] = rhs_j
-    for k = j; k < p; k = k + 1 {
-      let mut s = 0.0
-      for i = 0; i < n; i = i + 1 {
-        s += xc.unsafe_get(i, j) * xc.unsafe_get(i, k)
+  for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
+    let yi = yc.unsafe_get(i)
+    for j = 0; j < p; j = j + 1 {
+      let xij = xc_raw.unsafe_get(row_off + j)
+      xty.unsafe_set(j, xty.unsafe_get(j) + xij * yi)
+      let xtx_row = j * p
+      for k = j; k < p; k = k + 1 {
+        xtx_raw.unsafe_set(
+          xtx_row + k,
+          xtx_raw.unsafe_get(xtx_row + k) + xij * xc_raw.unsafe_get(row_off + k),
+        )
       }
-      if j == k { s += alpha }
-      xtx.unsafe_set(j, k, s)
-      xtx.unsafe_set(k, j, s)
+    }
+  }
+  for j = 0; j < p; j = j + 1 {
+    let xtx_row = j * p
+    xtx_raw.unsafe_set(xtx_row + j, xtx_raw.unsafe_get(xtx_row + j) + alpha)
+    for k = j + 1; k < p; k = k + 1 {
+      xtx_raw.unsafe_set(k * p + j, xtx_raw.unsafe_get(xtx_row + k))
     }
   }
   let coef = @linalg.solve(xtx, xty)
@@ -469,7 +477,8 @@ fn soft_threshold(z : Double, thresh : Double) -> Double {
 ///|
 /// Elastic Net regression minimizing:
 /// `(1 / (2n)) * ||X w + b - y||_2^2 + alpha * l1_ratio * ||w||_1 + 0.5 * alpha * (1 - l1_ratio) * ||w||_2^2`
-/// via cyclic coordinate descent (matches scikit-learn's `ElasticNet`).
+/// via cyclic coordinate descent on column-major `FixedArray` with active-set inner sweeps
+/// (matches scikit-learn's `ElasticNet`).
 pub fn elastic_net(
   x : @matrix.Matrix,
   y : Array[Double],
@@ -488,45 +497,95 @@ pub fn elastic_net(
   let nf = n.to_double()
   let l1 = alpha * l1_ratio * nf
   let l2 = alpha * (1.0 - l1_ratio) * nf
-  let col_norm2 = Array::make(p, 0.0)
-  for j = 0; j < p; j = j + 1 {
-    let mut s = 0.0
-    for i = 0; i < n; i = i + 1 {
-      let v = xc.unsafe_get(i, j)
-      s += v * v
+  // Transpose xc once into contiguous column-major FixedArray and compute col_norm2
+  let xc_raw = xc.raw_data()
+  let xt = FixedArray::make(p * n, 0.0)
+  let col_norm2 = FixedArray::make(p, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row_off = i * p
+    for j = 0; j < p; j = j + 1 {
+      let v = xc_raw.unsafe_get(row_off + j)
+      xt.unsafe_set(j * n + i, v)
+      col_norm2.unsafe_set(j, col_norm2.unsafe_get(j) + v * v)
     }
-    col_norm2[j] = s
   }
   let w = Array::make(p, 0.0)
-  let r = yc.copy() // residual r = yc - Xc * w
+  let r = FixedArray::makei(n, fn(i) { yc.unsafe_get(i) })
+  let active = FixedArray::make(p, 0)
+  let in_active = FixedArray::make(p, false)
+  let mut n_active = 0
   let mut n_iter = 0
-  for it = 0; it < max_iter; it = it + 1 {
-    n_iter = it + 1
+
+  while n_iter < max_iter {
+    // Full sweep over all p features (KKT check & active set discovery)
+    n_iter += 1
     let mut max_delta = 0.0
     for j = 0; j < p; j = j + 1 {
-      let denom = col_norm2[j] + l2
+      let cn2 = col_norm2.unsafe_get(j)
+      let denom = cn2 + l2
       if denom <= 1.0e-30 {
         continue
       }
-      let w_old = w[j]
-      let mut rho = 0.0
+      let w_old = w.unsafe_get(j)
+      let col_off = j * n
+      let mut dot_xr = 0.0
       for i = 0; i < n; i = i + 1 {
-        let xij = xc.unsafe_get(i, j)
-        rho += xij * (r[i] + xij * w_old)
+        dot_xr += xt.unsafe_get(col_off + i) * r.unsafe_get(i)
       }
+      let rho = dot_xr + cn2 * w_old
       let w_new = soft_threshold(rho, l1) / denom
       let dw = w_new - w_old
       if dw != 0.0 {
-        w[j] = w_new
+        w.unsafe_set(j, w_new)
         for i = 0; i < n; i = i + 1 {
-          r[i] = r[i] - xc.unsafe_get(i, j) * dw
+          r.unsafe_set(i, r.unsafe_get(i) - xt.unsafe_get(col_off + i) * dw)
         }
         let ad = dw.abs()
         if ad > max_delta { max_delta = ad }
       }
+      if w_new != 0.0 && !in_active.unsafe_get(j) {
+        in_active.unsafe_set(j, true)
+        active.unsafe_set(n_active, j)
+        n_active += 1
+      }
     }
     if max_delta <= tol {
       break
+    }
+    // Active-set inner loop over nonzero weights until active set converges
+    if n_active > 0 && n_active < p {
+      while n_iter < max_iter {
+        n_iter += 1
+        let mut act_delta = 0.0
+        for ai = 0; ai < n_active; ai = ai + 1 {
+          let j = active.unsafe_get(ai)
+          let cn2 = col_norm2.unsafe_get(j)
+          let denom = cn2 + l2
+          if denom <= 1.0e-30 {
+            continue
+          }
+          let w_old = w.unsafe_get(j)
+          let col_off = j * n
+          let mut dot_xr = 0.0
+          for i = 0; i < n; i = i + 1 {
+            dot_xr += xt.unsafe_get(col_off + i) * r.unsafe_get(i)
+          }
+          let rho = dot_xr + cn2 * w_old
+          let w_new = soft_threshold(rho, l1) / denom
+          let dw = w_new - w_old
+          if dw != 0.0 {
+            w.unsafe_set(j, w_new)
+            for i = 0; i < n; i = i + 1 {
+              r.unsafe_set(i, r.unsafe_get(i) - xt.unsafe_get(col_off + i) * dw)
+            }
+            let ad = dw.abs()
+            if ad > act_delta { act_delta = ad }
+          }
+        }
+        if act_delta <= tol {
+          break
+        }
+      }
     }
   }
   let mut intercept = y_mean
@@ -607,70 +666,88 @@ pub fn pls_regression(
     raise @numeric.InvalidInput("pls_regression: n_components must be in 1..min(n, p)")
   }
   let (e_mat, f_vec, x_mean, y_mean) = center_xy(x, y, true)
+  let e_raw = e_mat.raw_data()
   let t_mat = @matrix.Matrix::zeros(n, n_components)
   let p_mat = @matrix.Matrix::zeros(p, n_components)
   let w_mat = @matrix.Matrix::zeros(p, n_components)
   let q_vec = Array::make(n_components, 0.0)
+  let w = FixedArray::make(p, 0.0)
+  let t = FixedArray::make(n, 0.0)
+  let p_a = FixedArray::make(p, 0.0)
   let mut init_wn = 0.0
   let mut actual_k = 0
   for a = 0; a < n_components; a = a + 1 {
-    // w = E^T f / ||E^T f||
-    let w = Array::make(p, 0.0)
+    // w = E^T f / ||E^T f|| (row-major sequential traversal)
+    for j = 0; j < p; j = j + 1 {
+      w.unsafe_set(j, 0.0)
+    }
+    for i = 0; i < n; i = i + 1 {
+      let fi = f_vec.unsafe_get(i)
+      let row_off = i * p
+      for j = 0; j < p; j = j + 1 {
+        w.unsafe_set(j, w.unsafe_get(j) + e_raw.unsafe_get(row_off + j) * fi)
+      }
+    }
     let mut wn2 = 0.0
     for j = 0; j < p; j = j + 1 {
-      let mut s = 0.0
-      for i = 0; i < n; i = i + 1 {
-        s += e_mat.unsafe_get(i, j) * f_vec[i]
-      }
-      w[j] = s
-      wn2 += s * s
+      let wj = w.unsafe_get(j)
+      wn2 += wj * wj
     }
     let wn = wn2.sqrt()
     if a == 0 { init_wn = wn }
     if wn == 0.0 || wn <= 1.0e-14 * init_wn {
       break
     }
+    let inv_wn = 1.0 / wn
     for j = 0; j < p; j = j + 1 {
-      w[j] = w[j] / wn
-      w_mat.unsafe_set(j, a, w[j])
+      let wj = w.unsafe_get(j) * inv_wn
+      w.unsafe_set(j, wj)
+      w_mat.unsafe_set(j, a, wj)
     }
     // t = E w
-    let t = Array::make(n, 0.0)
     let mut tt = 0.0
     for i = 0; i < n; i = i + 1 {
+      let row_off = i * p
       let mut s = 0.0
       for j = 0; j < p; j = j + 1 {
-        s += e_mat.unsafe_get(i, j) * w[j]
+        s += e_raw.unsafe_get(row_off + j) * w.unsafe_get(j)
       }
-      t[i] = s
+      t.unsafe_set(i, s)
       t_mat.unsafe_set(i, a, s)
       tt += s * s
     }
     if tt == 0.0 {
       break
     }
-    // p_a = E^T t / (t^T t), q_a = f^T t / (t^T t)
-    let p_a = Array::make(p, 0.0)
+    // p_a = E^T t / (t^T t), q_a = f^T t / (t^T t) (row-major sequential traversal)
+    let inv_tt = 1.0 / tt
     for j = 0; j < p; j = j + 1 {
-      let mut s = 0.0
-      for i = 0; i < n; i = i + 1 {
-        s += e_mat.unsafe_get(i, j) * t[i]
-      }
-      p_a[j] = s / tt
-      p_mat.unsafe_set(j, a, p_a[j])
+      p_a.unsafe_set(j, 0.0)
     }
     let mut ft = 0.0
     for i = 0; i < n; i = i + 1 {
-      ft += f_vec[i] * t[i]
+      let ti = t.unsafe_get(i)
+      ft += f_vec.unsafe_get(i) * ti
+      let row_off = i * p
+      for j = 0; j < p; j = j + 1 {
+        p_a.unsafe_set(j, p_a.unsafe_get(j) + e_raw.unsafe_get(row_off + j) * ti)
+      }
     }
-    let qa = ft / tt
+    for j = 0; j < p; j = j + 1 {
+      let paj = p_a.unsafe_get(j) * inv_tt
+      p_a.unsafe_set(j, paj)
+      p_mat.unsafe_set(j, a, paj)
+    }
+    let qa = ft * inv_tt
     q_vec[a] = qa
     actual_k = a + 1
     // Deflate E and f
     for i = 0; i < n; i = i + 1 {
-      f_vec[i] = f_vec[i] - qa * t[i]
+      let ti = t.unsafe_get(i)
+      f_vec.unsafe_set(i, f_vec.unsafe_get(i) - qa * ti)
+      let row_off = i * p
       for j = 0; j < p; j = j + 1 {
-        e_mat.unsafe_set(i, j, e_mat.unsafe_get(i, j) - t[i] * p_a[j])
+        e_raw.unsafe_set(row_off + j, e_raw.unsafe_get(row_off + j) - ti * p_a.unsafe_get(j))
       }
     }
   }
@@ -714,11 +791,17 @@ pub fn pls_regression(
 }
 
 ///|
-fn sq_dist(a : Array[Double], b : Array[Double]) -> Double {
+fn sq_dist_flat(
+  a : FixedArray[Double],
+  a_off : Int,
+  b : FixedArray[Double],
+  b_off : Int,
+  d : Int,
+) -> Double {
   let mut s = 0.0
-  for i = 0; i < a.length(); i = i + 1 {
-    let d = a[i] - b[i]
-    s += d * d
+  for j = 0; j < d; j = j + 1 {
+    let diff = a.unsafe_get(a_off + j) - b.unsafe_get(b_off + j)
+    s += diff * diff
   }
   s
 }
@@ -744,27 +827,47 @@ pub fn KMeansResult::predict(
     raise @numeric.InvalidInput("KMeansResult::predict: no centroids")
   }
   let d = self.centroids[0].length()
-  let out = Array::make(data.length(), 0)
-  for i = 0; i < data.length(); i = i + 1 {
-    if data[i].length() != d {
+  let n = data.length()
+  let c_flat = FixedArray::make(k * d, 0.0)
+  for c = 0; c < k; c = c + 1 {
+    let cc = self.centroids.unsafe_get(c)
+    let c_off = c * d
+    for j = 0; j < d; j = j + 1 {
+      c_flat.unsafe_set(c_off + j, cc.unsafe_get(j))
+    }
+  }
+  let out = Array::make(n, 0)
+  for i = 0; i < n; i = i + 1 {
+    let xi = data.unsafe_get(i)
+    if xi.length() != d {
       raise @numeric.InvalidDimension("KMeansResult::predict: point dimension mismatch")
     }
     let mut best_c = 0
-    let mut best_d = sq_dist(data[i], self.centroids[0])
+    let mut best_d = 0.0
+    for j = 0; j < d; j = j + 1 {
+      let diff = xi.unsafe_get(j) - c_flat.unsafe_get(j)
+      best_d += diff * diff
+    }
     for c = 1; c < k; c = c + 1 {
-      let dc = sq_dist(data[i], self.centroids[c])
+      let c_off = c * d
+      let mut dc = 0.0
+      for j = 0; j < d; j = j + 1 {
+        let diff = xi.unsafe_get(j) - c_flat.unsafe_get(c_off + j)
+        dc += diff * diff
+      }
       if dc < best_d {
         best_d = dc
         best_c = c
       }
     }
-    out[i] = best_c
+    out.unsafe_set(i, best_c)
   }
   out
 }
 
 ///|
-/// K-Means clustering with deterministic K-Means++ initialization and Lloyd iterations.
+/// K-Means clustering with deterministic K-Means++ initialization and Hamerly's exact
+/// triangle-inequality accelerated Lloyd iterations on flattened `FixedArray`s.
 pub fn kmeans(
   data : Array[Array[Double]],
   k : Int,
@@ -777,9 +880,15 @@ pub fn kmeans(
     raise @numeric.InvalidDimension("kmeans: empty dataset")
   }
   let d = data[0].length()
-  for row in data {
+  let x_flat = FixedArray::make(n * d, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row = data.unsafe_get(i)
     if row.length() != d {
       raise @numeric.InvalidDimension("kmeans: ragged data rows")
+    }
+    let row_off = i * d
+    for j = 0; j < d; j = j + 1 {
+      x_flat.unsafe_set(row_off + j, row.unsafe_get(j))
     }
   }
   if k <= 0 || k > n {
@@ -792,106 +901,273 @@ pub fn kmeans(
     rng = rng ^ (rng >> 27)
     ((rng * 0x2545F4914F6CDD1DUL) >> 11).to_double() * (1.0 / 9007199254740992.0)
   }
-  // K-Means++ initialization
-  let centroids : Array[Array[Double]] = []
+  // K-Means++ initialization into contiguous c_flat
+  let c_flat = FixedArray::make(k * d, 0.0)
   let first_idx = (next_u01() * n.to_double()).to_int() % n
-  centroids.push(data[first_idx].copy())
-  let min_d2 = Array::make(n, 1.0e300)
-  for _c = 1; _c < k; _c = _c + 1 {
-    let last = centroids[centroids.length() - 1]
+  let first_off = first_idx * d
+  for j = 0; j < d; j = j + 1 {
+    c_flat.unsafe_set(j, x_flat.unsafe_get(first_off + j))
+  }
+  let min_d2 = FixedArray::make(n, 1.0e300)
+  for c = 1; c < k; c = c + 1 {
+    let last_off = (c - 1) * d
     let mut sum_d2 = 0.0
     for i = 0; i < n; i = i + 1 {
-      let d2 = sq_dist(data[i], last)
-      if d2 < min_d2[i] { min_d2[i] = d2 }
-      sum_d2 += min_d2[i]
+      let d2 = sq_dist_flat(x_flat, i * d, c_flat, last_off, d)
+      let cur = min_d2.unsafe_get(i)
+      let nd = if d2 < cur {
+        min_d2.unsafe_set(i, d2)
+        d2
+      } else {
+        cur
+      }
+      sum_d2 += nd
     }
     let target = next_u01() * sum_d2
     let mut acc = 0.0
     let mut pick = n - 1
     for i = 0; i < n; i = i + 1 {
-      acc += min_d2[i]
+      acc += min_d2.unsafe_get(i)
       if acc >= target {
         pick = i
         break
       }
     }
-    centroids.push(data[pick].copy())
+    let pick_off = pick * d
+    let dst_off = c * d
+    for j = 0; j < d; j = j + 1 {
+      c_flat.unsafe_set(dst_off + j, x_flat.unsafe_get(pick_off + j))
+    }
   }
+
   let labels = Array::make(n, 0)
-  let mut inertia = 0.0
+  let sums = FixedArray::make(k * d, 0.0)
+  let counts = FixedArray::make(k, 0)
   let mut n_iter = 0
-  for it = 0; it < max_iter; it = it + 1 {
-    n_iter = it + 1
-    inertia = 0.0
-    for i = 0; i < n; i = i + 1 {
-      let mut best_c = 0
-      let mut best_d = sq_dist(data[i], centroids[0])
-      for c = 1; c < k; c = c + 1 {
-        let dc = sq_dist(data[i], centroids[c])
-        if dc < best_d {
-          best_d = dc
-          best_c = c
-        }
-      }
-      labels[i] = best_c
-      inertia += best_d
-    }
-    let sums = Array::makei(k, fn(_) { Array::make(d, 0.0) })
-    let counts = Array::make(k, 0)
-    for i = 0; i < n; i = i + 1 {
-      let c = labels[i]
-      counts[c] = counts[c] + 1
-      for j = 0; j < d; j = j + 1 {
-        sums[c][j] = sums[c][j] + data[i][j]
-      }
-    }
-    let mut max_shift = 0.0
-    for c = 0; c < k; c = c + 1 {
-      if counts[c] > 0 {
-        let inv_cnt = 1.0 / counts[c].to_double()
-        let mut sh = 0.0
+
+  if k == 1 {
+    if max_iter > 0 {
+      n_iter = 1
+      for i = 0; i < n; i = i + 1 {
+        let row_off = i * d
         for j = 0; j < d; j = j + 1 {
-          let nv = sums[c][j] * inv_cnt
-          let diff = nv - centroids[c][j]
-          sh += diff * diff
-          centroids[c][j] = nv
+          sums.unsafe_set(j, sums.unsafe_get(j) + x_flat.unsafe_get(row_off + j))
         }
-        let s_rt = sh.sqrt()
-        if s_rt > max_shift { max_shift = s_rt }
-      } else {
-        // Reseed empty cluster at the point farthest from its assigned centroid
-        let mut far_idx = 0
-        let mut far_d = -1.0
+      }
+      let inv_n = 1.0 / n.to_double()
+      for j = 0; j < d; j = j + 1 {
+        c_flat.unsafe_set(j, sums.unsafe_get(j) * inv_n)
+      }
+    }
+  } else {
+    // Hamerly's exact triangle-inequality accelerated Lloyd iterations
+    let upper = FixedArray::make(n, 0.0)
+    let lower = FixedArray::make(n, 0.0)
+    let s_half = FixedArray::make(k, 0.0)
+    let p_move = FixedArray::make(k, 0.0)
+    let inf = 1.0 / 0.0
+    for it = 0; it < max_iter; it = it + 1 {
+      n_iter = it + 1
+      if it == 0 {
         for i = 0; i < n; i = i + 1 {
-          let di = sq_dist(data[i], centroids[labels[i]])
-          if di > far_d {
-            far_d = di
-            far_idx = i
+          let x_off = i * d
+          let mut best_c = 0
+          let mut best_d2 = sq_dist_flat(x_flat, x_off, c_flat, 0, d)
+          let mut sec_d2 = inf
+          for c = 1; c < k; c = c + 1 {
+            let d2 = sq_dist_flat(x_flat, x_off, c_flat, c * d, d)
+            if d2 < best_d2 {
+              sec_d2 = best_d2
+              best_d2 = d2
+              best_c = c
+            } else if d2 < sec_d2 {
+              sec_d2 = d2
+            }
+          }
+          labels.unsafe_set(i, best_c)
+          upper.unsafe_set(i, best_d2.sqrt())
+          lower.unsafe_set(i, sec_d2.sqrt())
+        }
+      } else {
+        // Compute s_half[c] = 0.5 * min_{c' != c} d(c, c')
+        for c = 0; c < k; c = c + 1 {
+          s_half.unsafe_set(c, inf)
+        }
+        for c = 0; c < k; c = c + 1 {
+          let c_off = c * d
+          for c2 = c + 1; c2 < k; c2 = c2 + 1 {
+            let half_dist = 0.5 * sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
+            if half_dist < s_half.unsafe_get(c) {
+              s_half.unsafe_set(c, half_dist)
+            }
+            if half_dist < s_half.unsafe_get(c2) {
+              s_half.unsafe_set(c2, half_dist)
+            }
           }
         }
-        centroids[c] = data[far_idx].copy()
-        max_shift = tol + 1.0
+        for i = 0; i < n; i = i + 1 {
+          let c0 = labels.unsafe_get(i)
+          let sh = s_half.unsafe_get(c0)
+          let lo = lower.unsafe_get(i)
+          let m = if sh > lo { sh } else { lo }
+          let mut u = upper.unsafe_get(i)
+          if u >= m - 1.0e-12 * (1.0 + u) {
+            let x_off = i * d
+            u = sq_dist_flat(x_flat, x_off, c_flat, c0 * d, d).sqrt()
+            upper.unsafe_set(i, u)
+            if u >= m - 1.0e-12 * (1.0 + u) {
+              let mut best_c = 0
+              let mut best_d2 = sq_dist_flat(x_flat, x_off, c_flat, 0, d)
+              let mut sec_d2 = inf
+              for c = 1; c < k; c = c + 1 {
+                let d2 = sq_dist_flat(x_flat, x_off, c_flat, c * d, d)
+                if d2 < best_d2 {
+                  sec_d2 = best_d2
+                  best_d2 = d2
+                  best_c = c
+                } else if d2 < sec_d2 {
+                  sec_d2 = d2
+                }
+              }
+              labels.unsafe_set(i, best_c)
+              upper.unsafe_set(i, best_d2.sqrt())
+              lower.unsafe_set(i, sec_d2.sqrt())
+            }
+          }
+        }
+      }
+      // Reset hoisted sums and counts
+      for idx = 0; idx < k * d; idx = idx + 1 {
+        sums.unsafe_set(idx, 0.0)
+      }
+      for c = 0; c < k; c = c + 1 {
+        counts.unsafe_set(c, 0)
+      }
+      for i = 0; i < n; i = i + 1 {
+        let c = labels.unsafe_get(i)
+        counts.unsafe_set(c, counts.unsafe_get(c) + 1)
+        let x_off = i * d
+        let s_off = c * d
+        for j = 0; j < d; j = j + 1 {
+          sums.unsafe_set(s_off + j, sums.unsafe_get(s_off + j) + x_flat.unsafe_get(x_off + j))
+        }
+      }
+      let mut max_shift = 0.0
+      let mut max_p1 = -1.0
+      let mut max_p2 = -1.0
+      let mut r1 = 0
+      for c = 0; c < k; c = c + 1 {
+        let cnt = counts.unsafe_get(c)
+        let c_off = c * d
+        let shift = if cnt > 0 {
+          let inv_cnt = 1.0 / cnt.to_double()
+          let mut sh = 0.0
+          for j = 0; j < d; j = j + 1 {
+            let nv = sums.unsafe_get(c_off + j) * inv_cnt
+            let diff = nv - c_flat.unsafe_get(c_off + j)
+            sh += diff * diff
+            c_flat.unsafe_set(c_off + j, nv)
+          }
+          let s_rt = sh.sqrt()
+          if s_rt > max_shift { max_shift = s_rt }
+          s_rt
+        } else {
+          // Reseed empty cluster at the point farthest from its assigned centroid
+          let mut far_idx = 0
+          let mut far_d = -1.0
+          for i = 0; i < n; i = i + 1 {
+            let di = sq_dist_flat(x_flat, i * d, c_flat, labels.unsafe_get(i) * d, d)
+            if di > far_d {
+              far_d = di
+              far_idx = i
+            }
+          }
+          let far_off = far_idx * d
+          let mut sh = 0.0
+          for j = 0; j < d; j = j + 1 {
+            let nv = x_flat.unsafe_get(far_off + j)
+            let diff = nv - c_flat.unsafe_get(c_off + j)
+            sh += diff * diff
+            c_flat.unsafe_set(c_off + j, nv)
+          }
+          max_shift = tol + 1.0
+          sh.sqrt()
+        }
+        p_move.unsafe_set(c, shift)
+        if shift > max_p1 {
+          max_p2 = max_p1
+          max_p1 = shift
+          r1 = c
+        } else if shift > max_p2 {
+          max_p2 = shift
+        }
+      }
+      // Update Hamerly bounds for next iteration
+      for i = 0; i < n; i = i + 1 {
+        let c = labels.unsafe_get(i)
+        upper.unsafe_set(i, upper.unsafe_get(i) + p_move.unsafe_get(c))
+        let other = if c == r1 { max_p2 } else { max_p1 }
+        lower.unsafe_set(i, lower.unsafe_get(i) - other)
+      }
+      if max_shift <= tol {
+        break
       }
     }
-    if max_shift <= tol {
-      break
+    // Recompute final labels (using tightened Hamerly bounds) and exact inertia
+    for c = 0; c < k; c = c + 1 {
+      s_half.unsafe_set(c, inf)
     }
+    for c = 0; c < k; c = c + 1 {
+      let c_off = c * d
+      for c2 = c + 1; c2 < k; c2 = c2 + 1 {
+        let half_dist = 0.5 * sq_dist_flat(c_flat, c_off, c_flat, c2 * d, d).sqrt()
+        if half_dist < s_half.unsafe_get(c) {
+          s_half.unsafe_set(c, half_dist)
+        }
+        if half_dist < s_half.unsafe_get(c2) {
+          s_half.unsafe_set(c2, half_dist)
+        }
+      }
+    }
+    let mut final_inertia = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let x_off = i * d
+      let c0 = labels.unsafe_get(i)
+      let sh = s_half.unsafe_get(c0)
+      let lo = lower.unsafe_get(i)
+      let m = if sh > lo { sh } else { lo }
+      let d0_sq = sq_dist_flat(x_flat, x_off, c_flat, c0 * d, d)
+      let d0 = d0_sq.sqrt()
+      if d0 < m - 1.0e-12 * (1.0 + d0) && max_iter > 0 {
+        final_inertia += d0_sq
+      } else {
+        let mut best_c = 0
+        let mut best_d2 = sq_dist_flat(x_flat, x_off, c_flat, 0, d)
+        for c = 1; c < k; c = c + 1 {
+          let d2 = sq_dist_flat(x_flat, x_off, c_flat, c * d, d)
+          if d2 < best_d2 {
+            best_d2 = d2
+            best_c = c
+          }
+        }
+        labels.unsafe_set(i, best_c)
+        final_inertia += best_d2
+      }
+    }
+    let centroids : Array[Array[Double]] = Array::makei(k, fn(c) {
+      let c_off = c * d
+      Array::makei(d, fn(j) { c_flat.unsafe_get(c_off + j) })
+    })
+    return { centroids, labels, inertia: final_inertia, n_iter }
   }
-  // Recompute final labels & inertia consistent with final centroids
-  inertia = 0.0
+  // k == 1 final inertia
+  let mut inertia = 0.0
   for i = 0; i < n; i = i + 1 {
-    let mut best_c = 0
-    let mut best_d = sq_dist(data[i], centroids[0])
-    for c = 1; c < k; c = c + 1 {
-      let dc = sq_dist(data[i], centroids[c])
-      if dc < best_d {
-        best_d = dc
-        best_c = c
-      }
-    }
-    labels[i] = best_c
-    inertia += best_d
+    inertia += sq_dist_flat(x_flat, i * d, c_flat, 0, d)
   }
+  let centroids : Array[Array[Double]] = [
+    Array::makei(d, fn(j) { c_flat.unsafe_get(j) }),
+  ]
   { centroids, labels, inertia, n_iter }
 }
 
@@ -985,36 +1261,52 @@ fn gmm_log_prob_matrix(
     raise @numeric.InvalidDimension("GmmResult: empty model or data")
   }
   let d = means[0].length()
+  let x_flat = FixedArray::make(n * d, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row = data.unsafe_get(i)
+    if row.length() != d {
+      raise @numeric.InvalidDimension("GmmResult: point dimension mismatch")
+    }
+    let off = i * d
+    for a = 0; a < d; a = a + 1 {
+      x_flat.unsafe_set(off + a, row.unsafe_get(a))
+    }
+  }
   let log_2pi_d = d.to_double() * @math.ln(@numeric.TAU)
   let log_prob = @matrix.Matrix::zeros(n, k)
+  let lp_raw = log_prob.raw_data()
+  let diff = FixedArray::make(d, 0.0)
+  let z_sol = FixedArray::make(d, 0.0)
+  let inv_diag = FixedArray::make(d, 0.0)
   for c = 0; c < k; c = c + 1 {
     let chol = @linalg.cholesky(covariances[c])
-    let l = chol.l
+    let l_raw = chol.l.raw_data()
     let mut log_det = 0.0
     for a = 0; a < d; a = a + 1 {
-      log_det += 2.0 * @math.ln(@cmp.maximum(1.0e-300, l.unsafe_get(a, a)))
+      let laa = l_raw.unsafe_get(a * d + a)
+      log_det += 2.0 * @math.ln(@cmp.maximum(1.0e-300, laa))
+      inv_diag.unsafe_set(a, 1.0 / laa)
     }
     let lw = @math.ln(@cmp.maximum(1.0e-300, weights[c]))
-    let diff = Array::make(d, 0.0)
-    let z_sol = Array::make(d, 0.0)
+    let base_c = lw - 0.5 * (log_2pi_d + log_det)
+    let mc = means.unsafe_get(c)
     for i = 0; i < n; i = i + 1 {
-      if data[i].length() != d {
-        raise @numeric.InvalidDimension("GmmResult: point dimension mismatch")
-      }
+      let x_off = i * d
       for a = 0; a < d; a = a + 1 {
-        diff[a] = data[i][a] - means[c][a]
+        diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - mc.unsafe_get(a))
       }
       let mut maha = 0.0
       for a = 0; a < d; a = a + 1 {
-        let mut s = diff[a]
+        let l_row = a * d
+        let mut s = diff.unsafe_get(a)
         for b = 0; b < a; b = b + 1 {
-          s -= l.unsafe_get(a, b) * z_sol[b]
+          s -= l_raw.unsafe_get(l_row + b) * z_sol.unsafe_get(b)
         }
-        let za = s / l.unsafe_get(a, a)
-        z_sol[a] = za
+        let za = s * inv_diag.unsafe_get(a)
+        z_sol.unsafe_set(a, za)
         maha += za * za
       }
-      log_prob.unsafe_set(i, c, lw - 0.5 * (log_2pi_d + log_det + maha))
+      lp_raw.unsafe_set(i * k + c, base_c - 0.5 * maha)
     }
   }
   log_prob
@@ -1098,7 +1390,7 @@ pub fn GmmResult::predict(
 
 ///|
 /// Fits a `k`-component full-covariance Gaussian Mixture Model via Expectation-Maximization (EM),
-/// initialized with `kmeans`.
+/// initialized with `kmeans`. Flattens data and hoists all EM workspaces outside the loop.
 pub fn gmm_fit(
   data : Array[Array[Double]],
   k : Int,
@@ -1115,41 +1407,76 @@ pub fn gmm_fit(
   if k <= 0 || k > n {
     raise @numeric.InvalidInput("gmm_fit: k must satisfy 1 <= k <= n")
   }
+  // Flatten dataset once into contiguous FixedArray
+  let x_flat = FixedArray::make(n * d, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let row = data.unsafe_get(i)
+    if row.length() != d {
+      raise @numeric.InvalidDimension("gmm_fit: ragged data rows")
+    }
+    let off = i * d
+    for a = 0; a < d; a = a + 1 {
+      x_flat.unsafe_set(off + a, row.unsafe_get(a))
+    }
+  }
   // Initialize with K-Means++
   let km = kmeans(data, k, max_iter=30, seed~)
-  let means = Array::makei(k, fn(c) { km.centroids[c].copy() })
+  let means_flat = FixedArray::make(k * d, 0.0)
+  for c = 0; c < k; c = c + 1 {
+    let mc = km.centroids.unsafe_get(c)
+    let m_off = c * d
+    for a = 0; a < d; a = a + 1 {
+      means_flat.unsafe_set(m_off + a, mc.unsafe_get(a))
+    }
+  }
+  let inv_n = 1.0 / n.to_double()
   let weights = Array::make(k, 1.0 / k.to_double())
   let covs : Array[@matrix.Matrix] = []
+  let diff = FixedArray::make(d, 0.0)
+  let z_sol = FixedArray::make(d, 0.0)
+  let inv_diag = FixedArray::make(d, 0.0)
   for c = 0; c < k; c = c + 1 {
     let cov = @matrix.Matrix::zeros(d, d)
+    let cov_raw = cov.raw_data()
+    let m_off = c * d
     let mut cnt = 0
     for i = 0; i < n; i = i + 1 {
-      if km.labels[i] == c {
+      if km.labels.unsafe_get(i) == c {
         cnt += 1
+        let x_off = i * d
         for a = 0; a < d; a = a + 1 {
-          let da = data[i][a] - means[c][a]
-          for b = 0; b < d; b = b + 1 {
-            cov.unsafe_set(a, b, cov.unsafe_get(a, b) + da * (data[i][b] - means[c][b]))
+          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
+        }
+        for a = 0; a < d; a = a + 1 {
+          let da = diff.unsafe_get(a)
+          let c_row = a * d
+          for b = a; b < d; b = b + 1 {
+            cov_raw.unsafe_set(c_row + b, cov_raw.unsafe_get(c_row + b) + da * diff.unsafe_get(b))
           }
         }
       }
     }
     let scale = if cnt > 1 { 1.0 / cnt.to_double() } else { 1.0 }
     for a = 0; a < d; a = a + 1 {
-      for b = 0; b < d; b = b + 1 {
-        let mut v = cov.unsafe_get(a, b) * scale
-        if a == b { v += reg_covar }
-        cov.unsafe_set(a, b, v)
+      let c_row = a * d
+      cov_raw.unsafe_set(c_row + a, cov_raw.unsafe_get(c_row + a) * scale + reg_covar)
+      for b = a + 1; b < d; b = b + 1 {
+        let v = cov_raw.unsafe_get(c_row + b) * scale
+        cov_raw.unsafe_set(c_row + b, v)
+        cov_raw.unsafe_set(b * d + a, v)
       }
     }
     if cnt > 0 {
-      weights[c] = cnt.to_double() / n.to_double()
+      weights.unsafe_set(c, cnt.to_double() * inv_n)
     }
     covs.push(cov)
   }
 
   let resp = @matrix.Matrix::zeros(n, k)
+  let resp_raw = resp.raw_data()
+  let log_prob = FixedArray::make(n * k, 0.0)
   let log_2pi_d = d.to_double() * @math.ln(@numeric.TAU)
+  let dd = d * d
   let mut prev_ll = -1.0e300
   let mut curr_ll = 0.0
   let mut n_iter = 0
@@ -1157,53 +1484,57 @@ pub fn gmm_fit(
 
   for it = 0; it < max_iter; it = it + 1 {
     n_iter = it + 1
-    // E-step: compute log p(x_i, z=c) using Cholesky of each covariance
-    let log_prob = @matrix.Matrix::zeros(n, k)
+    // E-step: compute log p(x_i, z=c) using Cholesky of each covariance with precomputed inv_diag
     for c = 0; c < k; c = c + 1 {
-      let chol = @linalg.cholesky(covs[c])
-      let l = chol.l
+      let chol = @linalg.cholesky(covs.unsafe_get(c))
+      let l_raw = chol.l.raw_data()
       let mut log_det = 0.0
       for a = 0; a < d; a = a + 1 {
-        log_det += 2.0 * @math.ln(@cmp.maximum(1.0e-300, l.unsafe_get(a, a)))
+        let laa = l_raw.unsafe_get(a * d + a)
+        log_det += 2.0 * @math.ln(@cmp.maximum(1.0e-300, laa))
+        inv_diag.unsafe_set(a, 1.0 / laa)
       }
-      let lw = @math.ln(@cmp.maximum(1.0e-300, weights[c]))
-      let diff = Array::make(d, 0.0)
-      let z_sol = Array::make(d, 0.0)
+      let lw = @math.ln(@cmp.maximum(1.0e-300, weights.unsafe_get(c)))
+      let base_c = lw - 0.5 * (log_2pi_d + log_det)
+      let m_off = c * d
       for i = 0; i < n; i = i + 1 {
+        let x_off = i * d
         for a = 0; a < d; a = a + 1 {
-          diff[a] = data[i][a] - means[c][a]
+          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
         }
         // Forward substitution L z = diff
         let mut maha = 0.0
         for a = 0; a < d; a = a + 1 {
-          let mut s = diff[a]
+          let l_row = a * d
+          let mut s = diff.unsafe_get(a)
           for b = 0; b < a; b = b + 1 {
-            s -= l.unsafe_get(a, b) * z_sol[b]
+            s -= l_raw.unsafe_get(l_row + b) * z_sol.unsafe_get(b)
           }
-          let za = s / l.unsafe_get(a, a)
-          z_sol[a] = za
+          let za = s * inv_diag.unsafe_get(a)
+          z_sol.unsafe_set(a, za)
           maha += za * za
         }
-        log_prob.unsafe_set(i, c, lw - 0.5 * (log_2pi_d + log_det + maha))
+        log_prob.unsafe_set(i * k + c, base_c - 0.5 * maha)
       }
     }
     curr_ll = 0.0
     for i = 0; i < n; i = i + 1 {
-      let mut max_lp = log_prob.unsafe_get(i, 0)
+      let r_off = i * k
+      let mut max_lp = log_prob.unsafe_get(r_off)
       for c = 1; c < k; c = c + 1 {
-        let v = log_prob.unsafe_get(i, c)
+        let v = log_prob.unsafe_get(r_off + c)
         if v > max_lp { max_lp = v }
       }
       let mut sum_exp = 0.0
       for c = 0; c < k; c = c + 1 {
-        let e = @math.exp(log_prob.unsafe_get(i, c) - max_lp)
-        resp.unsafe_set(i, c, e)
+        let e = @math.exp(log_prob.unsafe_get(r_off + c) - max_lp)
+        resp_raw.unsafe_set(r_off + c, e)
         sum_exp += e
       }
       curr_ll += max_lp + @math.ln(sum_exp)
       let inv_s = 1.0 / sum_exp
       for c = 0; c < k; c = c + 1 {
-        resp.unsafe_set(i, c, resp.unsafe_get(i, c) * inv_s)
+        resp_raw.unsafe_set(r_off + c, resp_raw.unsafe_get(r_off + c) * inv_s)
       }
     }
     if (curr_ll - prev_ll).abs() <= tol * (1.0 + curr_ll.abs()) && it > 0 {
@@ -1211,57 +1542,82 @@ pub fn gmm_fit(
       break
     }
     prev_ll = curr_ll
-    // M-step
+    // M-step: reuse covs[c] in-place, row-major mean update, skip w_ic < 1e-16
     for c = 0; c < k; c = c + 1 {
+      let m_off = c * d
+      for a = 0; a < d; a = a + 1 {
+        means_flat.unsafe_set(m_off + a, 0.0)
+      }
       let mut nk = 0.0
       for i = 0; i < n; i = i + 1 {
-        nk += resp.unsafe_get(i, c)
-      }
-      nk = @cmp.maximum(1.0e-12, nk)
-      weights[c] = nk / n.to_double()
-      for a = 0; a < d; a = a + 1 {
-        let mut s = 0.0
-        for i = 0; i < n; i = i + 1 {
-          s += resp.unsafe_get(i, c) * data[i][a]
-        }
-        means[c][a] = s / nk
-      }
-      let cov = @matrix.Matrix::zeros(d, d)
-      for i = 0; i < n; i = i + 1 {
-        let w_ic = resp.unsafe_get(i, c)
-        for a = 0; a < d; a = a + 1 {
-          let da = data[i][a] - means[c][a]
-          for b = a; b < d; b = b + 1 {
-            let db = data[i][b] - means[c][b]
-            cov.unsafe_set(a, b, cov.unsafe_get(a, b) + w_ic * da * db)
+        let w_ic = resp_raw.unsafe_get(i * k + c)
+        nk += w_ic
+        if w_ic >= 1.0e-16 {
+          let x_off = i * d
+          for a = 0; a < d; a = a + 1 {
+            means_flat.unsafe_set(
+              m_off + a,
+              means_flat.unsafe_get(m_off + a) + w_ic * x_flat.unsafe_get(x_off + a),
+            )
           }
         }
       }
+      nk = @cmp.maximum(1.0e-12, nk)
       let inv_nk = 1.0 / nk
+      weights.unsafe_set(c, nk * inv_n)
       for a = 0; a < d; a = a + 1 {
-        for b = a; b < d; b = b + 1 {
-          let mut v = cov.unsafe_get(a, b) * inv_nk
-          if a == b { v += reg_covar }
-          cov.unsafe_set(a, b, v)
-          cov.unsafe_set(b, a, v)
+        means_flat.unsafe_set(m_off + a, means_flat.unsafe_get(m_off + a) * inv_nk)
+      }
+      let cov_raw = covs.unsafe_get(c).raw_data()
+      for idx = 0; idx < dd; idx = idx + 1 {
+        cov_raw.unsafe_set(idx, 0.0)
+      }
+      for i = 0; i < n; i = i + 1 {
+        let w_ic = resp_raw.unsafe_get(i * k + c)
+        if w_ic < 1.0e-16 {
+          continue
+        }
+        let x_off = i * d
+        for a = 0; a < d; a = a + 1 {
+          diff.unsafe_set(a, x_flat.unsafe_get(x_off + a) - means_flat.unsafe_get(m_off + a))
+        }
+        for a = 0; a < d; a = a + 1 {
+          let wda = w_ic * diff.unsafe_get(a)
+          let c_row = a * d
+          for b = a; b < d; b = b + 1 {
+            cov_raw.unsafe_set(c_row + b, cov_raw.unsafe_get(c_row + b) + wda * diff.unsafe_get(b))
+          }
         }
       }
-      covs[c] = cov
+      for a = 0; a < d; a = a + 1 {
+        let c_row = a * d
+        cov_raw.unsafe_set(c_row + a, cov_raw.unsafe_get(c_row + a) * inv_nk + reg_covar)
+        for b = a + 1; b < d; b = b + 1 {
+          let v = cov_raw.unsafe_get(c_row + b) * inv_nk
+          cov_raw.unsafe_set(c_row + b, v)
+          cov_raw.unsafe_set(b * d + a, v)
+        }
+      }
     }
   }
   let labels = Array::make(n, 0)
   for i = 0; i < n; i = i + 1 {
+    let r_off = i * k
     let mut best_c = 0
-    let mut best_r = resp.unsafe_get(i, 0)
+    let mut best_r = resp_raw.unsafe_get(r_off)
     for c = 1; c < k; c = c + 1 {
-      let r = resp.unsafe_get(i, c)
+      let r = resp_raw.unsafe_get(r_off + c)
       if r > best_r {
         best_r = r
         best_c = c
       }
     }
-    labels[i] = best_c
+    labels.unsafe_set(i, best_c)
   }
+  let means : Array[Array[Double]] = Array::makei(k, fn(c) {
+    let m_off = c * d
+    Array::makei(d, fn(a) { means_flat.unsafe_get(m_off + a) })
+  })
   {
     weights,
     means,

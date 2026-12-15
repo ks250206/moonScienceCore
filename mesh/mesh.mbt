@@ -154,42 +154,41 @@ pub fn TriMesh2D::total_area(self : TriMesh2D) -> Double {
 
 ///|
 /// Uniform 1-to-4 midpoint refinement of every triangle in the mesh.
+/// Uses a single-pass packed `Int64` edge map and flat boundary flags.
 pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D {
+  let n_orig = self.vertices.length()
   let verts = self.vertices.copy()
-  let edge_mid : Map[(Int, Int), Int] = Map([])
-  let edge_count : Map[(Int, Int), Int] = Map([])
-  let inc_edge = fn(u : Int, v : Int) -> Unit {
-    let key = if u < v { (u, v) } else { (v, u) }
-    edge_count[key] = edge_count.get(key).unwrap_or(0) + 1
-  }
-  for tri in self.triangles {
-    let (a, b, c) = tri
-    inc_edge(a, b)
-    inc_edge(b, c)
-    inc_edge(c, a)
-  }
-  let bset : Map[Int, Bool] = Map([])
+  let is_bc = Array::make(n_orig, false)
   for bn in self.boundary_nodes {
-    bset[bn] = true
+    is_bc.unsafe_set(bn, true)
   }
+  let edge_mid : Map[Int64, Int] = Map([], capacity=self.triangles.length() * 2)
   let get_mid = fn(u : Int, v : Int) -> Int {
-    let key = if u < v { (u, v) } else { (v, u) }
+    let key = if u < v {
+      (u.to_int64() << 32) | v.to_int64()
+    } else {
+      (v.to_int64() << 32) | u.to_int64()
+    }
     match edge_mid.get(key) {
-      Some(id) => id
+      Some(id) => {
+        // Shared interior edge -> midpoint is not on boundary
+        is_bc.unsafe_set(id, false)
+        id
+      }
       None => {
         let id = verts.length()
-        let p = verts[u]
-        let q = verts[v]
+        let p = verts.unsafe_get(u)
+        let q = verts.unsafe_get(v)
         verts.push(@vector.Vec2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)))
-        edge_mid[key] = id
-        if edge_count.get(key).unwrap_or(0) == 1 && bset.contains(u) && bset.contains(v) {
-          bset[id] = true
-        }
+        is_bc.push(is_bc.unsafe_get(u) && is_bc.unsafe_get(v))
+        edge_mid.set(key, id)
         id
       }
     }
   }
-  let new_tris : Array[(Int, Int, Int)] = []
+  let new_tris : Array[(Int, Int, Int)] = Array(
+    capacity=self.triangles.length() * 4,
+  )
   for tri in self.triangles {
     let (a, b, c) = tri
     let ab = get_mid(a, b)
@@ -201,9 +200,11 @@ pub fn TriMesh2D::refine_uniform(self : TriMesh2D) -> TriMesh2D {
     new_tris.push((ab, bc, ca))
   }
   let new_bn : Array[Int] = []
-  for id, _ in bset {
-    new_bn.push(id)
+  let nv = verts.length()
+  for id = 0; id < nv; id = id + 1 {
+    if is_bc.unsafe_get(id) {
+      new_bn.push(id)
+    }
   }
-  new_bn.sort()
   { vertices: verts, triangles: new_tris, boundary_nodes: new_bn }
 }

@@ -33,5 +33,19 @@ test "Forward-mode Dual, Jacobian, Hessian, and Reverse-mode Tape exact agreemen
   )
   assert_true(@numeric.approx_eq(h.get(0, 0), 2.0, atol=1.0e-6))
   assert_true(@numeric.approx_eq(h.get(0, 1), 3.0, atol=1.0e-6))
+  assert_true(@numeric.approx_eq(h.get(1, 0), 3.0, atol=1.0e-6))
   assert_true(@numeric.approx_eq(h.get(1, 1), 8.0, atol=1.0e-6))
+
+  // Non-quadratic 3D Hessian check: f(x, y, z) = exp(x*y) + x*z^2
+  let h3 = @autodiff.hessian(
+    fn(v) { (v[0] * v[1]).exp() + v[0] * (v[2] * v[2]) },
+    [0.5, -0.4, 1.3],
+  )
+  let e_xy = @math.exp(0.5 * -0.4)
+  assert_true(@numeric.approx_eq(h3.get(0, 0), (-0.4) * (-0.4) * e_xy, atol=1.0e-5))
+  assert_true(@numeric.approx_eq(h3.get(0, 1), (1.0 + 0.5 * -0.4) * e_xy, atol=1.0e-5))
+  assert_true(@numeric.approx_eq(h3.get(1, 0), h3.get(0, 1), atol=1.0e-12))
+  assert_true(@numeric.approx_eq(h3.get(0, 2), 2.0 * 1.3, atol=1.0e-5))
+  assert_true(@numeric.approx_eq(h3.get(2, 0), 2.0 * 1.3, atol=1.0e-5))
+  assert_true(@numeric.approx_eq(h3.get(2, 2), 2.0 * 0.5, atol=1.0e-5))
 }

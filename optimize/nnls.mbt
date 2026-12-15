@@ -17,14 +17,17 @@ pub struct NnlsResult {
 
 ///|
 /// Solves a small symmetric positive-definite system `M * z = rhs` (size `k x k`)
-/// via in-place Cholesky decomposition with scale-relative pivot test.
-fn nnls_solve_spd(
+/// via in-place Cholesky decomposition into preallocated buffers `(l, y, z)` with scale-relative pivot test.
+fn nnls_solve_spd_into(
   m_in : FixedArray[Double],
   rhs : FixedArray[Double],
   k : Int,
-) -> FixedArray[Double]? {
+  l : FixedArray[Double],
+  y : FixedArray[Double],
+  z : FixedArray[Double],
+) -> Bool {
   if k == 0 {
-    return Some(FixedArray::make(0, 0.0))
+    return true
   }
   let mut max_diag = 0.0
   for i = 0; i < k; i = i + 1 {
@@ -34,9 +37,8 @@ fn nnls_solve_spd(
     }
   }
   if max_diag <= 0.0 || !@numeric.is_finite(max_diag) {
-    return None
+    return false
   }
-  let l = FixedArray::make(k * k, 0.0)
   let piv_floor = @cmp.maximum(1.0e-12 * max_diag, 1.0e-300)
   for i = 0; i < k; i = i + 1 {
     let ri = i * k
@@ -48,7 +50,7 @@ fn nnls_solve_spd(
       }
       if i == j {
         if s <= piv_floor || !@numeric.is_finite(s) {
-          return None
+          return false
         }
         l.unsafe_set(ri + i, s.sqrt())
       } else {
@@ -56,7 +58,6 @@ fn nnls_solve_spd(
       }
     }
   }
-  let y = FixedArray::make(k, 0.0)
   for i = 0; i < k; i = i + 1 {
     let ri = i * k
     let mut s = rhs.unsafe_get(i)
@@ -65,7 +66,6 @@ fn nnls_solve_spd(
     }
     y.unsafe_set(i, s / l.unsafe_get(ri + i))
   }
-  let z = FixedArray::make(k, 0.0)
   for i = k - 1; i >= 0; i = i - 1 {
     let mut s = y.unsafe_get(i)
     for j = i + 1; j < k; j = j + 1 {
@@ -73,7 +73,7 @@ fn nnls_solve_spd(
     }
     z.unsafe_set(i, s / l.unsafe_get(i * k + i))
   }
-  Some(z)
+  true
 }
 
 ///|
@@ -221,20 +221,39 @@ pub fn nnls(
   let g_tol = tol
   let limit = if max_iter > 0 { max_iter } else { @cmp.maximum(30, 5 * cols) }
 
-  let solve_passive = fn(pidx : Array[Int]) -> FixedArray[Double]? {
-    let k = pidx.length()
-    let m_sub = FixedArray::make(k * k, 0.0)
-    let r_sub = FixedArray::make(k, 0.0)
+  // Reusable Cholesky & passive-set buffers allocated once
+  let m_sub = FixedArray::make(cols * cols, 0.0)
+  let r_sub = FixedArray::make(cols, 0.0)
+  let l_buf = FixedArray::make(cols * cols, 0.0)
+  let y_buf = FixedArray::make(cols, 0.0)
+  let z_sub = FixedArray::make(cols, 0.0)
+  let pidx : Array[Int] = Array(capacity=cols)
+
+  let solve_passive_into = fn(p : Array[Int]) -> Bool {
+    let k = p.length()
     for ii = 0; ii < k; ii = ii + 1 {
-      let ci = pidx[ii]
+      let ci = p[ii]
       r_sub.unsafe_set(ii, g0.unsafe_get(ci))
-      for jj = 0; jj < k; jj = jj + 1 {
-        m_sub.unsafe_set(ii * k + jj, h.unsafe_get(ci * cols + pidx[jj]))
+      let ci_off = ci * cols
+      let ii_off = ii * k
+      for jj = 0; jj <= ii; jj = jj + 1 {
+        let v = h.unsafe_get(ci_off + p[jj])
+        m_sub.unsafe_set(ii_off + jj, v)
+        m_sub.unsafe_set(jj * k + ii, v)
       }
     }
-    match nnls_solve_spd(m_sub, r_sub, k) {
-      Some(z) => Some(z)
-      None => nnls_solve_sub_svd(a_hat, b_hat, rows, cols, pidx)
+    if nnls_solve_spd_into(m_sub, r_sub, k, l_buf, y_buf, z_sub) {
+      true
+    } else {
+      match nnls_solve_sub_svd(a_hat, b_hat, rows, cols, p) {
+        Some(v) => {
+          for ii = 0; ii < k; ii = ii + 1 {
+            z_sub.unsafe_set(ii, v.unsafe_get(ii))
+          }
+          true
+        }
+        None => false
+      }
     }
   }
 
@@ -246,24 +265,17 @@ pub fn nnls(
   for j = 0; j < cols; j = j + 1 {
     if is_free.unsafe_get(j) && col_norms.unsafe_get(j) > 0.0 {
       passive.unsafe_set(j, true)
+      pidx.push(j)
       n_free += 1
     }
   }
 
   // Solve initial unconstrained subproblem on free columns if any
   if n_free > 0 {
-    let fidx : Array[Int] = []
-    for j = 0; j < cols; j = j + 1 {
-      if passive.unsafe_get(j) {
-        fidx.push(j)
+    if solve_passive_into(pidx) {
+      for ii = 0; ii < n_free; ii = ii + 1 {
+        x.unsafe_set(pidx[ii], z_sub.unsafe_get(ii))
       }
-    }
-    match solve_passive(fidx) {
-      Some(z0) =>
-        for ii = 0; ii < n_free; ii = ii + 1 {
-          x.unsafe_set(fidx[ii], z0.unsafe_get(ii))
-        }
-      None => ()
     }
   }
 
@@ -271,7 +283,8 @@ pub fn nnls(
   let mut converged = false
 
   while iter < limit {
-    // Dual gradient w = A_hat^T (b_hat - A_hat x) = g0 - H x
+    // Dual gradient w = A_hat^T (b_hat - A_hat x) = g0 - H * x summing ONLY over passive columns O(cols * k)
+    let k_cur = pidx.length()
     let mut best_col = -1
     let mut best_w = g_tol
     for j = 0; j < cols; j = j + 1 {
@@ -282,11 +295,9 @@ pub fn nnls(
       }
       let hrow = j * cols
       let mut hx = 0.0
-      for k = 0; k < cols; k = k + 1 {
-        let xk = x.unsafe_get(k)
-        if xk != 0.0 {
-          hx += h.unsafe_get(hrow + k) * xk
-        }
+      for pp = 0; pp < k_cur; pp = pp + 1 {
+        let col_p = pidx[pp]
+        hx += h.unsafe_get(hrow + col_p) * x.unsafe_get(col_p)
       }
       let wj = g0.unsafe_get(j) - hx
       if wj > best_w {
@@ -299,6 +310,7 @@ pub fn nnls(
       break
     }
     passive.unsafe_set(best_col, true)
+    pidx.push(best_col)
     iter += 1
 
     // Inner loop: solve passive subproblem and enforce x[j] >= 0 for non-free variables
@@ -306,20 +318,18 @@ pub fn nnls(
     let mut made_progress = false
     while inner_guard < cols + 5 {
       inner_guard += 1
-      let pidx : Array[Int] = []
-      for j = 0; j < cols; j = j + 1 {
-        if passive.unsafe_get(j) {
-          pidx.push(j)
-        }
-      }
       let k = pidx.length()
-      let z_sub = match solve_passive(pidx) {
-        Some(v) => v
-        None => {
-          passive.unsafe_set(best_col, false)
-          blocked.unsafe_set(best_col, true)
-          break
+      if !solve_passive_into(pidx) {
+        passive.unsafe_set(best_col, false)
+        blocked.unsafe_set(best_col, true)
+        // Rebuild pidx without best_col
+        pidx.clear()
+        for j = 0; j < cols; j = j + 1 {
+          if passive.unsafe_get(j) {
+            pidx.push(j)
+          }
         }
+        break
       }
       let mut all_feasible = true
       let mut new_col_nonpos = false
@@ -333,9 +343,6 @@ pub fn nnls(
         }
       }
       if all_feasible {
-        for j = 0; j < cols; j = j + 1 {
-          x.unsafe_set(j, 0.0)
-        }
         for ii = 0; ii < k; ii = ii + 1 {
           x.unsafe_set(pidx[ii], z_sub.unsafe_get(ii))
         }
@@ -346,6 +353,7 @@ pub fn nnls(
         // Newly added column immediately wants <= 0: reject & block to prevent cycling
         passive.unsafe_set(best_col, false)
         blocked.unsafe_set(best_col, true)
+        ignore(pidx.pop())
         break
       }
       // Step along x -> z_sub to the first boundary hit
@@ -388,6 +396,12 @@ pub fn nnls(
           passive.unsafe_set(ci, false)
         } else {
           x.unsafe_set(ci, updated)
+        }
+      }
+      pidx.clear()
+      for j = 0; j < cols; j = j + 1 {
+        if passive.unsafe_get(j) {
+          pidx.push(j)
         }
       }
       made_progress = true

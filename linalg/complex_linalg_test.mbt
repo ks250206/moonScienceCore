@@ -134,3 +134,70 @@ test "complex solve, inv, det, qr, eigh, svd" {
   s_big.unsafe_set_parts(1, 1, sv_big.s[1], 0.0)
   assert_true(sv_big.u.mat_mul(s_big).mat_mul(sv_big.vh).sub(tall_big).frobenius_norm() < 1.0e-10)
 }
+
+///|
+test "complex eigh, svd, qr, generalized eigh, pinv on 20x20 and 28x14 matrices" {
+  let n = 20
+  let h = @matrix.ComplexMatrix::zeros(n, n)
+  let s_ov = @matrix.ComplexMatrix::zeros(n, n)
+  for i = 0; i < n; i = i + 1 {
+    h.unsafe_set_parts(i, i, 2.0 + i.to_double() * 0.3, 0.0)
+    s_ov.unsafe_set_parts(i, i, 5.0 + (i % 3).to_double() * 0.2, 0.0)
+    for j = i + 1; j < n; j = j + 1 {
+      let d = (j - i + 1).to_double()
+      let hr = @math.cos((i + j).to_double()) / d
+      let hi = @math.sin((i * 2 + j).to_double()) / d
+      h.unsafe_set_parts(i, j, hr, hi)
+      h.unsafe_set_parts(j, i, hr, -hi)
+      let sr = 0.2 / d
+      let si = 0.1 * @math.sin((i + j).to_double()) / d
+      s_ov.unsafe_set_parts(i, j, sr, si)
+      s_ov.unsafe_set_parts(j, i, sr, -si)
+    }
+  }
+  let eye_n = @matrix.ComplexMatrix::identity(n)
+  let eig = @linalg.eigh_complex(h)
+  assert_true(eig.vectors.adjoint().mat_mul(eig.vectors).sub(eye_n).frobenius_norm() < 1.0e-10)
+  let diag_w = @matrix.ComplexMatrix::zeros(n, n)
+  for i = 0; i < n; i = i + 1 {
+    diag_w.unsafe_set_parts(i, i, eig.values[i], 0.0)
+  }
+  assert_true(h.mat_mul(eig.vectors).sub(eig.vectors.mat_mul(diag_w)).frobenius_norm() < 1.0e-10)
+
+  let geig = @linalg.eigh_complex_generalized(h, s_ov)
+  assert_true(
+    geig.vectors.adjoint().mat_mul(s_ov).mat_mul(geig.vectors).sub(eye_n).frobenius_norm() < 1.0e-10,
+  )
+  let diag_gw = @matrix.ComplexMatrix::zeros(n, n)
+  for i = 0; i < n; i = i + 1 {
+    diag_gw.unsafe_set_parts(i, i, geig.values[i], 0.0)
+  }
+  assert_true(
+    h.mat_mul(geig.vectors).sub(s_ov.mat_mul(geig.vectors).mat_mul(diag_gw)).frobenius_norm() < 1.0e-9,
+  )
+
+  let m = 28
+  let k = 14
+  let rect = @matrix.ComplexMatrix::zeros(m, k)
+  for i = 0; i < m; i = i + 1 {
+    for j = 0; j < k; j = j + 1 {
+      rect.unsafe_set_parts(
+        i,
+        j,
+        @math.cos((i * 3 + j * 5).to_double() * 0.2) + (if i == j { 2.0 } else { 0.0 }),
+        @math.sin((i * 2 - j * 7).to_double() * 0.2),
+      )
+    }
+  }
+  let eye_k = @matrix.ComplexMatrix::identity(k)
+  let sv = @linalg.svd_complex(rect)
+  assert_true(sv.u.adjoint().mat_mul(sv.u).sub(eye_k).frobenius_norm() < 1.0e-10)
+  assert_true(sv.vh.mat_mul(sv.vh.adjoint()).sub(eye_k).frobenius_norm() < 1.0e-10)
+  let ds = @matrix.ComplexMatrix::zeros(k, k)
+  for i = 0; i < k; i = i + 1 {
+    ds.unsafe_set_parts(i, i, sv.s[i], 0.0)
+  }
+  assert_true(sv.u.mat_mul(ds).mat_mul(sv.vh).sub(rect).frobenius_norm() < 1.0e-10)
+  let p_rect = @linalg.pinv_complex(rect)
+  assert_true(p_rect.mat_mul(rect).sub(eye_k).frobenius_norm() < 1.0e-10)
+}

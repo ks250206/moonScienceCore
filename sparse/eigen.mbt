@@ -1,8 +1,10 @@
 ///|
 /// Large-scale sparse eigenvalue and singular value solvers:
-/// - `eigsh`: Thick-restarted Lanczos with full double MGS reorthogonalization and optional
-///   shift-invert mode (`sigma?`) via `sparse_lu` for interior / smallest eigenvalues.
-/// - `svds`: Thick-restarted Golub-Kahan-Lanczos bidiagonalization for largest `k` singular triplets.
+/// - `eigsh`: True Wu-Simon Thick-Restart Lanczos with arrowhead-tridiagonal projection,
+///   flat `FixedArray` basis storage, double MGS reorthogonalization, and optional
+///   shift-invert mode (`sigma?`) via `sparse_lu`.
+/// - `svds`: True Baglama-Reichel Thick-Restart Golub-Kahan-Lanczos bidiagonalization (IRLBA)
+///   maintaining the projected bidiagonal/arrowhead matrix directly from recurrence coefficients.
 
 ///|
 /// Eigenvalue selection criterion for `eigsh`.
@@ -36,59 +38,55 @@ pub struct SparseSvdResult {
 }
 
 ///|
-fn vec_dot(a : Array[Double], b : Array[Double]) -> Double {
-  let mut s = 0.0
-  for i = 0; i < a.length(); i = i + 1 {
-    s += a.unsafe_get(i) * b.unsafe_get(i)
-  }
-  s
-}
-
-///|
-fn vec_norm(a : Array[Double]) -> Double {
-  vec_dot(a, a).sqrt()
-}
-
-///|
-/// Deterministic pseudo-random starting vector (avoids zero overlap with symmetric modes).
-fn deterministic_unit_vec(n : Int, seed : Int) -> Array[Double] {
-  let v = Array::make(n, 0.0)
+/// Deterministic pseudo-random unit vector written into `buf[off .. off + n]`.
+fn fill_deterministic_unit_vec(
+  buf : FixedArray[Double],
+  off : Int,
+  n : Int,
+  seed : Int,
+) -> Unit {
   let mut state = (seed.to_uint64() * 0x9E3779B97F4A7C15UL) ^ 0xBF58476D1CE4E5B9UL
   if state == 0UL {
     state = 0x9E3779B97F4A7C15UL
   }
+  let mut sq = 0.0
   for i = 0; i < n; i = i + 1 {
     state = state ^ (state >> 12)
     state = state ^ (state << 25)
     state = state ^ (state >> 27)
-    let x = ((state * 0x2545F4914F6CDD1DUL) >> 11).to_double() * (1.0 / 9007199254740992.0)
-    v[i] = x - 0.5
+    let x = ((state * 0x2545F4914F6CDD1DUL) >> 11).to_double() *
+      (1.0 / 9007199254740992.0) - 0.5
+    buf.unsafe_set(off + i, x)
+    sq += x * x
   }
-  let nrm = vec_norm(v)
+  let nrm = sq.sqrt()
   if nrm > 0.0 {
+    let inv = 1.0 / nrm
     for i = 0; i < n; i = i + 1 {
-      v[i] = v[i] / nrm
+      buf.unsafe_set(off + i, buf.unsafe_get(off + i) * inv)
     }
   } else if n > 0 {
-    v[0] = 1.0
+    buf.unsafe_set(off, 1.0)
   }
-  v
 }
 
 ///|
-/// Double Modified Gram-Schmidt orthogonalization of `w` against basis `q[0..count-1]`.
-fn orthogonalize_against(
-  w : Array[Double],
-  basis : Array[Array[Double]],
+/// Double Modified Gram-Schmidt orthogonalization of `w[0..n]` against flat basis
+/// columns `basis[j*n .. (j+1)*n]` for `j = 0 .. count - 1`.
+fn orthogonalize_flat(
+  w : FixedArray[Double],
+  basis : FixedArray[Double],
   count : Int,
+  n : Int,
 ) -> Unit {
-  let n = w.length()
   for _pass = 0; _pass < 2; _pass = _pass + 1 {
     for j = 0; j < count; j = j + 1 {
-      let qj = basis[j]
-      let h = vec_dot(qj, w)
-      for i = 0; i < n; i = i + 1 {
-        w.unsafe_set(i, w.unsafe_get(i) - h * qj.unsafe_get(i))
+      let off = j * n
+      let h = dot_slice(w, basis, off, n)
+      if h != 0.0 {
+        for i = 0; i < n; i = i + 1 {
+          w.unsafe_set(i, w.unsafe_get(i) - h * basis.unsafe_get(off + i))
+        }
       }
     }
   }
@@ -106,77 +104,91 @@ fn select_eigh_indices(
   match which {
     SmallestAlgebraic => ()
     LargestAlgebraic =>
-      // Sort descending
       for i = 0; i < m; i = i + 1 {
         for j = i + 1; j < m; j = j + 1 {
-          if vals[idx[j]] > vals[idx[i]] {
-            let t = idx[i]
-            idx[i] = idx[j]
-            idx[j] = t
+          if vals.unsafe_get(idx.unsafe_get(j)) > vals.unsafe_get(idx.unsafe_get(i)) {
+            let t = idx.unsafe_get(i)
+            idx.unsafe_set(i, idx.unsafe_get(j))
+            idx.unsafe_set(j, t)
           }
         }
       }
     LargestMagnitude =>
       for i = 0; i < m; i = i + 1 {
         for j = i + 1; j < m; j = j + 1 {
-          if vals[idx[j]].abs() > vals[idx[i]].abs() {
-            let t = idx[i]
-            idx[i] = idx[j]
-            idx[j] = t
+          if vals.unsafe_get(idx.unsafe_get(j)).abs() >
+            vals.unsafe_get(idx.unsafe_get(i)).abs() {
+            let t = idx.unsafe_get(i)
+            idx.unsafe_set(i, idx.unsafe_get(j))
+            idx.unsafe_set(j, t)
           }
         }
       }
     SmallestMagnitude =>
       for i = 0; i < m; i = i + 1 {
         for j = i + 1; j < m; j = j + 1 {
-          if vals[idx[j]].abs() < vals[idx[i]].abs() {
-            let t = idx[i]
-            idx[i] = idx[j]
-            idx[j] = t
+          if vals.unsafe_get(idx.unsafe_get(j)).abs() <
+            vals.unsafe_get(idx.unsafe_get(i)).abs() {
+            let t = idx.unsafe_get(i)
+            idx.unsafe_set(i, idx.unsafe_get(j))
+            idx.unsafe_set(j, t)
           }
         }
       }
   }
-  let out : Array[Int] = []
   let lim = @cmp.minimum(k, m)
+  let out = Array::make(lim, 0)
   for i = 0; i < lim; i = i + 1 {
-    out.push(idx[i])
+    out.unsafe_set(i, idx.unsafe_get(i))
   }
   out
 }
 
 ///|
-/// Builds `A - sigma * I` as a `CsrMatrix`.
-fn csr_shift_identity(
-  a : CsrMatrix,
-  sigma : Double,
-) -> CsrMatrix raise @numeric.NumericError {
+/// Builds `A - sigma * I` as a `CsrMatrix` in a single O(n + nnz) sorted-row merge pass
+/// (zero COO intermediate, zero sorting).
+fn csr_shift_identity(a : CsrMatrix, sigma : Double) -> CsrMatrix {
   let n = a.rows
-  let coo = CooMatrix::new(n, n)
+  let indptr = Array::make(n + 1, 0)
+  let indices : Array[Int] = []
+  let values : Array[Double] = []
+  let a_ptr = a.indptr
+  let a_idx = a.indices
+  let a_val = a.values
   for i = 0; i < n; i = i + 1 {
-    let mut has_diag = false
-    for p = a.indptr[i]; p < a.indptr[i + 1]; p = p + 1 {
-      let col = a.indices[p]
-      let v = a.values[p]
-      if col == i {
-        has_diag = true
-        coo.push(i, col, v - sigma)
-      } else {
-        coo.push(i, col, v)
+    let mut p = a_ptr.unsafe_get(i)
+    let end = a_ptr.unsafe_get(i + 1)
+    while p < end && a_idx.unsafe_get(p) < i {
+      indices.push(a_idx.unsafe_get(p))
+      values.push(a_val.unsafe_get(p))
+      p += 1
+    }
+    if p < end && a_idx.unsafe_get(p) == i {
+      let v = a_val.unsafe_get(p) - sigma
+      if v != 0.0 {
+        indices.push(i)
+        values.push(v)
       }
+      p += 1
+    } else if sigma != 0.0 {
+      indices.push(i)
+      values.push(-sigma)
     }
-    if !has_diag {
-      coo.push(i, i, -sigma)
+    while p < end {
+      indices.push(a_idx.unsafe_get(p))
+      values.push(a_val.unsafe_get(p))
+      p += 1
     }
+    indptr.unsafe_set(i + 1, indices.length())
   }
-  coo.to_csr()
+  { rows: n, cols: n, indptr, indices, values }
 }
 
 ///|
 /// Computes `k` extreme or interior eigenvalues and eigenvectors of a real symmetric sparse matrix `A`.
-/// - When `sigma` is `None`, runs thick-restarted Lanczos directly on `A` selecting by `which`.
+/// - When `sigma` is `None`, runs Wu-Simon Thick-Restart Lanczos directly on `A` selecting by `which`.
 /// - When `sigma` is `Some(s)`, factorizes `A - s * I` via `sparse_lu` and runs shift-invert
-///   Lanczos to accurately find the `k` eigenvalues closest to `s`.
+///   Thick-Restart Lanczos to accurately find the `k` eigenvalues closest to `s`.
 /// Returned eigenvalues are sorted in ascending algebraic order; columns of `vectors` (`n x k`) are orthonormal.
 pub fn eigsh(
   a : CsrMatrix,
@@ -218,7 +230,6 @@ pub fn eigsh(
       }
       None => select_eigh_indices(eig.eigenvalues, k, which)
     }
-    // Sort picked indices by ascending eigenvalue
     for i = 0; i < k; i = i + 1 {
       for j = i + 1; j < k; j = j + 1 {
         if eig.eigenvalues[picked[j]] < eig.eigenvalues[picked[i]] {
@@ -239,17 +250,13 @@ pub fn eigsh(
     return { values: vals, vectors: vecs, n_iter: 1, converged: true }
   }
 
-  let (op, eff_which, is_shift_invert) : (
-    (Array[Double]) -> Array[Double] raise @numeric.NumericError,
-    EigenWhich,
-    Bool,
-  ) = match sigma {
+  let (lu_opt, eff_which, is_shift_invert) : (SparseLuFactor?, EigenWhich, Bool) = match sigma {
     Some(s) => {
       let shifted = csr_shift_identity(a, s)
       let lu = sparse_lu(shifted)
-      ((v) => lu.solve(v), EigenWhich::LargestMagnitude, true)
+      (Some(lu), EigenWhich::LargestMagnitude, true)
     }
-    None => ((v) => a.mat_vec(v), which, false)
+    None => (None, which, false)
   }
 
   let m_sub = match ncv {
@@ -258,187 +265,243 @@ pub fn eigsh(
   }
   let keep = @cmp.minimum(m_sub - 2, @cmp.maximum(k + 2, k))
 
-  let basis : Array[Array[Double]] = []
-  basis.push(deterministic_unit_vec(n, 1))
-  let mut start_col = 0
+  // Flat contiguous basis storage: q_buf[j*n .. (j+1)*n] for j = 0..m_sub
+  let q_buf = FixedArray::make((m_sub + 1) * n, 0.0)
+  let q_tmp = FixedArray::make(keep * n, 0.0)
+  let w = FixedArray::make(n, 0.0)
+  let lu_work = FixedArray::make(n, 0.0)
+  let h_mat = @matrix.Matrix::zeros(m_sub, m_sub)
+
+  let apply_op_into = fn(src : FixedArray[Double], src_off : Int, dst : FixedArray[Double]) -> Unit {
+    match lu_opt {
+      Some(lu) => sparse_lu_solve_into(lu, src, src_off, lu_work, dst)
+      None => csr_mat_vec_slice_into(a, src, src_off, dst)
+    }
+  }
+
+  fill_deterministic_unit_vec(q_buf, 0, n, 1)
+  let mut p_start = 0
   let mut converged = false
   let mut n_iter = 0
-  let mut best_vals = Array::make(k, 0.0)
-  let mut best_vecs : Array[Array[Double]] = Array::makei(k, fn(_) { Array::make(n, 0.0) })
+  let mut op_scale = 0.0
+  let best_vals = Array::make(k, 0.0)
+  let best_vecs = FixedArray::make(k * n, 0.0)
 
   for restart = 0; restart < max_iter; restart = restart + 1 {
     n_iter = restart + 1
-    // Expand Krylov subspace from basis[0..start_col] up to m_sub vectors
-    let mut m_act = basis.length()
     let mut seed_counter = restart * 17 + 3
-    while m_act < m_sub {
-      let w = op(basis[m_act - 1])
-      let w_in = vec_norm(w)
-      orthogonalize_against(w, basis, m_act)
-      let nrm = vec_norm(w)
-      if nrm <= 1.0e-13 * @cmp.maximum(1.0e-300, w_in) {
-        // Invariant subspace reached: inject fresh orthogonal vector if needed
-        let fresh = deterministic_unit_vec(n, seed_counter)
-        seed_counter += 1
-        orthogonalize_against(fresh, basis, m_act)
-        let fnrm = vec_norm(fresh)
-        if fnrm <= 1.0e-12 {
-          break
+    let mut m_act = m_sub
+    let mut beta_last = 0.0
+    // Expand Thick-Restart Lanczos from column p_start up to m_sub - 1
+    for j = p_start; j < m_sub; j = j + 1 {
+      apply_op_into(q_buf, j * n, w)
+      let w_in = norm2_fixed(w, n)
+      if w_in > op_scale {
+        op_scale = w_in
+      }
+      let alpha_j = dot_slice(w, q_buf, j * n, n)
+      h_mat.unsafe_set(j, j, alpha_j)
+      orthogonalize_flat(w, q_buf, j + 1, n)
+      let beta_j = norm2_fixed(w, n)
+      if j + 1 < m_sub {
+        if beta_j <= 1.0e-13 * @cmp.maximum(1.0e-300, w_in) {
+          h_mat.unsafe_set(j, j + 1, 0.0)
+          h_mat.unsafe_set(j + 1, j, 0.0)
+          // Inject fresh orthogonal vector for invariant subspace continuation
+          let mut injected = false
+          for _try = 0; _try < 4; _try = _try + 1 {
+            fill_deterministic_unit_vec(w, 0, n, seed_counter)
+            seed_counter += 1
+            orthogonalize_flat(w, q_buf, j + 1, n)
+            let fnrm = norm2_fixed(w, n)
+            if fnrm > 1.0e-12 {
+              let inv_f = 1.0 / fnrm
+              let dst_off = (j + 1) * n
+              for i = 0; i < n; i = i + 1 {
+                q_buf.unsafe_set(dst_off + i, w.unsafe_get(i) * inv_f)
+              }
+              injected = true
+              break
+            }
+          }
+          if !injected {
+            m_act = j + 1
+            beta_last = 0.0
+            break
+          }
+        } else {
+          h_mat.unsafe_set(j, j + 1, beta_j)
+          h_mat.unsafe_set(j + 1, j, beta_j)
+          let inv_b = 1.0 / beta_j
+          let dst_off = (j + 1) * n
+          for i = 0; i < n; i = i + 1 {
+            q_buf.unsafe_set(dst_off + i, w.unsafe_get(i) * inv_b)
+          }
         }
-        for i = 0; i < n; i = i + 1 {
-          fresh[i] = fresh[i] / fnrm
-        }
-        basis.push(fresh)
       } else {
-        for i = 0; i < n; i = i + 1 {
-          w[i] = w[i] / nrm
+        if beta_j > 1.0e-13 * @cmp.maximum(1.0e-300, w_in) {
+          beta_last = beta_j
+          let inv_b = 1.0 / beta_j
+          let dst_off = m_sub * n
+          for i = 0; i < n; i = i + 1 {
+            q_buf.unsafe_set(dst_off + i, w.unsafe_get(i) * inv_b)
+          }
+        } else {
+          beta_last = 0.0
         }
-        basis.push(w)
-      }
-      m_act += 1
-    }
-    // Form exact symmetric Rayleigh-Ritz projected matrix H = Q^T * Op(Q)
-    let op_q : Array[Array[Double]] = Array::makei(m_act, (j) => op(basis[j]))
-    let mut op_scale = 0.0
-    for j = 0; j < m_act; j = j + 1 {
-      let nq = vec_norm(op_q[j])
-      if nq > op_scale { op_scale = nq }
-    }
-    let h_mat = @matrix.Matrix::zeros(m_act, m_act)
-    for i = 0; i < m_act; i = i + 1 {
-      for j = i; j < m_act; j = j + 1 {
-        let val = vec_dot(basis[i], op_q[j])
-        h_mat.unsafe_set(i, j, val)
-        h_mat.unsafe_set(j, i, val)
       }
     }
-    let eig = @linalg.eigh(h_mat)
+    // Eigendecompose small projected symmetric matrix H[0..m_act, 0..m_act]
+    let h_solve = if m_act == m_sub {
+      h_mat
+    } else {
+      let hs = @matrix.Matrix::zeros(m_act, m_act)
+      for i = 0; i < m_act; i = i + 1 {
+        for j = 0; j < m_act; j = j + 1 {
+          hs.unsafe_set(i, j, h_mat.unsafe_get(i, j))
+        }
+      }
+      hs
+    }
+    let eig = @linalg.eigh(h_solve)
     let chosen = select_eigh_indices(eig.eigenvalues, k, eff_which)
-    // Reconstruct Ritz vectors and check scale-invariant residuals against Op
+    // Exact scale-invariant Lanczos residual norm: ||Op*y_c - theta_c*y_c|| = beta_last * |S[m_act-1, c]|
     let mut max_rel_res = 0.0
-    let mut worst_r = 0
-    let ritz_vecs : Array[Array[Double]] = []
-    let ritz_vals : Array[Double] = []
     for idx_pos = 0; idx_pos < k; idx_pos = idx_pos + 1 {
-      let c = chosen[idx_pos]
-      let mu = eig.eigenvalues[c]
-      let rv = Array::make(n, 0.0)
-      let op_rv = Array::make(n, 0.0)
-      for j = 0; j < m_act; j = j + 1 {
-        let coeff = eig.eigenvectors.unsafe_get(j, c)
-        let qj = basis[j]
-        let oqj = op_q[j]
-        for i = 0; i < n; i = i + 1 {
-          rv.unsafe_set(i, rv.unsafe_get(i) + coeff * qj.unsafe_get(i))
-          op_rv.unsafe_set(i, op_rv.unsafe_get(i) + coeff * oqj.unsafe_get(i))
-        }
-      }
-      let mut res_sq = 0.0
-      for i = 0; i < n; i = i + 1 {
-        let d = op_rv.unsafe_get(i) - mu * rv.unsafe_get(i)
-        res_sq += d * d
-      }
+      let c = chosen.unsafe_get(idx_pos)
+      let mu = eig.eigenvalues.unsafe_get(c)
+      let res_norm = beta_last * eig.eigenvectors.unsafe_get(m_act - 1, c).abs()
       let denom = @cmp.maximum(mu.abs(), @cmp.maximum(1.0e-300, op_scale * 1.0e-14))
-      let rel = res_sq.sqrt() / denom
+      let rel = res_norm / denom
       if rel > max_rel_res {
         max_rel_res = rel
-        worst_r = idx_pos
       }
-      ritz_vecs.push(rv)
-      ritz_vals.push(mu)
     }
-    best_vals = ritz_vals
-    best_vecs = ritz_vecs
-    if max_rel_res <= tol || m_act >= n || op_scale == 0.0 {
-      converged = true
+    let done = max_rel_res <= tol || m_act >= n || op_scale == 0.0 || restart + 1 >= max_iter
+    if done {
+      // Reconstruct the k Ritz vectors ONLY on final exit
+      for idx_pos = 0; idx_pos < k; idx_pos = idx_pos + 1 {
+        let c = chosen.unsafe_get(idx_pos)
+        best_vals.unsafe_set(idx_pos, eig.eigenvalues.unsafe_get(c))
+        let dst_off = idx_pos * n
+        for i = 0; i < n; i = i + 1 {
+          best_vecs.unsafe_set(dst_off + i, 0.0)
+        }
+        for j = 0; j < m_act; j = j + 1 {
+          let coeff = eig.eigenvectors.unsafe_get(j, c)
+          let q_off = j * n
+          for i = 0; i < n; i = i + 1 {
+            best_vecs.unsafe_set(
+              dst_off + i,
+              best_vecs.unsafe_get(dst_off + i) + coeff * q_buf.unsafe_get(q_off + i),
+            )
+          }
+        }
+      }
+      if max_rel_res <= tol || m_act >= n || op_scale == 0.0 {
+        converged = true
+      }
       break
     }
-    // Thick restart: keep `keep` best Ritz vectors + worst unconverged residual direction
-    let keep_idx = select_eigh_indices(eig.eigenvalues, @cmp.minimum(keep, m_act - 1), eff_which)
-    let next_basis : Array[Array[Double]] = []
-    for c in keep_idx {
-      let rv = Array::make(n, 0.0)
+    // Wu-Simon Thick Restart: rotate top `p_keep` Ritz vectors into q_buf[0..p_keep-1],
+    // place normalized residual vector at q_buf[p_keep], and set arrowhead H_new directly!
+    let p_keep = @cmp.minimum(keep, m_act - 1)
+    let keep_idx = select_eigh_indices(eig.eigenvalues, p_keep, eff_which)
+    for r = 0; r < p_keep; r = r + 1 {
+      let c = keep_idx.unsafe_get(r)
+      let dst_off = r * n
+      for i = 0; i < n; i = i + 1 {
+        q_tmp.unsafe_set(dst_off + i, 0.0)
+      }
       for j = 0; j < m_act; j = j + 1 {
         let coeff = eig.eigenvectors.unsafe_get(j, c)
-        let qj = basis[j]
+        let q_off = j * n
         for i = 0; i < n; i = i + 1 {
-          rv.unsafe_set(i, rv.unsafe_get(i) + coeff * qj.unsafe_get(i))
+          q_tmp.unsafe_set(
+            dst_off + i,
+            q_tmp.unsafe_get(dst_off + i) + coeff * q_buf.unsafe_get(q_off + i),
+          )
         }
-      }
-      orthogonalize_against(rv, next_basis, next_basis.length())
-      let nrm = vec_norm(rv)
-      if nrm > 1.0e-13 {
-        for i = 0; i < n; i = i + 1 {
-          rv[i] = rv[i] / nrm
-        }
-        next_basis.push(rv)
       }
     }
-    // Append normalized residual of the worst unconverged Ritz pair to drive convergence
-    let c0 = chosen[worst_r]
-    let mu0 = eig.eigenvalues[c0]
-    let res0 = Array::make(n, 0.0)
-    for j = 0; j < m_act; j = j + 1 {
-      let coeff = eig.eigenvectors.unsafe_get(j, c0)
-      let qj = basis[j]
-      let oqj = op_q[j]
+    // Copy rotated Ritz vectors back into q_buf[0..p_keep-1]
+    let copy_len = p_keep * n
+    for i = 0; i < copy_len; i = i + 1 {
+      q_buf.unsafe_set(i, q_tmp.unsafe_get(i))
+    }
+    // Place residual vector q_{m_sub} into slot p_keep (or inject fresh orthogonal vector if beta_last == 0)
+    let p_off = p_keep * n
+    if beta_last > 0.0 {
+      let res_off = m_sub * n
       for i = 0; i < n; i = i + 1 {
-        res0.unsafe_set(i, res0.unsafe_get(i) + coeff * (oqj.unsafe_get(i) - mu0 * qj.unsafe_get(i)))
+        w.unsafe_set(i, q_buf.unsafe_get(res_off + i))
       }
-    }
-    orthogonalize_against(res0, next_basis, next_basis.length())
-    let rnrm = vec_norm(res0)
-    if rnrm > 1.0e-13 * @cmp.maximum(1.0e-300, op_scale) {
-      for i = 0; i < n; i = i + 1 {
-        res0[i] = res0[i] / rnrm
-      }
-      next_basis.push(res0)
-    } else {
-      let fresh = deterministic_unit_vec(n, restart + 99)
-      orthogonalize_against(fresh, next_basis, next_basis.length())
-      let fnrm = vec_norm(fresh)
-      if fnrm > 1.0e-13 {
+      orthogonalize_flat(w, q_buf, p_keep, n)
+      let wn = norm2_fixed(w, n)
+      if wn > 1.0e-13 {
+        let inv_w = 1.0 / wn
         for i = 0; i < n; i = i + 1 {
-          fresh[i] = fresh[i] / fnrm
+          q_buf.unsafe_set(p_off + i, w.unsafe_get(i) * inv_w)
         }
-        next_basis.push(fresh)
+      } else {
+        beta_last = 0.0
       }
     }
-    basis.clear()
-    for v in next_basis {
-      basis.push(v)
+    if beta_last == 0.0 {
+      fill_deterministic_unit_vec(w, 0, n, restart * 29 + 99)
+      orthogonalize_flat(w, q_buf, p_keep, n)
+      let wn = norm2_fixed(w, n)
+      if wn > 1.0e-13 {
+        let inv_w = 1.0 / wn
+        for i = 0; i < n; i = i + 1 {
+          q_buf.unsafe_set(p_off + i, w.unsafe_get(i) * inv_w)
+        }
+      }
     }
-    start_col = basis.length()
-    ignore(start_col)
+    // Reset H to exact arrowhead matrix on [0..p_keep]
+    for i = 0; i < m_sub; i = i + 1 {
+      for j = 0; j < m_sub; j = j + 1 {
+        h_mat.unsafe_set(i, j, 0.0)
+      }
+    }
+    for r = 0; r < p_keep; r = r + 1 {
+      let c = keep_idx.unsafe_get(r)
+      h_mat.unsafe_set(r, r, eig.eigenvalues.unsafe_get(c))
+      let coup = beta_last * eig.eigenvectors.unsafe_get(m_act - 1, c)
+      h_mat.unsafe_set(r, p_keep, coup)
+      h_mat.unsafe_set(p_keep, r, coup)
+    }
+    p_start = p_keep
   }
 
   // Convert shift-invert eigenvalues back via Rayleigh quotient of A for full accuracy
   let final_vals = Array::make(k, 0.0)
   for j = 0; j < k; j = j + 1 {
     if is_shift_invert {
-      let av = a.mat_vec(best_vecs[j])
-      final_vals[j] = vec_dot(best_vecs[j], av)
+      csr_mat_vec_slice_into(a, best_vecs, j * n, w)
+      final_vals.unsafe_set(j, dot_slice(w, best_vecs, j * n, n))
     } else {
-      final_vals[j] = best_vals[j]
+      final_vals.unsafe_set(j, best_vals.unsafe_get(j))
     }
   }
   // Sort output ascending by eigenvalue
   let order = Array::makei(k, fn(i) { i })
   for i = 0; i < k; i = i + 1 {
     for j = i + 1; j < k; j = j + 1 {
-      if final_vals[order[j]] < final_vals[order[i]] {
-        let t = order[i]
-        order[i] = order[j]
-        order[j] = t
+      if final_vals.unsafe_get(order.unsafe_get(j)) <
+        final_vals.unsafe_get(order.unsafe_get(i)) {
+        let t = order.unsafe_get(i)
+        order.unsafe_set(i, order.unsafe_get(j))
+        order.unsafe_set(j, t)
       }
     }
   }
-  let sorted_vals = Array::makei(k, fn(j) { final_vals[order[j]] })
+  let sorted_vals = Array::makei(k, fn(j) { final_vals.unsafe_get(order.unsafe_get(j)) })
   let vecs_mat = @matrix.Matrix::zeros(n, k)
   for j = 0; j < k; j = j + 1 {
-    let v = best_vecs[order[j]]
+    let off = order.unsafe_get(j) * n
     for i = 0; i < n; i = i + 1 {
-      vecs_mat.unsafe_set(i, j, v[i])
+      vecs_mat.unsafe_set(i, j, best_vecs.unsafe_get(off + i))
     }
   }
   { values: sorted_vals, vectors: vecs_mat, n_iter, converged }
@@ -446,8 +509,8 @@ pub fn eigsh(
 
 ///|
 /// Computes the `k` largest singular values and singular vectors (`A ≈ U * diag(s) * V^T`)
-/// of a sparse `m x n` matrix via thick-restarted Golub-Kahan-Lanczos bidiagonalization
-/// with full two-sided reorthogonalization.
+/// of a sparse `m x n` matrix via Baglama-Reichel Thick-Restart Golub-Kahan-Lanczos
+/// bidiagonalization (IRLBA) with flat `FixedArray` basis storage and full two-sided reorthogonalization.
 pub fn svds(
   a : CsrMatrix,
   k : Int,
@@ -488,213 +551,253 @@ pub fn svds(
   }
   let keep = @cmp.minimum(m_sub - 2, @cmp.maximum(k + 2, k))
 
-  let v_basis : Array[Array[Double]] = []
-  let u_basis : Array[Array[Double]] = []
-  v_basis.push(deterministic_unit_vec(n, 7))
+  // Flat contiguous basis storage: u_buf[j*m..], v_buf[j*n..] (slot m_sub in v_buf stores v_res)
+  let u_buf = FixedArray::make(m_sub * m, 0.0)
+  let v_buf = FixedArray::make((m_sub + 1) * n, 0.0)
+  let u_tmp = FixedArray::make(keep * m, 0.0)
+  let v_tmp = FixedArray::make(keep * n, 0.0)
+  let w_u = FixedArray::make(m, 0.0)
+  let w_v = FixedArray::make(n, 0.0)
+  let b_proj = @matrix.Matrix::zeros(m_sub, m_sub)
 
+  fill_deterministic_unit_vec(v_buf, 0, n, 7)
+  let mut p_start = 0
   let mut converged = false
   let mut n_iter = 0
-  let mut best_s = Array::make(k, 0.0)
-  let mut best_u : Array[Array[Double]] = Array::makei(k, fn(_) { Array::make(m, 0.0) })
-  let mut best_v : Array[Array[Double]] = Array::makei(k, fn(_) { Array::make(n, 0.0) })
+  let mut a_scale = 0.0
+  let best_s = Array::make(k, 0.0)
+  let u_mat = @matrix.Matrix::zeros(m, k)
+  let vt_mat = @matrix.Matrix::zeros(k, n)
 
   for restart = 0; restart < max_iter; restart = restart + 1 {
     n_iter = restart + 1
     let mut seed_c = restart * 23 + 11
-    // Expand Golub-Kahan subspace until v_basis and u_basis both have m_sub vectors
-    while u_basis.length() < m_sub {
-      let j = u_basis.length()
-      if j >= v_basis.length() {
-        let fresh_v = deterministic_unit_vec(n, seed_c)
-        seed_c += 1
-        orthogonalize_against(fresh_v, v_basis, v_basis.length())
-        let vn = vec_norm(fresh_v)
-        if vn <= 1.0e-12 {
-          break
-        }
-        for i = 0; i < n; i = i + 1 {
-          fresh_v[i] = fresh_v[i] / vn
-        }
-        v_basis.push(fresh_v)
+    let mut m_act = m_sub
+    let mut f_norm = 0.0
+    // Expand Golub-Kahan bidiagonalization from p_start up to m_sub - 1:
+    // Maintains exact identities: A * V = U * B,  A^T * U = V * B^T + f * e_m^T
+    for j = p_start; j < m_sub; j = j + 1 {
+      csr_mat_vec_slice_into(a, v_buf, j * n, w_u)
+      let wn = norm2_fixed(w_u, m)
+      if wn > a_scale {
+        a_scale = wn
       }
-      // u_j = A * v_j, orthogonalized against u_basis
-      let uj = a.mat_vec(v_basis[j])
-      let uj_in = vec_norm(uj)
-      orthogonalize_against(uj, u_basis, u_basis.length())
-      let un = vec_norm(uj)
-      if un <= 1.0e-13 * @cmp.maximum(1.0e-300, uj_in) {
-        let fresh_u = deterministic_unit_vec(m, seed_c)
-        seed_c += 1
-        orthogonalize_against(fresh_u, u_basis, u_basis.length())
-        let fnrm = vec_norm(fresh_u)
-        if fnrm <= 1.0e-12 {
-          break
-        }
-        for i = 0; i < m; i = i + 1 {
-          fresh_u[i] = fresh_u[i] / fnrm
-        }
-        u_basis.push(fresh_u)
-      } else {
-        for i = 0; i < m; i = i + 1 {
-          uj[i] = uj[i] / un
-        }
-        u_basis.push(uj)
-      }
-      // Next right vector v_{j+1} = A^T * u_j, orthogonalized against v_basis
-      if v_basis.length() < m_sub {
-        let vj = at.mat_vec(u_basis[j])
-        let vj_in = vec_norm(vj)
-        orthogonalize_against(vj, v_basis, v_basis.length())
-        let vn = vec_norm(vj)
-        if vn > 1.0e-13 * @cmp.maximum(1.0e-300, vj_in) {
-          for i = 0; i < n; i = i + 1 {
-            vj[i] = vj[i] / vn
+      orthogonalize_flat(w_u, u_buf, j, m)
+      let alpha_j = norm2_fixed(w_u, m)
+      if alpha_j <= 1.0e-13 * @cmp.maximum(1.0e-300, wn) {
+        b_proj.unsafe_set(j, j, 0.0)
+        let mut injected = false
+        for _try = 0; _try < 4; _try = _try + 1 {
+          fill_deterministic_unit_vec(w_u, 0, m, seed_c)
+          seed_c += 1
+          orthogonalize_flat(w_u, u_buf, j, m)
+          let fnrm = norm2_fixed(w_u, m)
+          if fnrm > 1.0e-12 {
+            let inv_f = 1.0 / fnrm
+            let u_off = j * m
+            for i = 0; i < m; i = i + 1 {
+              u_buf.unsafe_set(u_off + i, w_u.unsafe_get(i) * inv_f)
+            }
+            injected = true
+            break
           }
-          v_basis.push(vj)
+        }
+        if !injected {
+          m_act = j
+          f_norm = 0.0
+          break
+        }
+      } else {
+        b_proj.unsafe_set(j, j, alpha_j)
+        let inv_a = 1.0 / alpha_j
+        let u_off = j * m
+        for i = 0; i < m; i = i + 1 {
+          u_buf.unsafe_set(u_off + i, w_u.unsafe_get(i) * inv_a)
+        }
+      }
+      // Right step: r = A^T * u_j - alpha_j * v_j (orthogonalized against v_0..v_j)
+      csr_mat_vec_slice_into(at, u_buf, j * m, w_v)
+      let vn_in = norm2_fixed(w_v, n)
+      orthogonalize_flat(w_v, v_buf, j + 1, n)
+      let beta_j = norm2_fixed(w_v, n)
+      if j + 1 < m_sub {
+        if beta_j <= 1.0e-13 * @cmp.maximum(1.0e-300, vn_in) {
+          b_proj.unsafe_set(j, j + 1, 0.0)
+          let mut injected = false
+          for _try = 0; _try < 4; _try = _try + 1 {
+            fill_deterministic_unit_vec(w_v, 0, n, seed_c)
+            seed_c += 1
+            orthogonalize_flat(w_v, v_buf, j + 1, n)
+            let fnrm = norm2_fixed(w_v, n)
+            if fnrm > 1.0e-12 {
+              let inv_f = 1.0 / fnrm
+              let v_off = (j + 1) * n
+              for i = 0; i < n; i = i + 1 {
+                v_buf.unsafe_set(v_off + i, w_v.unsafe_get(i) * inv_f)
+              }
+              injected = true
+              break
+            }
+          }
+          if !injected {
+            m_act = j + 1
+            f_norm = 0.0
+            break
+          }
+        } else {
+          b_proj.unsafe_set(j, j + 1, beta_j)
+          let inv_b = 1.0 / beta_j
+          let v_off = (j + 1) * n
+          for i = 0; i < n; i = i + 1 {
+            v_buf.unsafe_set(v_off + i, w_v.unsafe_get(i) * inv_b)
+          }
+        }
+      } else {
+        if beta_j > 1.0e-13 * @cmp.maximum(1.0e-300, vn_in) {
+          f_norm = beta_j
+          let inv_b = 1.0 / beta_j
+          let v_off = m_sub * n
+          for i = 0; i < n; i = i + 1 {
+            v_buf.unsafe_set(v_off + i, w_v.unsafe_get(i) * inv_b)
+          }
+        } else {
+          f_norm = 0.0
         }
       }
     }
-    let mu = u_basis.length()
-    let mv = v_basis.length()
-    let av_list : Array[Array[Double]] = Array::makei(mv, (j) => a.mat_vec(v_basis[j]))
-    let mut a_scale = 0.0
-    for j = 0; j < mv; j = j + 1 {
-      let nj = vec_norm(av_list[j])
-      if nj > a_scale { a_scale = nj }
-    }
-    // Projected matrix B = U^T * A * V (mu x mv)
-    let b_proj = @matrix.Matrix::zeros(mu, mv)
-    for i = 0; i < mu; i = i + 1 {
-      for j = 0; j < mv; j = j + 1 {
-        b_proj.unsafe_set(i, j, vec_dot(u_basis[i], av_list[j]))
+    let b_solve = if m_act == m_sub {
+      b_proj
+    } else {
+      let bs = @matrix.Matrix::zeros(m_act, m_act)
+      for i = 0; i < m_act; i = i + 1 {
+        for j = 0; j < m_act; j = j + 1 {
+          bs.unsafe_set(i, j, b_proj.unsafe_get(i, j))
+        }
       }
+      bs
     }
-    let svd_b = @linalg.svd(b_proj)
+    let svd_b = @linalg.svd(b_solve)
+    // Exact IRLBA residual: ||A*v_r - s_r*u_r|| = 0, ||A^T*u_r - s_r*v_r|| = f_norm * |P[m_act-1, r]|
     let mut max_rel_res = 0.0
-    let mut worst_r = 0
-    let cur_s : Array[Double] = []
-    let cur_u : Array[Array[Double]] = []
-    let cur_v : Array[Array[Double]] = []
-    let cur_res_v : Array[Array[Double]] = []
     for r = 0; r < k; r = r + 1 {
-      let sr = svd_b.s[r]
-      let ur = Array::make(m, 0.0)
-      for i = 0; i < mu; i = i + 1 {
-        let c = svd_b.u.unsafe_get(i, r)
-        let ui = u_basis[i]
-        for p = 0; p < m; p = p + 1 {
-          ur.unsafe_set(p, ur.unsafe_get(p) + c * ui.unsafe_get(p))
-        }
-      }
-      let vr = Array::make(n, 0.0)
-      let avr = Array::make(m, 0.0)
-      for j = 0; j < mv; j = j + 1 {
-        let c = svd_b.vt.unsafe_get(r, j)
-        let vj = v_basis[j]
-        let avj = av_list[j]
-        for p = 0; p < n; p = p + 1 {
-          vr.unsafe_set(p, vr.unsafe_get(p) + c * vj.unsafe_get(p))
-        }
-        for p = 0; p < m; p = p + 1 {
-          avr.unsafe_set(p, avr.unsafe_get(p) + c * avj.unsafe_get(p))
-        }
-      }
-      // Check both ||A v_r - s_r u_r|| and ||A^T u_r - s_r v_r|| (scale-invariant)
-      let mut res_u_sq = 0.0
-      for p = 0; p < m; p = p + 1 {
-        let d = avr.unsafe_get(p) - sr * ur.unsafe_get(p)
-        res_u_sq += d * d
-      }
-      let atur = at.mat_vec(ur)
-      let mut res_v_sq = 0.0
-      for p = 0; p < n; p = p + 1 {
-        let d = atur.unsafe_get(p) - sr * vr.unsafe_get(p)
-        atur.unsafe_set(p, d)
-        res_v_sq += d * d
-      }
+      let sr = svd_b.s.unsafe_get(r)
+      let res_r = f_norm * svd_b.u.unsafe_get(m_act - 1, r).abs()
       let denom = @cmp.maximum(sr, @cmp.maximum(1.0e-300, a_scale * 1.0e-14))
-      let rel = (res_u_sq + res_v_sq).sqrt() / denom
+      let rel = res_r / denom
       if rel > max_rel_res {
         max_rel_res = rel
-        worst_r = r
       }
-      cur_s.push(sr)
-      cur_u.push(ur)
-      cur_v.push(vr)
-      cur_res_v.push(atur)
     }
-    best_s = cur_s
-    best_u = cur_u
-    best_v = cur_v
-    if max_rel_res <= tol || mu >= min_dim || a_scale == 0.0 {
-      converged = true
+    let done = max_rel_res <= tol || m_act >= min_dim || a_scale == 0.0 || restart + 1 >= max_iter
+    if done {
+      for r = 0; r < k; r = r + 1 {
+        best_s.unsafe_set(r, svd_b.s.unsafe_get(r))
+        for p = 0; p < m; p = p + 1 {
+          w_u.unsafe_set(p, 0.0)
+        }
+        for i = 0; i < m_act; i = i + 1 {
+          let c = svd_b.u.unsafe_get(i, r)
+          let u_off = i * m
+          for p = 0; p < m; p = p + 1 {
+            w_u.unsafe_set(p, w_u.unsafe_get(p) + c * u_buf.unsafe_get(u_off + p))
+          }
+        }
+        for p = 0; p < m; p = p + 1 {
+          u_mat.unsafe_set(p, r, w_u.unsafe_get(p))
+        }
+        for p = 0; p < n; p = p + 1 {
+          w_v.unsafe_set(p, 0.0)
+        }
+        for j = 0; j < m_act; j = j + 1 {
+          let c = svd_b.vt.unsafe_get(r, j)
+          let v_off = j * n
+          for p = 0; p < n; p = p + 1 {
+            w_v.unsafe_set(p, w_v.unsafe_get(p) + c * v_buf.unsafe_get(v_off + p))
+          }
+        }
+        for p = 0; p < n; p = p + 1 {
+          vt_mat.unsafe_set(r, p, w_v.unsafe_get(p))
+        }
+      }
+      if max_rel_res <= tol || m_act >= min_dim || a_scale == 0.0 {
+        converged = true
+      }
       break
     }
-    // Thick restart: keep top `keep` Ritz left/right singular vectors + worst unconverged residual
-    let n_keep = @cmp.minimum(keep, @cmp.minimum(mu, mv) - 1)
-    let next_u : Array[Array[Double]] = []
-    let next_v : Array[Array[Double]] = []
-    for r = 0; r < n_keep; r = r + 1 {
-      let ur = Array::make(m, 0.0)
-      for i = 0; i < mu; i = i + 1 {
+    // Baglama-Reichel Thick Restart: rotate top p_keep left/right singular vectors
+    // and augment B with exact residual couplings B[r, p_keep] = f_norm * P[m_act-1, r]
+    let p_keep = @cmp.minimum(keep, m_act - 1)
+    for r = 0; r < p_keep; r = r + 1 {
+      let u_dst = r * m
+      for p = 0; p < m; p = p + 1 {
+        u_tmp.unsafe_set(u_dst + p, 0.0)
+      }
+      for i = 0; i < m_act; i = i + 1 {
         let c = svd_b.u.unsafe_get(i, r)
-        let ui = u_basis[i]
+        let u_off = i * m
         for p = 0; p < m; p = p + 1 {
-          ur.unsafe_set(p, ur.unsafe_get(p) + c * ui.unsafe_get(p))
+          u_tmp.unsafe_set(u_dst + p, u_tmp.unsafe_get(u_dst + p) + c * u_buf.unsafe_get(u_off + p))
         }
       }
-      orthogonalize_against(ur, next_u, next_u.length())
-      let un = vec_norm(ur)
-      if un > 1.0e-13 {
-        for p = 0; p < m; p = p + 1 { ur[p] = ur[p] / un }
-        next_u.push(ur)
+      let v_dst = r * n
+      for p = 0; p < n; p = p + 1 {
+        v_tmp.unsafe_set(v_dst + p, 0.0)
       }
-      let vr = Array::make(n, 0.0)
-      for j = 0; j < mv; j = j + 1 {
+      for j = 0; j < m_act; j = j + 1 {
         let c = svd_b.vt.unsafe_get(r, j)
-        let vj = v_basis[j]
+        let v_off = j * n
         for p = 0; p < n; p = p + 1 {
-          vr.unsafe_set(p, vr.unsafe_get(p) + c * vj.unsafe_get(p))
+          v_tmp.unsafe_set(v_dst + p, v_tmp.unsafe_get(v_dst + p) + c * v_buf.unsafe_get(v_off + p))
         }
       }
-      orthogonalize_against(vr, next_v, next_v.length())
-      let vn = vec_norm(vr)
-      if vn > 1.0e-13 {
-        for p = 0; p < n; p = p + 1 { vr[p] = vr[p] / vn }
-        next_v.push(vr)
+    }
+    for i = 0; i < p_keep * m; i = i + 1 {
+      u_buf.unsafe_set(i, u_tmp.unsafe_get(i))
+    }
+    for i = 0; i < p_keep * n; i = i + 1 {
+      v_buf.unsafe_set(i, v_tmp.unsafe_get(i))
+    }
+    // Place normalized right residual v_res at slot p_keep
+    let v_p_off = p_keep * n
+    if f_norm > 0.0 {
+      let res_off = m_sub * n
+      for p = 0; p < n; p = p + 1 {
+        w_v.unsafe_set(p, v_buf.unsafe_get(res_off + p))
+      }
+      orthogonalize_flat(w_v, v_buf, p_keep, n)
+      let wn = norm2_fixed(w_v, n)
+      if wn > 1.0e-13 {
+        let inv_w = 1.0 / wn
+        for p = 0; p < n; p = p + 1 {
+          v_buf.unsafe_set(v_p_off + p, w_v.unsafe_get(p) * inv_w)
+        }
+      } else {
+        f_norm = 0.0
       }
     }
-    // Append residual direction A^T u_worst - s_worst v_worst to v_basis
-    let res_dir = cur_res_v[worst_r]
-    orthogonalize_against(res_dir, next_v, next_v.length())
-    let rn = vec_norm(res_dir)
-    if rn > 1.0e-13 {
-      for p = 0; p < n; p = p + 1 { res_dir[p] = res_dir[p] / rn }
-      next_v.push(res_dir)
-    } else {
-      let fresh_v = deterministic_unit_vec(n, restart * 31 + 17)
-      orthogonalize_against(fresh_v, next_v, next_v.length())
-      let fnrm = vec_norm(fresh_v)
-      if fnrm > 1.0e-13 {
-        for p = 0; p < n; p = p + 1 { fresh_v[p] = fresh_v[p] / fnrm }
-        next_v.push(fresh_v)
+    if f_norm == 0.0 {
+      fill_deterministic_unit_vec(w_v, 0, n, restart * 31 + 17)
+      orthogonalize_flat(w_v, v_buf, p_keep, n)
+      let wn = norm2_fixed(w_v, n)
+      if wn > 1.0e-13 {
+        let inv_w = 1.0 / wn
+        for p = 0; p < n; p = p + 1 {
+          v_buf.unsafe_set(v_p_off + p, w_v.unsafe_get(p) * inv_w)
+        }
       }
     }
-    u_basis.clear()
-    for v in next_u { u_basis.push(v) }
-    v_basis.clear()
-    for v in next_v { v_basis.push(v) }
+    // Reset projected matrix B to diagonal + residual column p_keep
+    for i = 0; i < m_sub; i = i + 1 {
+      for j = 0; j < m_sub; j = j + 1 {
+        b_proj.unsafe_set(i, j, 0.0)
+      }
+    }
+    for r = 0; r < p_keep; r = r + 1 {
+      b_proj.unsafe_set(r, r, svd_b.s.unsafe_get(r))
+      b_proj.unsafe_set(r, p_keep, f_norm * svd_b.u.unsafe_get(m_act - 1, r))
+    }
+    p_start = p_keep
   }
 
-  let u_mat = @matrix.Matrix::zeros(m, k)
-  let vt_mat = @matrix.Matrix::zeros(k, n)
-  for r = 0; r < k; r = r + 1 {
-    for i = 0; i < m; i = i + 1 {
-      u_mat.unsafe_set(i, r, best_u[r][i])
-    }
-    for j = 0; j < n; j = j + 1 {
-      vt_mat.unsafe_set(r, j, best_v[r][j])
-    }
-  }
   { u: u_mat, s: best_s, vt: vt_mat, n_iter, converged }
 }
