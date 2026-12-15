@@ -755,26 +755,36 @@ pub fn metropolis_hastings(
   seed? : UInt64 = 42UL,
 ) -> McmcChain raise @numeric.NumericError {
   let d = x0.length()
-  if d == 0 || d != step_sizes.length() || n_steps <= burn_in {
+  let eff_burn = if burn_in < 0 { 0 } else { burn_in }
+  if d == 0 || d != step_sizes.length() || n_steps <= eff_burn {
     raise @numeric.InvalidInput("metropolis_hastings: invalid dimensions or steps")
   }
   let rng = @random.Rng::new(seed)
   let mut curr = x0.copy()
-  let mut curr_lp = log_prob(curr)
-  let kept : Array[Array[Double]] = []
+  let mut cand = Array::make(d, 0.0)
+  let mut curr_lp = log_prob(curr.copy())
+  let n_kept = n_steps - eff_burn
+  let kept : Array[Array[Double]] = Array::make(n_kept, [])
   let mut accepted = 0
   for step = 0; step < n_steps; step = step + 1 {
-    let cand = Array::makei(d, fn(j) { curr[j] + rng.normal(std=step_sizes[j]) })
-    let cand_lp = log_prob(cand)
+    for j = 0; j < d; j = j + 1 {
+      cand.unsafe_set(
+        j,
+        curr.unsafe_get(j) + rng.normal(std=step_sizes.unsafe_get(j)),
+      )
+    }
+    let cand_lp = log_prob(cand.copy())
     let log_a = cand_lp - curr_lp
     if @numeric.is_finite(cand_lp) &&
       (log_a >= 0.0 || @math.ln(@cmp.maximum(1.0e-300, rng.uniform())) < log_a) {
+      let tmp = curr
       curr = cand
+      cand = tmp
       curr_lp = cand_lp
       accepted += 1
     }
-    if step >= burn_in {
-      kept.push(curr.copy())
+    if step >= eff_burn {
+      kept.unsafe_set(step - eff_burn, curr.copy())
     }
   }
   let m = kept.length().to_double()

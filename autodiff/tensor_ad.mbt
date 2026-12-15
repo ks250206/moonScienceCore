@@ -15,7 +15,12 @@ let next_tensor_tape_id : Ref[Int] = { val: 1 }
 
 ///|
 fn clone_tensor(t : @tensor.Tensor) -> @tensor.Tensor {
-  t.map(fn(x) { x })
+  try! @tensor.Tensor::from_fixed(t.shape, t.data)
+}
+
+///|
+fn zeros_like(t : @tensor.Tensor) -> @tensor.Tensor {
+  try! @tensor.Tensor::zeros(t.shape)
 }
 
 ///|
@@ -68,10 +73,10 @@ priv enum TensorOp {
   Silu(Int)
   Softmax(Int, Int)
   LogSoftmax(Int, Int)
-  LayerNorm(Int, Int, Double)
+  LayerNorm(Int, Int, FixedArray[Double])
   Conv1d(Int, Int, Int, Int, Int)
   Conv2d(Int, Int, Int, Int, Int)
-  MaxPool2d(Int, Array[Int])
+  MaxPool2d(Int, FixedArray[Int])
   AvgPool2d(Int, Int, Int)
   MseLoss(Int, Int)
   HuberLoss(Int, Int, Double)
@@ -211,14 +216,107 @@ fn accum_grad(
   nodes : Array[TensorNode],
   idx : Int,
   dg : @tensor.Tensor,
-) -> Unit raise @numeric.NumericError {
+) -> Unit {
   if idx < 0 || !nodes[idx].requires_grad {
     return
   }
   match grads[idx] {
     None => grads[idx] = Some(dg)
-    Some(prev) => grads[idx] = Some(prev.add(dg))
+    Some(prev) => {
+      let pd = prev.data
+      let dd = dg.data
+      let n = pd.length()
+      for k = 0; k < n; k = k + 1 {
+        pd.unsafe_set(k, pd.unsafe_get(k) + dd.unsafe_get(k))
+      }
+    }
   }
+}
+
+///|
+/// Accumulates a borrowed gradient `dg` (which may still be referenced by another slot)
+/// into `grads[idx]`, adding in-place if a slot already exists and cloning only if `None`.
+fn accum_grad_borrowed(
+  grads : Array[@tensor.Tensor?],
+  nodes : Array[TensorNode],
+  idx : Int,
+  dg : @tensor.Tensor,
+) -> Unit {
+  if idx < 0 || !nodes[idx].requires_grad {
+    return
+  }
+  match grads[idx] {
+    None => grads[idx] = Some(clone_tensor(dg))
+    Some(prev) => {
+      let pd = prev.data
+      let dd = dg.data
+      let n = pd.length()
+      for k = 0; k < n; k = k + 1 {
+        pd.unsafe_set(k, pd.unsafe_get(k) + dd.unsafe_get(k))
+      }
+    }
+  }
+}
+
+///|
+fn expand_axis_grad(
+  g : @tensor.Tensor,
+  target_shape : Array[Int],
+  axis : Int,
+  scale : Double,
+) -> @tensor.Tensor raise @numeric.NumericError {
+  let out = @tensor.Tensor::zeros(target_shape)
+  let od = out.data
+  if od.length() == 0 {
+    return out
+  }
+  let gd = g.data
+  let (outer, ax_len, inner) = axis_outer_inner(target_shape, axis)
+  if inner == 1 {
+    if scale == 1.0 {
+      for o = 0; o < outer; o = o + 1 {
+        let gv = gd.unsafe_get(o)
+        let base = o * ax_len
+        for a = 0; a < ax_len; a = a + 1 {
+          od.unsafe_set(base + a, gv)
+        }
+      }
+    } else {
+      for o = 0; o < outer; o = o + 1 {
+        let gv = gd.unsafe_get(o) * scale
+        let base = o * ax_len
+        for a = 0; a < ax_len; a = a + 1 {
+          od.unsafe_set(base + a, gv)
+        }
+      }
+    }
+  } else {
+    let outer_stride = ax_len * inner
+    if scale == 1.0 {
+      for o = 0; o < outer; o = o + 1 {
+        let g_base = o * inner
+        let d_outer = o * outer_stride
+        for a = 0; a < ax_len; a = a + 1 {
+          let d_base = d_outer + a * inner
+          for j = 0; j < inner; j = j + 1 {
+            od.unsafe_set(d_base + j, gd.unsafe_get(g_base + j))
+          }
+        }
+      }
+    } else {
+      for o = 0; o < outer; o = o + 1 {
+        let g_base = o * inner
+        let d_outer = o * outer_stride
+        for a = 0; a < ax_len; a = a + 1 {
+          let d_base = d_outer + a * inner
+          for j = 0; j < inner; j = j + 1 {
+            od.unsafe_set(d_base + j, gd.unsafe_get(g_base + j) * scale)
+          }
+        }
+      }
+    }
+  }
+  out
 }
 
 ///|
@@ -301,7 +399,13 @@ pub fn TensorTape::div(
 ///|
 pub fn TensorTape::neg(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { -x })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, -src.unsafe_get(k))
+  }
   self.push_node(Neg(a.id), v, self.nodes[a.id].requires_grad)
 }
 
@@ -312,7 +416,13 @@ pub fn TensorTape::scale(
   c : Double,
 ) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { x * c })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, src.unsafe_get(k) * c)
+  }
   self.push_node(Scale(a.id, c), v, self.nodes[a.id].requires_grad)
 }
 
@@ -415,21 +525,39 @@ pub fn TensorTape::mean_axis(
 ///|
 pub fn TensorTape::exp(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { @math.exp(x) })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, @math.exp(src.unsafe_get(k)))
+  }
   self.push_node(Exp(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::ln(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { @math.ln(x) })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, @math.ln(src.unsafe_get(k)))
+  }
   self.push_node(Ln(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::sqrt(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { x.sqrt() })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, src.unsafe_get(k).sqrt())
+  }
   self.push_node(Sqrt(a.id), v, self.nodes[a.id].requires_grad)
 }
 
@@ -440,21 +568,39 @@ pub fn TensorTape::pow_const(
   p : Double,
 ) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { @math.pow(x, p) })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, @math.pow(src.unsafe_get(k), p))
+  }
   self.push_node(PowConst(a.id, p), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::sin(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { @math.sin(x) })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, @math.sin(src.unsafe_get(k)))
+  }
   self.push_node(Sin(a.id), v, self.nodes[a.id].requires_grad)
 }
 
 ///|
 pub fn TensorTape::cos(self : TensorTape, a : TensorVar) -> TensorVar {
   self.assert_var(a)
-  let v = a.value.map(fn(x) { @math.cos(x) })
+  let v = zeros_like(a.value)
+  let src = a.value.data
+  let dst = v.data
+  let n = src.length()
+  for k = 0; k < n; k = k + 1 {
+    dst.unsafe_set(k, @math.cos(src.unsafe_get(k)))
+  }
   self.push_node(Cos(a.id), v, self.nodes[a.id].requires_grad)
 }
 
@@ -545,8 +691,100 @@ pub fn TensorTape::layer_norm(
   eps? : Double = 1.0e-5,
 ) -> TensorVar raise @numeric.NumericError {
   self.check_var(a)
-  let v = a.value.layer_norm(axis, eps~)
-  self.push_node(LayerNorm(a.id, axis, eps), v, self.nodes[a.id].requires_grad)
+  let x = a.value
+  let nd = x.shape.length()
+  if axis < 0 || axis >= nd {
+    raise @numeric.OutOfRange("Tensor::layer_norm: axis \{axis} out of range")
+  }
+  let ax_len = x.shape[axis]
+  if ax_len == 0 {
+    raise @numeric.InvalidDimension("Tensor::layer_norm: empty axis")
+  }
+  if eps < 0.0 || eps.is_nan() {
+    raise @numeric.InvalidInput("Tensor::layer_norm: eps must be non-negative")
+  }
+  let v = @tensor.Tensor::zeros(x.shape)
+  let total = x.size()
+  if total == 0 {
+    return self.push_node(
+      LayerNorm(a.id, axis, FixedArray::make(0, 0.0)),
+      v,
+      self.nodes[a.id].requires_grad,
+    )
+  }
+  let (outer, _, inner) = axis_outer_inner(x.shape, axis)
+  let inv_d = 1.0 / ax_len.to_double()
+  let src = x.data
+  let dst = v.data
+  let inv_stds = FixedArray::make(outer * inner, 0.0)
+  if inner == 1 {
+    for o = 0; o < outer; o = o + 1 {
+      let base = o * ax_len
+      let mut sum = 0.0
+      for k = 0; k < ax_len; k = k + 1 {
+        sum += src.unsafe_get(base + k)
+      }
+      let mu = sum * inv_d
+      let mut var_sum = 0.0
+      for k = 0; k < ax_len; k = k + 1 {
+        let d = src.unsafe_get(base + k) - mu
+        var_sum += d * d
+      }
+      let inv_std = 1.0 / (var_sum * inv_d + eps).sqrt()
+      inv_stds.unsafe_set(o, inv_std)
+      for k = 0; k < ax_len; k = k + 1 {
+        dst.unsafe_set(base + k, (src.unsafe_get(base + k) - mu) * inv_std)
+      }
+    }
+  } else {
+    let outer_stride = ax_len * inner
+    let mean_buf = FixedArray::make(inner, 0.0)
+    let var_buf = FixedArray::make(inner, 0.0)
+    for o = 0; o < outer; o = o + 1 {
+      let base_outer = o * outer_stride
+      let is_base = o * inner
+      for j = 0; j < inner; j = j + 1 {
+        mean_buf.unsafe_set(j, 0.0)
+        var_buf.unsafe_set(j, 0.0)
+      }
+      for k = 0; k < ax_len; k = k + 1 {
+        let off = base_outer + k * inner
+        for j = 0; j < inner; j = j + 1 {
+          mean_buf.unsafe_set(j, mean_buf.unsafe_get(j) + src.unsafe_get(off + j))
+        }
+      }
+      for j = 0; j < inner; j = j + 1 {
+        mean_buf.unsafe_set(j, mean_buf.unsafe_get(j) * inv_d)
+      }
+      for k = 0; k < ax_len; k = k + 1 {
+        let off = base_outer + k * inner
+        for j = 0; j < inner; j = j + 1 {
+          let d = src.unsafe_get(off + j) - mean_buf.unsafe_get(j)
+          var_buf.unsafe_set(j, var_buf.unsafe_get(j) + d * d)
+        }
+      }
+      for j = 0; j < inner; j = j + 1 {
+        let inv_std = 1.0 / (var_buf.unsafe_get(j) * inv_d + eps).sqrt()
+        var_buf.unsafe_set(j, inv_std)
+        inv_stds.unsafe_set(is_base + j, inv_std)
+      }
+      for k = 0; k < ax_len; k = k + 1 {
+        let off = base_outer + k * inner
+        for j = 0; j < inner; j = j + 1 {
+          dst.unsafe_set(
+            off + j,
+            (src.unsafe_get(off + j) - mean_buf.unsafe_get(j)) *
+            var_buf.unsafe_get(j),
+          )
+        }
+      }
+    }
+  }
+  self.push_node(
+    LayerNorm(a.id, axis, inv_stds),
+    v,
+    self.nodes[a.id].requires_grad,
+  )
 }
 
 ///|
@@ -615,45 +853,64 @@ pub fn TensorTape::max_pool2d(
   stride? : Int,
 ) -> TensorVar raise @numeric.NumericError {
   self.check_var(input)
-  let v = @tensor.max_pool2d(input.value, kernel_size, stride?)
+  let x = input.value
+  if x.shape.length() != 4 {
+    raise @numeric.InvalidDimension("max_pool2d: input must be 4D [N, C, H, W]")
+  }
+  if kernel_size <= 0 {
+    raise @numeric.InvalidInput("max_pool2d: kernel_size must be positive")
+  }
   let s = match stride {
     Some(val) => val
     None => kernel_size
   }
-  let n_batch = input.value.shape[0]
-  let c = input.value.shape[1]
-  let h = input.value.shape[2]
-  let w = input.value.shape[3]
-  let h_out = v.shape[2]
-  let w_out = v.shape[3]
+  if s <= 0 {
+    raise @numeric.InvalidInput("max_pool2d: stride must be positive")
+  }
+  let n_batch = x.shape[0]
+  let c = x.shape[1]
+  let h = x.shape[2]
+  let w = x.shape[3]
+  if h < kernel_size || w < kernel_size {
+    raise @numeric.InvalidDimension(
+      "max_pool2d: spatial dims (\{h}, \{w}) < kernel_size \{kernel_size}",
+    )
+  }
+  let h_out = (h - kernel_size) / s + 1
+  let w_out = (w - kernel_size) / s + 1
+  let v = @tensor.Tensor::zeros([n_batch, c, h_out, w_out])
   let total = v.size()
-  let argmax = Array::make(total, 0)
-  let src = input.value.data
-  let nc = n_batch * c
-  let hw_in = h * w
-  let hw_out = h_out * w_out
-  for p = 0; p < nc; p = p + 1 {
-    let in_base = p * hw_in
-    let out_base = p * hw_out
-    for oh = 0; oh < h_out; oh = oh + 1 {
-      let ih0 = oh * s
-      let out_row = out_base + oh * w_out
-      for ow = 0; ow < w_out; ow = ow + 1 {
-        let iw0 = ow * s
-        let mut best_idx = in_base + ih0 * w + iw0
-        let mut best_val = src.unsafe_get(best_idx)
-        for kh = 0; kh < kernel_size; kh = kh + 1 {
-          let row = in_base + (ih0 + kh) * w + iw0
-          for kw = 0; kw < kernel_size; kw = kw + 1 {
-            let idx = row + kw
-            let val = src.unsafe_get(idx)
-            if val > best_val || val.is_nan() {
-              best_val = val
-              best_idx = idx
+  let argmax = FixedArray::make(total, 0)
+  if total > 0 {
+    let src = x.data
+    let dst = v.data
+    let nc = n_batch * c
+    let hw_in = h * w
+    let hw_out = h_out * w_out
+    for p = 0; p < nc; p = p + 1 {
+      let in_base = p * hw_in
+      let out_base = p * hw_out
+      for oh = 0; oh < h_out; oh = oh + 1 {
+        let ih0 = oh * s
+        let out_row = out_base + oh * w_out
+        for ow = 0; ow < w_out; ow = ow + 1 {
+          let iw0 = ow * s
+          let mut best_idx = in_base + ih0 * w + iw0
+          let mut best_val = src.unsafe_get(best_idx)
+          for kh = 0; kh < kernel_size; kh = kh + 1 {
+            let row = in_base + (ih0 + kh) * w + iw0
+            for kw = 0; kw < kernel_size; kw = kw + 1 {
+              let idx = row + kw
+              let val = src.unsafe_get(idx)
+              if val > best_val || val.is_nan() {
+                best_val = val
+                best_idx = idx
+              }
             }
           }
+          dst.unsafe_set(out_row + ow, best_val)
+          argmax.unsafe_set(out_row + ow, best_idx)
         }
-        argmax.unsafe_set(out_row + ow, best_idx)
       }
     }
   }
@@ -731,11 +988,12 @@ fn softmax_vjp(
   y : @tensor.Tensor,
   axis : Int,
 ) -> @tensor.Tensor raise @numeric.NumericError {
+  let out_t = @tensor.Tensor::zeros(y.shape)
   let total = y.size()
-  let out = FixedArray::make(total, 0.0)
   if total == 0 {
-    return @tensor.Tensor::from_fixed(y.shape, out)
+    return out_t
   }
+  let out = out_t.data
   let (outer, ax_len, inner) = axis_outer_inner(y.shape, axis)
   let gd = g.data
   let yd = y.data
@@ -781,7 +1039,7 @@ fn softmax_vjp(
       }
     }
   }
-  @tensor.Tensor::from_fixed(y.shape, out)
+  out_t
 }
 
 ///|
@@ -790,11 +1048,12 @@ fn log_softmax_vjp(
   y : @tensor.Tensor,
   axis : Int,
 ) -> @tensor.Tensor raise @numeric.NumericError {
+  let out_t = @tensor.Tensor::zeros(y.shape)
   let total = y.size()
-  let out = FixedArray::make(total, 0.0)
   if total == 0 {
-    return @tensor.Tensor::from_fixed(y.shape, out)
+    return out_t
   }
+  let out = out_t.data
   let (outer, ax_len, inner) = axis_outer_inner(y.shape, axis)
   let gd = g.data
   let yd = y.data
@@ -838,41 +1097,30 @@ fn log_softmax_vjp(
       }
     }
   }
-  @tensor.Tensor::from_fixed(y.shape, out)
+  out_t
 }
 
 ///|
 fn layer_norm_vjp(
   g : @tensor.Tensor,
-  x : @tensor.Tensor,
   y : @tensor.Tensor,
   axis : Int,
-  eps : Double,
+  inv_stds : FixedArray[Double],
 ) -> @tensor.Tensor raise @numeric.NumericError {
-  let total = x.size()
-  let out = FixedArray::make(total, 0.0)
+  let out_t = @tensor.Tensor::zeros(y.shape)
+  let total = y.size()
   if total == 0 {
-    return @tensor.Tensor::from_fixed(x.shape, out)
+    return out_t
   }
-  let (outer, ax_len, inner) = axis_outer_inner(x.shape, axis)
+  let out = out_t.data
+  let (outer, ax_len, inner) = axis_outer_inner(y.shape, axis)
   let inv_d = 1.0 / ax_len.to_double()
-  let xd = x.data
   let yd = y.data
   let gd = g.data
   if inner == 1 {
     for o = 0; o < outer; o = o + 1 {
       let base = o * ax_len
-      let mut sum_x = 0.0
-      for a = 0; a < ax_len; a = a + 1 {
-        sum_x += xd.unsafe_get(base + a)
-      }
-      let mu = sum_x * inv_d
-      let mut var_s = 0.0
-      for a = 0; a < ax_len; a = a + 1 {
-        let d = xd.unsafe_get(base + a) - mu
-        var_s += d * d
-      }
-      let inv_std = 1.0 / (var_s * inv_d + eps).sqrt()
+      let inv_std = inv_stds.unsafe_get(o)
       let mut sum_g = 0.0
       let mut sum_gy = 0.0
       for a = 0; a < ax_len; a = a + 1 {
@@ -891,22 +1139,18 @@ fn layer_norm_vjp(
     }
   } else {
     let outer_stride = ax_len * inner
-    let mean_x = FixedArray::make(inner, 0.0)
-    let inv_std_buf = FixedArray::make(inner, 0.0)
     let mean_g_buf = FixedArray::make(inner, 0.0)
     let mean_gy_buf = FixedArray::make(inner, 0.0)
     for o = 0; o < outer; o = o + 1 {
       let base_outer = o * outer_stride
+      let is_base = o * inner
       for j = 0; j < inner; j = j + 1 {
-        mean_x.unsafe_set(j, 0.0)
-        inv_std_buf.unsafe_set(j, 0.0)
         mean_g_buf.unsafe_set(j, 0.0)
         mean_gy_buf.unsafe_set(j, 0.0)
       }
       for a = 0; a < ax_len; a = a + 1 {
         let off = base_outer + a * inner
         for j = 0; j < inner; j = j + 1 {
-          mean_x.unsafe_set(j, mean_x.unsafe_get(j) + xd.unsafe_get(off + j))
           let gv = gd.unsafe_get(off + j)
           mean_g_buf.unsafe_set(j, mean_g_buf.unsafe_get(j) + gv)
           mean_gy_buf.unsafe_set(
@@ -916,26 +1160,15 @@ fn layer_norm_vjp(
         }
       }
       for j = 0; j < inner; j = j + 1 {
-        mean_x.unsafe_set(j, mean_x.unsafe_get(j) * inv_d)
         mean_g_buf.unsafe_set(j, mean_g_buf.unsafe_get(j) * inv_d)
         mean_gy_buf.unsafe_set(j, mean_gy_buf.unsafe_get(j) * inv_d)
       }
       for a = 0; a < ax_len; a = a + 1 {
         let off = base_outer + a * inner
         for j = 0; j < inner; j = j + 1 {
-          let d = xd.unsafe_get(off + j) - mean_x.unsafe_get(j)
-          inv_std_buf.unsafe_set(j, inv_std_buf.unsafe_get(j) + d * d)
-        }
-      }
-      for j = 0; j < inner; j = j + 1 {
-        inv_std_buf.unsafe_set(j, 1.0 / (inv_std_buf.unsafe_get(j) * inv_d + eps).sqrt())
-      }
-      for a = 0; a < ax_len; a = a + 1 {
-        let off = base_outer + a * inner
-        for j = 0; j < inner; j = j + 1 {
           out.unsafe_set(
             off + j,
-            inv_std_buf.unsafe_get(j) *
+            inv_stds.unsafe_get(is_base + j) *
               (gd.unsafe_get(off + j) -
                 mean_g_buf.unsafe_get(j) -
                 yd.unsafe_get(off + j) * mean_gy_buf.unsafe_get(j)),
@@ -944,7 +1177,7 @@ fn layer_norm_vjp(
       }
     }
   }
-  @tensor.Tensor::from_fixed(x.shape, out)
+  out_t
 }
 
 ///|
@@ -972,7 +1205,8 @@ fn conv1d_vjp(
   let w_data = weight.data
 
   let db_opt = if need_b {
-    let db = FixedArray::make(c_out, 0.0)
+    let db_t = @tensor.Tensor::zeros([c_out])
+    let db = db_t.data
     for n = 0; n < n_batch; n = n + 1 {
       let n_off = n * out_batch_stride
       for oc = 0; oc < c_out; oc = oc + 1 {
@@ -984,20 +1218,23 @@ fn conv1d_vjp(
         db.unsafe_set(oc, s)
       }
     }
-    Some(@tensor.Tensor::from_fixed([c_out], db))
+    Some(db_t)
   } else {
     None
   }
 
   let dw_opt = if need_w {
-    let dw = FixedArray::make(c_out * ck, 0.0)
+    let dw_t = @tensor.Tensor::zeros(weight.shape)
+    let dw = dw_t.data
     if n_batch > 0 && ck > 0 && l_out > 0 && c_out > 0 {
-      let g_n = FixedArray::make(out_batch_stride, 0.0)
+      let g_n = if n_batch == 1 { gd } else { FixedArray::make(out_batch_stride, 0.0) }
       let col_t = FixedArray::make(l_out * ck, 0.0)
       for n = 0; n < n_batch; n = n + 1 {
-        let g_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+        if n_batch > 1 {
+          let g_off = n * out_batch_stride
+          for i = 0; i < out_batch_stride; i = i + 1 {
+            g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+          }
         }
         let in_n = n * in_batch_stride
         for o = 0; o < l_out; o = o + 1 {
@@ -1020,13 +1257,14 @@ fn conv1d_vjp(
         @matrix.dgemm_raw(c_out, ck, l_out, 1.0, g_n, col_t, 1.0, dw)
       }
     }
-    Some(@tensor.Tensor::from_fixed(weight.shape, dw))
+    Some(dw_t)
   } else {
     None
   }
 
   let din_opt = if need_in {
-    let din = FixedArray::make(input.size(), 0.0)
+    let din_t = @tensor.Tensor::zeros(input.shape)
+    let din = din_t.data
     if n_batch > 0 && ck > 0 && l_out > 0 && c_out > 0 {
       // w_t: [ck, c_out]
       let w_t = FixedArray::make(ck * c_out, 0.0)
@@ -1036,12 +1274,14 @@ fn conv1d_vjp(
           w_t.unsafe_set(p * c_out + oc, w_data.unsafe_get(w_row + p))
         }
       }
-      let g_n = FixedArray::make(out_batch_stride, 0.0)
+      let g_n = if n_batch == 1 { gd } else { FixedArray::make(out_batch_stride, 0.0) }
       let dcol = FixedArray::make(ck * l_out, 0.0)
       for n = 0; n < n_batch; n = n + 1 {
-        let g_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+        if n_batch > 1 {
+          let g_off = n * out_batch_stride
+          for i = 0; i < out_batch_stride; i = i + 1 {
+            g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+          }
         }
         @matrix.dgemm_raw(ck, l_out, c_out, 1.0, w_t, g_n, 0.0, dcol)
         let din_n = n * in_batch_stride
@@ -1060,7 +1300,7 @@ fn conv1d_vjp(
         }
       }
     }
-    Some(@tensor.Tensor::from_fixed(input.shape, din))
+    Some(din_t)
   } else {
     None
   }
@@ -1099,7 +1339,8 @@ fn conv2d_vjp(
   let w_data = weight.data
 
   let db_opt = if need_b {
-    let db = FixedArray::make(c_out, 0.0)
+    let db_t = @tensor.Tensor::zeros([c_out])
+    let db = db_t.data
     for n = 0; n < n_batch; n = n + 1 {
       let n_off = n * out_batch_stride
       for oc = 0; oc < c_out; oc = oc + 1 {
@@ -1111,20 +1352,23 @@ fn conv2d_vjp(
         db.unsafe_set(oc, s)
       }
     }
-    Some(@tensor.Tensor::from_fixed([c_out], db))
+    Some(db_t)
   } else {
     None
   }
 
   let dw_opt = if need_w {
-    let dw = FixedArray::make(c_out * ckk, 0.0)
+    let dw_t = @tensor.Tensor::zeros(weight.shape)
+    let dw = dw_t.data
     if n_batch > 0 && ckk > 0 && hw_out > 0 && c_out > 0 {
-      let g_n = FixedArray::make(out_batch_stride, 0.0)
+      let g_n = if n_batch == 1 { gd } else { FixedArray::make(out_batch_stride, 0.0) }
       let col_t = FixedArray::make(hw_out * ckk, 0.0)
       for n = 0; n < n_batch; n = n + 1 {
-        let g_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+        if n_batch > 1 {
+          let g_off = n * out_batch_stride
+          for i = 0; i < out_batch_stride; i = i + 1 {
+            g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+          }
         }
         let in_n = n * in_batch_stride
         for oh = 0; oh < h_out; oh = oh + 1 {
@@ -1161,13 +1405,14 @@ fn conv2d_vjp(
         @matrix.dgemm_raw(c_out, ckk, hw_out, 1.0, g_n, col_t, 1.0, dw)
       }
     }
-    Some(@tensor.Tensor::from_fixed(weight.shape, dw))
+    Some(dw_t)
   } else {
     None
   }
 
   let din_opt = if need_in {
-    let din = FixedArray::make(input.size(), 0.0)
+    let din_t = @tensor.Tensor::zeros(input.shape)
+    let din = din_t.data
     if n_batch > 0 && ckk > 0 && hw_out > 0 && c_out > 0 {
       let w_t = FixedArray::make(ckk * c_out, 0.0)
       for oc = 0; oc < c_out; oc = oc + 1 {
@@ -1176,12 +1421,14 @@ fn conv2d_vjp(
           w_t.unsafe_set(p * c_out + oc, w_data.unsafe_get(w_row + p))
         }
       }
-      let g_n = FixedArray::make(out_batch_stride, 0.0)
+      let g_n = if n_batch == 1 { gd } else { FixedArray::make(out_batch_stride, 0.0) }
       let dcol = FixedArray::make(ckk * hw_out, 0.0)
       for n = 0; n < n_batch; n = n + 1 {
-        let g_off = n * out_batch_stride
-        for i = 0; i < out_batch_stride; i = i + 1 {
-          g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+        if n_batch > 1 {
+          let g_off = n * out_batch_stride
+          for i = 0; i < out_batch_stride; i = i + 1 {
+            g_n.unsafe_set(i, gd.unsafe_get(g_off + i))
+          }
         }
         @matrix.dgemm_raw(ckk, hw_out, c_out, 1.0, w_t, g_n, 0.0, dcol)
         let din_n = n * in_batch_stride
@@ -1213,7 +1460,7 @@ fn conv2d_vjp(
         }
       }
     }
-    Some(@tensor.Tensor::from_fixed(input.shape, din))
+    Some(din_t)
   } else {
     None
   }
@@ -1222,12 +1469,14 @@ fn conv2d_vjp(
 }
 
 ///|
-/// Runs reverse-mode backpropagation from scalar `loss` (`size == 1`), returning one
-/// gradient tensor per node on the tape (indexed by `TensorVar.id`).
-pub fn TensorTape::backward(
+/// Core reverse-mode backpropagation engine. When `keep_all` is `false`, non-leaf
+/// gradient slots are popped as they are consumed so `g` can be moved zero-copy into
+/// predecessors and intermediate tensors can be reclaimed immediately.
+fn TensorTape::backward_core(
   self : TensorTape,
   loss : TensorVar,
-) -> Array[@tensor.Tensor] raise @numeric.NumericError {
+  keep_all : Bool,
+) -> Array[@tensor.Tensor?] raise @numeric.NumericError {
   if loss.tape_id != self.tape_id {
     raise @numeric.InvalidInput(
       "TensorTape::backward: TensorVar belongs to a different TensorTape",
@@ -1255,588 +1504,650 @@ pub fn TensorTape::backward(
     }
     match node.op {
       Leaf => ()
-      Add(a_id, b_id) => {
-        if self.nodes[a_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            unbroadcast(g, self.nodes[a_id].value.shape),
-          )
+      _ => {
+        if !keep_all {
+          grads[i] = None
         }
-        if self.nodes[b_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            b_id,
-            unbroadcast(g, self.nodes[b_id].value.shape),
-          )
-        }
-      }
-      Sub(a_id, b_id) => {
-        if self.nodes[a_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            unbroadcast(g, self.nodes[a_id].value.shape),
-          )
-        }
-        if self.nodes[b_id].requires_grad {
-          let ng = g.map(fn(x) { -x })
-          accum_grad(
-            grads,
-            self.nodes,
-            b_id,
-            unbroadcast(ng, self.nodes[b_id].value.shape),
-          )
-        }
-      }
-      Mul(a_id, b_id) => {
-        let av = self.nodes[a_id].value
-        let bv = self.nodes[b_id].value
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, unbroadcast(g.mul(bv), av.shape))
-        }
-        if self.nodes[b_id].requires_grad {
-          accum_grad(grads, self.nodes, b_id, unbroadcast(g.mul(av), bv.shape))
-        }
-      }
-      Div(a_id, b_id) => {
-        let av = self.nodes[a_id].value
-        let bv = self.nodes[b_id].value
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, unbroadcast(g.div(bv), av.shape))
-        }
-        if self.nodes[b_id].requires_grad {
-          let b2 = bv.mul(bv)
-          let num = g.mul(av).map(fn(x) { -x })
-          accum_grad(grads, self.nodes, b_id, unbroadcast(num.div(b2), bv.shape))
-        }
-      }
-      Neg(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.map(fn(x) { -x }))
-        }
-      Scale(a_id, c) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.map(fn(x) { x * c }))
-        }
-      MatMul(a_id, b_id) => {
-        let av = self.nodes[a_id].value
-        let bv = self.nodes[b_id].value
-        if av.ndim() == 1 && bv.ndim() == 1 {
-          let g0 = g.data.unsafe_get(0)
-          if self.nodes[a_id].requires_grad {
-            accum_grad(grads, self.nodes, a_id, bv.map(fn(x) { x * g0 }))
-          }
-          if self.nodes[b_id].requires_grad {
-            accum_grad(grads, self.nodes, b_id, av.map(fn(x) { x * g0 }))
-          }
-        } else {
-          if self.nodes[a_id].requires_grad {
-            let bt = swap_last_two(bv)
-            let da = unbroadcast(@tensor.matmul(g, bt), av.shape)
-            accum_grad(grads, self.nodes, a_id, da)
-          }
-          if self.nodes[b_id].requires_grad {
-            let at = swap_last_two(av)
-            let db = unbroadcast(@tensor.matmul(at, g), bv.shape)
-            accum_grad(grads, self.nodes, b_id, db)
-          }
-        }
-      }
-      Transpose(a_id, inv_perm) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.transpose(axes=inv_perm))
-        }
-      Reshape(a_id, orig_shape) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.reshape(orig_shape))
-        }
-      SumAll(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let g0 = g.data.unsafe_get(0)
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::full(self.nodes[a_id].value.shape, g0),
-          )
-        }
-      SumAxis(a_id, axis, keepdims) =>
-        if self.nodes[a_id].requires_grad {
-          let g_exp = if keepdims { g } else { g.unsqueeze(axis) }
-          let z = @tensor.Tensor::zeros(self.nodes[a_id].value.shape)
-          accum_grad(grads, self.nodes, a_id, g_exp.add(z))
-        }
-      MeanAll(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let av = self.nodes[a_id].value
-          let s = g.data.unsafe_get(0) / av.size().to_double()
-          accum_grad(grads, self.nodes, a_id, @tensor.Tensor::full(av.shape, s))
-        }
-      MeanAxis(a_id, axis, keepdims) =>
-        if self.nodes[a_id].requires_grad {
-          let av = self.nodes[a_id].value
-          let inv = 1.0 / av.shape[axis].to_double()
-          let g_scaled = g.map(fn(x) { x * inv })
-          let g_exp = if keepdims { g_scaled } else { g_scaled.unsqueeze(axis) }
-          let z = @tensor.Tensor::zeros(av.shape)
-          accum_grad(grads, self.nodes, a_id, g_exp.add(z))
-        }
-      Exp(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.mul(node.value))
-        }
-      Ln(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(grads, self.nodes, a_id, g.div(self.nodes[a_id].value))
-        }
-      Sqrt(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let yd = node.value.data
-          for k = 0; k < n; k = k + 1 {
-            out.unsafe_set(k, gd.unsafe_get(k) / (2.0 * yd.unsafe_get(k)))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      PowConst(a_id, p) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          if p != 0.0 {
-            let gd = g.data
-            let xd = self.nodes[a_id].value.data
-            let pm1 = p - 1.0
-            for k = 0; k < n; k = k + 1 {
-              out.unsafe_set(
-                k,
-                gd.unsafe_get(k) * p * @math.pow(xd.unsafe_get(k), pm1),
-              )
-            }
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Sin(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            out.unsafe_set(k, gd.unsafe_get(k) * @math.cos(xd.unsafe_get(k)))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Cos(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            out.unsafe_set(k, -gd.unsafe_get(k) * @math.sin(xd.unsafe_get(k)))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Tanh(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let yd = node.value.data
-          for k = 0; k < n; k = k + 1 {
-            let yv = yd.unsafe_get(k)
-            out.unsafe_set(k, gd.unsafe_get(k) * (1.0 - yv * yv))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Relu(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            out.unsafe_set(k, if xd.unsafe_get(k) > 0.0 { gd.unsafe_get(k) } else { 0.0 })
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      LeakyRelu(a_id, alpha) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            let gv = gd.unsafe_get(k)
-            out.unsafe_set(k, if xd.unsafe_get(k) > 0.0 { gv } else { gv * alpha })
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Sigmoid(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let sd = node.value.data
-          for k = 0; k < n; k = k + 1 {
-            let s = sd.unsafe_get(k)
-            out.unsafe_set(k, gd.unsafe_get(k) * s * (1.0 - s))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Softplus(a_id, beta) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            out.unsafe_set(
-              k,
-              gd.unsafe_get(k) * sigmoid_f64(beta * xd.unsafe_get(k)),
-            )
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Gelu(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            let x = xd.unsafe_get(k)
-            let cdf = 0.5 * (1.0 + @special.erf(x * TAD_INV_SQRT_2))
-            let pdf = @math.exp(-0.5 * x * x) * TAD_INV_SQRT_2PI
-            out.unsafe_set(k, gd.unsafe_get(k) * (cdf + x * pdf))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Silu(a_id) =>
-        if self.nodes[a_id].requires_grad {
-          let n = g.size()
-          let out = FixedArray::make(n, 0.0)
-          let gd = g.data
-          let xd = self.nodes[a_id].value.data
-          for k = 0; k < n; k = k + 1 {
-            let x = xd.unsafe_get(k)
-            let s = sigmoid_f64(x)
-            out.unsafe_set(k, gd.unsafe_get(k) * s * (1.0 + x * (1.0 - s)))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            @tensor.Tensor::from_fixed(g.shape, out),
-          )
-        }
-      Softmax(a_id, axis) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            softmax_vjp(g, node.value, axis),
-          )
-        }
-      LogSoftmax(a_id, axis) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            log_softmax_vjp(g, node.value, axis),
-          )
-        }
-      LayerNorm(a_id, axis, eps) =>
-        if self.nodes[a_id].requires_grad {
-          accum_grad(
-            grads,
-            self.nodes,
-            a_id,
-            layer_norm_vjp(g, self.nodes[a_id].value, node.value, axis, eps),
-          )
-        }
-      Conv1d(in_id, w_id, b_id, stride, padding) => {
-        let need_in = self.nodes[in_id].requires_grad
-        let need_w = self.nodes[w_id].requires_grad
-        let need_b = b_id >= 0 && self.nodes[b_id].requires_grad
-        let (din_opt, dw_opt, db_opt) = conv1d_vjp(
-          g,
-          self.nodes[in_id].value,
-          self.nodes[w_id].value,
-          stride,
-          padding,
-          need_in,
-          need_w,
-          need_b,
-        )
-        match din_opt {
-          Some(d) => accum_grad(grads, self.nodes, in_id, d)
-          None => ()
-        }
-        match dw_opt {
-          Some(d) => accum_grad(grads, self.nodes, w_id, d)
-          None => ()
-        }
-        match db_opt {
-          Some(d) => accum_grad(grads, self.nodes, b_id, d)
-          None => ()
-        }
-      }
-      Conv2d(in_id, w_id, b_id, stride, padding) => {
-        let need_in = self.nodes[in_id].requires_grad
-        let need_w = self.nodes[w_id].requires_grad
-        let need_b = b_id >= 0 && self.nodes[b_id].requires_grad
-        let (din_opt, dw_opt, db_opt) = conv2d_vjp(
-          g,
-          self.nodes[in_id].value,
-          self.nodes[w_id].value,
-          stride,
-          padding,
-          need_in,
-          need_w,
-          need_b,
-        )
-        match din_opt {
-          Some(d) => accum_grad(grads, self.nodes, in_id, d)
-          None => ()
-        }
-        match dw_opt {
-          Some(d) => accum_grad(grads, self.nodes, w_id, d)
-          None => ()
-        }
-        match db_opt {
-          Some(d) => accum_grad(grads, self.nodes, b_id, d)
-          None => ()
-        }
-      }
-      MaxPool2d(in_id, argmax) =>
-        if self.nodes[in_id].requires_grad {
-          let inp = self.nodes[in_id].value
-          let din = FixedArray::make(inp.size(), 0.0)
-          let gd = g.data
-          let m = argmax.length()
-          for k = 0; k < m; k = k + 1 {
-            let idx = argmax.unsafe_get(k)
-            din.unsafe_set(idx, din.unsafe_get(idx) + gd.unsafe_get(k))
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            in_id,
-            @tensor.Tensor::from_fixed(inp.shape, din),
-          )
-        }
-      AvgPool2d(in_id, kernel_size, stride) =>
-        if self.nodes[in_id].requires_grad {
-          let inp = self.nodes[in_id].value
-          let n_batch = inp.shape[0]
-          let c = inp.shape[1]
-          let h = inp.shape[2]
-          let w = inp.shape[3]
-          let h_out = g.shape[2]
-          let w_out = g.shape[3]
-          let din = FixedArray::make(inp.size(), 0.0)
-          let gd = g.data
-          let nc = n_batch * c
-          let hw_in = h * w
-          let hw_out = h_out * w_out
-          let inv_area = 1.0 / (kernel_size * kernel_size).to_double()
-          for p = 0; p < nc; p = p + 1 {
-            let in_base = p * hw_in
-            let out_base = p * hw_out
-            for oh = 0; oh < h_out; oh = oh + 1 {
-              let ih0 = oh * stride
-              let out_row = out_base + oh * w_out
-              for ow = 0; ow < w_out; ow = ow + 1 {
-                let iw0 = ow * stride
-                let gv = gd.unsafe_get(out_row + ow) * inv_area
-                for kh = 0; kh < kernel_size; kh = kh + 1 {
-                  let in_row = in_base + (ih0 + kh) * w + iw0
-                  for kw = 0; kw < kernel_size; kw = kw + 1 {
-                    let pos = in_row + kw
-                    din.unsafe_set(pos, din.unsafe_get(pos) + gv)
-                  }
+        match node.op {
+          Leaf => ()
+          Add(a_id, b_id) => {
+            let a_rg = self.nodes[a_id].requires_grad
+            let b_rg = self.nodes[b_id].requires_grad
+            if b_rg {
+              let bv = self.nodes[b_id].value
+              if shapes_eq(g.shape, bv.shape) {
+                if keep_all || a_rg {
+                  accum_grad_borrowed(grads, self.nodes, b_id, g)
+                } else {
+                  accum_grad(grads, self.nodes, b_id, g)
                 }
+              } else {
+                accum_grad(grads, self.nodes, b_id, unbroadcast(g, bv.shape))
+              }
+            }
+            if a_rg {
+              let av = self.nodes[a_id].value
+              if shapes_eq(g.shape, av.shape) {
+                if keep_all {
+                  accum_grad_borrowed(grads, self.nodes, a_id, g)
+                } else {
+                  accum_grad(grads, self.nodes, a_id, g)
+                }
+              } else {
+                accum_grad(grads, self.nodes, a_id, unbroadcast(g, av.shape))
               }
             }
           }
-          accum_grad(
-            grads,
-            self.nodes,
-            in_id,
-            @tensor.Tensor::from_fixed(inp.shape, din),
-          )
-        }
-      MseLoss(p_id, t_id) => {
-        let pv = self.nodes[p_id].value
-        let tv = self.nodes[t_id].value
-        let n = pv.size()
-        let scale = 2.0 * g.data.unsafe_get(0) / n.to_double()
-        let pd = pv.data
-        let td = tv.data
-        if self.nodes[p_id].requires_grad {
-          let dp = FixedArray::make(n, 0.0)
-          for k = 0; k < n; k = k + 1 {
-            dp.unsafe_set(k, scale * (pd.unsafe_get(k) - td.unsafe_get(k)))
+          Sub(a_id, b_id) => {
+            let a_rg = self.nodes[a_id].requires_grad
+            let b_rg = self.nodes[b_id].requires_grad
+            if b_rg {
+              let ng_t = @tensor.Tensor::zeros(g.shape)
+              let gd = g.data
+              let ngd = ng_t.data
+              let n = gd.length()
+              for k = 0; k < n; k = k + 1 {
+                ngd.unsafe_set(k, -gd.unsafe_get(k))
+              }
+              accum_grad(
+                grads,
+                self.nodes,
+                b_id,
+                unbroadcast(ng_t, self.nodes[b_id].value.shape),
+              )
+            }
+            if a_rg {
+              let av = self.nodes[a_id].value
+              if shapes_eq(g.shape, av.shape) {
+                if keep_all {
+                  accum_grad_borrowed(grads, self.nodes, a_id, g)
+                } else {
+                  accum_grad(grads, self.nodes, a_id, g)
+                }
+              } else {
+                accum_grad(grads, self.nodes, a_id, unbroadcast(g, av.shape))
+              }
+            }
           }
-          accum_grad(
-            grads,
-            self.nodes,
-            p_id,
-            @tensor.Tensor::from_fixed(pv.shape, dp),
-          )
-        }
-        if self.nodes[t_id].requires_grad {
-          let dt = FixedArray::make(n, 0.0)
-          for k = 0; k < n; k = k + 1 {
-            dt.unsafe_set(k, scale * (td.unsafe_get(k) - pd.unsafe_get(k)))
+          Mul(a_id, b_id) => {
+            let av = self.nodes[a_id].value
+            let bv = self.nodes[b_id].value
+            if self.nodes[a_id].requires_grad {
+              accum_grad(grads, self.nodes, a_id, unbroadcast(g.mul(bv), av.shape))
+            }
+            if self.nodes[b_id].requires_grad {
+              accum_grad(grads, self.nodes, b_id, unbroadcast(g.mul(av), bv.shape))
+            }
           }
-          accum_grad(
-            grads,
-            self.nodes,
-            t_id,
-            @tensor.Tensor::from_fixed(tv.shape, dt),
-          )
+          Div(a_id, b_id) => {
+            let av = self.nodes[a_id].value
+            let bv = self.nodes[b_id].value
+            let a_rg = self.nodes[a_id].requires_grad
+            let b_rg = self.nodes[b_id].requires_grad
+            if a_rg {
+              accum_grad(grads, self.nodes, a_id, unbroadcast(g.div(bv), av.shape))
+            }
+            if b_rg {
+              if shapes_eq(g.shape, av.shape) && shapes_eq(g.shape, bv.shape) {
+                let db_t = @tensor.Tensor::zeros(bv.shape)
+                let dbd = db_t.data
+                let gd = g.data
+                let ad = av.data
+                let bd = bv.data
+                let n = dbd.length()
+                for k = 0; k < n; k = k + 1 {
+                  let bvk = bd.unsafe_get(k)
+                  dbd.unsafe_set(
+                    k,
+                    -gd.unsafe_get(k) * ad.unsafe_get(k) / (bvk * bvk),
+                  )
+                }
+                accum_grad(grads, self.nodes, b_id, db_t)
+              } else {
+                let b2 = bv.mul(bv)
+                let num = g.mul(av)
+                let nd = num.data
+                let n = nd.length()
+                for k = 0; k < n; k = k + 1 {
+                  nd.unsafe_set(k, -nd.unsafe_get(k))
+                }
+                accum_grad(
+                  grads,
+                  self.nodes,
+                  b_id,
+                  unbroadcast(num.div(b2), bv.shape),
+                )
+              }
+            }
+          }
+          Neg(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let gd = g.data
+              let od = out_t.data
+              let n = gd.length()
+              for k = 0; k < n; k = k + 1 {
+                od.unsafe_set(k, -gd.unsafe_get(k))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Scale(a_id, c) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let gd = g.data
+              let od = out_t.data
+              let n = gd.length()
+              for k = 0; k < n; k = k + 1 {
+                od.unsafe_set(k, gd.unsafe_get(k) * c)
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          MatMul(a_id, b_id) => {
+            let av = self.nodes[a_id].value
+            let bv = self.nodes[b_id].value
+            if av.ndim() == 1 && bv.ndim() == 1 {
+              let g0 = g.data.unsafe_get(0)
+              if self.nodes[a_id].requires_grad {
+                let da_t = @tensor.Tensor::zeros(bv.shape)
+                let dad = da_t.data
+                let bd = bv.data
+                let n = dad.length()
+                for k = 0; k < n; k = k + 1 {
+                  dad.unsafe_set(k, bd.unsafe_get(k) * g0)
+                }
+                accum_grad(grads, self.nodes, a_id, da_t)
+              }
+              if self.nodes[b_id].requires_grad {
+                let db_t = @tensor.Tensor::zeros(av.shape)
+                let dbd = db_t.data
+                let ad = av.data
+                let n = dbd.length()
+                for k = 0; k < n; k = k + 1 {
+                  dbd.unsafe_set(k, ad.unsafe_get(k) * g0)
+                }
+                accum_grad(grads, self.nodes, b_id, db_t)
+              }
+            } else {
+              if self.nodes[a_id].requires_grad {
+                let bt = swap_last_two(bv)
+                let da = unbroadcast(@tensor.matmul(g, bt), av.shape)
+                accum_grad(grads, self.nodes, a_id, da)
+              }
+              if self.nodes[b_id].requires_grad {
+                let at = swap_last_two(av)
+                let db = unbroadcast(@tensor.matmul(at, g), bv.shape)
+                accum_grad(grads, self.nodes, b_id, db)
+              }
+            }
+          }
+          Transpose(a_id, inv_perm) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(grads, self.nodes, a_id, g.transpose(axes=inv_perm))
+            }
+          Reshape(a_id, orig_shape) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(grads, self.nodes, a_id, g.reshape(orig_shape))
+            }
+          SumAll(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let g0 = g.data.unsafe_get(0)
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                @tensor.Tensor::full(self.nodes[a_id].value.shape, g0),
+              )
+            }
+          SumAxis(a_id, axis, _keepdims) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                expand_axis_grad(g, self.nodes[a_id].value.shape, axis, 1.0),
+              )
+            }
+          MeanAll(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let av = self.nodes[a_id].value
+              let s = g.data.unsafe_get(0) / av.size().to_double()
+              accum_grad(grads, self.nodes, a_id, @tensor.Tensor::full(av.shape, s))
+            }
+          MeanAxis(a_id, axis, _keepdims) =>
+            if self.nodes[a_id].requires_grad {
+              let av = self.nodes[a_id].value
+              let inv = 1.0 / av.shape[axis].to_double()
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                expand_axis_grad(g, av.shape, axis, inv),
+              )
+            }
+          Exp(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(grads, self.nodes, a_id, g.mul(node.value))
+            }
+          Ln(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(grads, self.nodes, a_id, g.div(self.nodes[a_id].value))
+            }
+          Sqrt(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let yd = node.value.data
+              for k = 0; k < n; k = k + 1 {
+                out.unsafe_set(k, gd.unsafe_get(k) / (2.0 * yd.unsafe_get(k)))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          PowConst(a_id, p) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              if p != 0.0 {
+                let out = out_t.data
+                let n = out.length()
+                let gd = g.data
+                let xd = self.nodes[a_id].value.data
+                let pm1 = p - 1.0
+                for k = 0; k < n; k = k + 1 {
+                  out.unsafe_set(
+                    k,
+                    gd.unsafe_get(k) * p * @math.pow(xd.unsafe_get(k), pm1),
+                  )
+                }
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Sin(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                out.unsafe_set(k, gd.unsafe_get(k) * @math.cos(xd.unsafe_get(k)))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Cos(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                out.unsafe_set(k, -gd.unsafe_get(k) * @math.sin(xd.unsafe_get(k)))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Tanh(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let yd = node.value.data
+              for k = 0; k < n; k = k + 1 {
+                let yv = yd.unsafe_get(k)
+                out.unsafe_set(k, gd.unsafe_get(k) * (1.0 - yv * yv))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Relu(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                out.unsafe_set(
+                  k,
+                  if xd.unsafe_get(k) > 0.0 { gd.unsafe_get(k) } else { 0.0 },
+                )
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          LeakyRelu(a_id, alpha) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                let gv = gd.unsafe_get(k)
+                out.unsafe_set(
+                  k,
+                  if xd.unsafe_get(k) > 0.0 { gv } else { gv * alpha },
+                )
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Sigmoid(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let sd = node.value.data
+              for k = 0; k < n; k = k + 1 {
+                let s = sd.unsafe_get(k)
+                out.unsafe_set(k, gd.unsafe_get(k) * s * (1.0 - s))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Softplus(a_id, beta) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                out.unsafe_set(
+                  k,
+                  gd.unsafe_get(k) * sigmoid_f64(beta * xd.unsafe_get(k)),
+                )
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Gelu(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                let x = xd.unsafe_get(k)
+                let cdf = 0.5 * (1.0 + @special.erf(x * TAD_INV_SQRT_2))
+                let pdf = @math.exp(-0.5 * x * x) * TAD_INV_SQRT_2PI
+                out.unsafe_set(k, gd.unsafe_get(k) * (cdf + x * pdf))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Silu(a_id) =>
+            if self.nodes[a_id].requires_grad {
+              let out_t = @tensor.Tensor::zeros(g.shape)
+              let out = out_t.data
+              let n = out.length()
+              let gd = g.data
+              let xd = self.nodes[a_id].value.data
+              for k = 0; k < n; k = k + 1 {
+                let x = xd.unsafe_get(k)
+                let s = sigmoid_f64(x)
+                out.unsafe_set(k, gd.unsafe_get(k) * s * (1.0 + x * (1.0 - s)))
+              }
+              accum_grad(grads, self.nodes, a_id, out_t)
+            }
+          Softmax(a_id, axis) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                softmax_vjp(g, node.value, axis),
+              )
+            }
+          LogSoftmax(a_id, axis) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                log_softmax_vjp(g, node.value, axis),
+              )
+            }
+          LayerNorm(a_id, axis, inv_stds) =>
+            if self.nodes[a_id].requires_grad {
+              accum_grad(
+                grads,
+                self.nodes,
+                a_id,
+                layer_norm_vjp(g, node.value, axis, inv_stds),
+              )
+            }
+          Conv1d(in_id, w_id, b_id, stride, padding) => {
+            let need_in = self.nodes[in_id].requires_grad
+            let need_w = self.nodes[w_id].requires_grad
+            let need_b = b_id >= 0 && self.nodes[b_id].requires_grad
+            let (din_opt, dw_opt, db_opt) = conv1d_vjp(
+              g,
+              self.nodes[in_id].value,
+              self.nodes[w_id].value,
+              stride,
+              padding,
+              need_in,
+              need_w,
+              need_b,
+            )
+            match din_opt {
+              Some(d) => accum_grad(grads, self.nodes, in_id, d)
+              None => ()
+            }
+            match dw_opt {
+              Some(d) => accum_grad(grads, self.nodes, w_id, d)
+              None => ()
+            }
+            match db_opt {
+              Some(d) => accum_grad(grads, self.nodes, b_id, d)
+              None => ()
+            }
+          }
+          Conv2d(in_id, w_id, b_id, stride, padding) => {
+            let need_in = self.nodes[in_id].requires_grad
+            let need_w = self.nodes[w_id].requires_grad
+            let need_b = b_id >= 0 && self.nodes[b_id].requires_grad
+            let (din_opt, dw_opt, db_opt) = conv2d_vjp(
+              g,
+              self.nodes[in_id].value,
+              self.nodes[w_id].value,
+              stride,
+              padding,
+              need_in,
+              need_w,
+              need_b,
+            )
+            match din_opt {
+              Some(d) => accum_grad(grads, self.nodes, in_id, d)
+              None => ()
+            }
+            match dw_opt {
+              Some(d) => accum_grad(grads, self.nodes, w_id, d)
+              None => ()
+            }
+            match db_opt {
+              Some(d) => accum_grad(grads, self.nodes, b_id, d)
+              None => ()
+            }
+          }
+          MaxPool2d(in_id, argmax) =>
+            if self.nodes[in_id].requires_grad {
+              let inp = self.nodes[in_id].value
+              let din_t = @tensor.Tensor::zeros(inp.shape)
+              let din = din_t.data
+              let gd = g.data
+              let m = argmax.length()
+              for k = 0; k < m; k = k + 1 {
+                let idx = argmax.unsafe_get(k)
+                din.unsafe_set(idx, din.unsafe_get(idx) + gd.unsafe_get(k))
+              }
+              accum_grad(grads, self.nodes, in_id, din_t)
+            }
+          AvgPool2d(in_id, kernel_size, stride) =>
+            if self.nodes[in_id].requires_grad {
+              let inp = self.nodes[in_id].value
+              let n_batch = inp.shape[0]
+              let c = inp.shape[1]
+              let h = inp.shape[2]
+              let w = inp.shape[3]
+              let h_out = g.shape[2]
+              let w_out = g.shape[3]
+              let din_t = @tensor.Tensor::zeros(inp.shape)
+              let din = din_t.data
+              let gd = g.data
+              let nc = n_batch * c
+              let hw_in = h * w
+              let hw_out = h_out * w_out
+              let inv_area = 1.0 / (kernel_size * kernel_size).to_double()
+              for p = 0; p < nc; p = p + 1 {
+                let in_base = p * hw_in
+                let out_base = p * hw_out
+                for oh = 0; oh < h_out; oh = oh + 1 {
+                  let ih0 = oh * stride
+                  let out_row = out_base + oh * w_out
+                  for ow = 0; ow < w_out; ow = ow + 1 {
+                    let iw0 = ow * stride
+                    let gv = gd.unsafe_get(out_row + ow) * inv_area
+                    for kh = 0; kh < kernel_size; kh = kh + 1 {
+                      let in_row = in_base + (ih0 + kh) * w + iw0
+                      for kw = 0; kw < kernel_size; kw = kw + 1 {
+                        let pos = in_row + kw
+                        din.unsafe_set(pos, din.unsafe_get(pos) + gv)
+                      }
+                    }
+                  }
+                }
+              }
+              accum_grad(grads, self.nodes, in_id, din_t)
+            }
+          MseLoss(p_id, t_id) => {
+            let pv = self.nodes[p_id].value
+            let tv = self.nodes[t_id].value
+            let n = pv.size()
+            let scale = 2.0 * g.data.unsafe_get(0) / n.to_double()
+            let pd = pv.data
+            let td = tv.data
+            if self.nodes[p_id].requires_grad {
+              let dp_t = @tensor.Tensor::zeros(pv.shape)
+              let dp = dp_t.data
+              for k = 0; k < n; k = k + 1 {
+                dp.unsafe_set(k, scale * (pd.unsafe_get(k) - td.unsafe_get(k)))
+              }
+              accum_grad(grads, self.nodes, p_id, dp_t)
+            }
+            if self.nodes[t_id].requires_grad {
+              let dt_t = @tensor.Tensor::zeros(tv.shape)
+              let dt = dt_t.data
+              for k = 0; k < n; k = k + 1 {
+                dt.unsafe_set(k, scale * (td.unsafe_get(k) - pd.unsafe_get(k)))
+              }
+              accum_grad(grads, self.nodes, t_id, dt_t)
+            }
+          }
+          HuberLoss(p_id, t_id, delta) => {
+            let pv = self.nodes[p_id].value
+            let tv = self.nodes[t_id].value
+            let n = pv.size()
+            let scale = g.data.unsafe_get(0) / n.to_double()
+            let pd = pv.data
+            let td = tv.data
+            if self.nodes[p_id].requires_grad {
+              let dp_t = @tensor.Tensor::zeros(pv.shape)
+              let dp = dp_t.data
+              for k = 0; k < n; k = k + 1 {
+                let diff = pd.unsafe_get(k) - td.unsafe_get(k)
+                let d_elem = if diff.abs() <= delta {
+                  diff
+                } else if diff > 0.0 {
+                  delta
+                } else {
+                  -delta
+                }
+                dp.unsafe_set(k, scale * d_elem)
+              }
+              accum_grad(grads, self.nodes, p_id, dp_t)
+            }
+            if self.nodes[t_id].requires_grad {
+              let dt_t = @tensor.Tensor::zeros(tv.shape)
+              let dt = dt_t.data
+              for k = 0; k < n; k = k + 1 {
+                let diff = pd.unsafe_get(k) - td.unsafe_get(k)
+                let d_elem = if diff.abs() <= delta {
+                  diff
+                } else if diff > 0.0 {
+                  delta
+                } else {
+                  -delta
+                }
+                dt.unsafe_set(k, -scale * d_elem)
+              }
+              accum_grad(grads, self.nodes, t_id, dt_t)
+            }
+          }
+          CrossEntropyLoss(l_id, targets) =>
+            if self.nodes[l_id].requires_grad {
+              let lv = self.nodes[l_id].value
+              let batch = lv.shape[0]
+              let n_classes = lv.shape[1]
+              // Mutate freshly allocated softmax tensor in-place (1 tensor alloc total)
+              let probs = lv.softmax(1)
+              let pd = probs.data
+              let scale = g.data.unsafe_get(0) / batch.to_double()
+              for b = 0; b < batch; b = b + 1 {
+                let row = b * n_classes
+                for c = 0; c < n_classes; c = c + 1 {
+                  pd.unsafe_set(row + c, scale * pd.unsafe_get(row + c))
+                }
+                let tgt = row + targets.unsafe_get(b)
+                pd.unsafe_set(tgt, pd.unsafe_get(tgt) - scale)
+              }
+              accum_grad(grads, self.nodes, l_id, probs)
+            }
         }
       }
-      HuberLoss(p_id, t_id, delta) => {
-        let pv = self.nodes[p_id].value
-        let tv = self.nodes[t_id].value
-        let n = pv.size()
-        let scale = g.data.unsafe_get(0) / n.to_double()
-        let pd = pv.data
-        let td = tv.data
-        if self.nodes[p_id].requires_grad {
-          let dp = FixedArray::make(n, 0.0)
-          for k = 0; k < n; k = k + 1 {
-            let diff = pd.unsafe_get(k) - td.unsafe_get(k)
-            let d_elem = if diff.abs() <= delta {
-              diff
-            } else if diff > 0.0 {
-              delta
-            } else {
-              -delta
-            }
-            dp.unsafe_set(k, scale * d_elem)
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            p_id,
-            @tensor.Tensor::from_fixed(pv.shape, dp),
-          )
-        }
-        if self.nodes[t_id].requires_grad {
-          let dt = FixedArray::make(n, 0.0)
-          for k = 0; k < n; k = k + 1 {
-            let diff = pd.unsafe_get(k) - td.unsafe_get(k)
-            let d_elem = if diff.abs() <= delta {
-              diff
-            } else if diff > 0.0 {
-              delta
-            } else {
-              -delta
-            }
-            dt.unsafe_set(k, -scale * d_elem)
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            t_id,
-            @tensor.Tensor::from_fixed(tv.shape, dt),
-          )
-        }
-      }
-      CrossEntropyLoss(l_id, targets) =>
-        if self.nodes[l_id].requires_grad {
-          let lv = self.nodes[l_id].value
-          let batch = lv.shape[0]
-          let n_classes = lv.shape[1]
-          let probs = lv.softmax(1)
-          let pd = probs.data
-          let scale = g.data.unsafe_get(0) / batch.to_double()
-          let dl = FixedArray::make(lv.size(), 0.0)
-          for b = 0; b < batch; b = b + 1 {
-            let row = b * n_classes
-            let tgt = targets.unsafe_get(b)
-            for c = 0; c < n_classes; c = c + 1 {
-              let one_hot = if c == tgt { 1.0 } else { 0.0 }
-              dl.unsafe_set(row + c, scale * (pd.unsafe_get(row + c) - one_hot))
-            }
-          }
-          accum_grad(
-            grads,
-            self.nodes,
-            l_id,
-            @tensor.Tensor::from_fixed(lv.shape, dl),
-          )
-        }
     }
   }
-  let out : Array[@tensor.Tensor] = Array::makei(n_nodes, fn(idx) {
+  grads
+}
+
+///|
+/// Runs reverse-mode backpropagation from scalar `loss` (`size == 1`), returning one
+/// gradient tensor per node on the tape (indexed by `TensorVar.id`).
+pub fn TensorTape::backward(
+  self : TensorTape,
+  loss : TensorVar,
+) -> Array[@tensor.Tensor] raise @numeric.NumericError {
+  let grads = self.backward_core(loss, true)
+  let n_nodes = self.nodes.length()
+  let out : Array[@tensor.Tensor] = Array(capacity=n_nodes)
+  for idx = 0; idx < n_nodes; idx = idx + 1 {
     match grads[idx] {
-      Some(t) => clone_tensor(t)
-      None => self.nodes[idx].value.map(fn(_) { 0.0 })
+      Some(t) => out.push(t)
+      None => out.push(@tensor.Tensor::zeros(self.nodes[idx].value.shape))
     }
-  })
+  }
+  out
+}
+
+///|
+/// Internal leaf-only backpropagation helper: pops intermediate gradients as they are
+/// consumed and never allocates zero tensors for intermediate non-leaf nodes.
+fn TensorTape::backward_leaves(
+  self : TensorTape,
+  loss : TensorVar,
+  leaves : Array[TensorVar],
+) -> Array[@tensor.Tensor] raise @numeric.NumericError {
+  let grads = self.backward_core(loss, false)
+  let n_leaves = leaves.length()
+  let out : Array[@tensor.Tensor] = Array(capacity=n_leaves)
+  for i = 0; i < n_leaves; i = i + 1 {
+    let id = leaves[i].id
+    match grads[id] {
+      Some(t) => {
+        grads[id] = None
+        out.push(t)
+      }
+      None => out.push(@tensor.Tensor::zeros(self.nodes[id].value.shape))
+    }
+  }
   out
 }
 
@@ -1868,7 +2179,6 @@ pub fn tensor_value_and_grad(
       "tensor_value_and_grad: objective must return scalar (size 1), got \{loss.value.size()}",
     )
   }
-  let grads = tape.backward(loss)
-  let in_grads = Array::makei(inputs.length(), fn(i) { grads[vars[i].id] })
+  let in_grads = tape.backward_leaves(loss, vars)
   (loss.value.data.unsafe_get(0), in_grads)
 }

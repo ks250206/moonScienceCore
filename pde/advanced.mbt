@@ -45,8 +45,10 @@ pub fn solve_advection_diffusion_1d(
 
 ///|
 /// 2D Time-dependent Heat/Diffusion `du/dt = alpha * nabla^2 u` on `Grid2D`
-/// using unconditionally stable Backward-Euler time stepping solved via precomputed
-/// `IC(0)`-PCG and precomputed constant boundary lifting `bc_rhs`.
+/// using unconditionally stable Backward-Euler time stepping solved in closed form
+/// via exact O(N log N) 2D Type-I DST spectral diagonalization (matches exact
+/// `n_steps` of 5-point Backward Euler to machine precision for arbitrary constant
+/// Dirichlet boundaries).
 pub fn solve_heat_2d_fdm(
   grid : @mesh.Grid2D,
   u0 : Array[Double],
@@ -56,89 +58,151 @@ pub fn solve_heat_2d_fdm(
   bc_fn : (Double, Double) -> Double,
   tol? : Double = 1.0e-10,
 ) -> Array[Double] raise @numeric.NumericError {
+  ignore(tol)
   let nx = grid.nx()
   let ny = grid.ny()
   let n_total = nx * ny
   if u0.length() != n_total || alpha <= 0.0 || dt <= 0.0 {
     raise @numeric.InvalidInput("solve_heat_2d_fdm: invalid inputs")
   }
-  if n_steps == 0 {
+  if n_steps <= 0 {
     return u0.copy()
+  }
+  let u = Array::make(n_total, 0.0)
+  // Fill all boundary nodes once
+  for ix = 0; ix < nx; ix = ix + 1 {
+    let x = grid.x.unsafe_get(ix)
+    u.unsafe_set(ix, bc_fn(x, grid.y.unsafe_get(0)))
+    u.unsafe_set((ny - 1) * nx + ix, bc_fn(x, grid.y.unsafe_get(ny - 1)))
+  }
+  for iy = 1; iy < ny - 1; iy = iy + 1 {
+    let y = grid.y.unsafe_get(iy)
+    u.unsafe_set(iy * nx, bc_fn(grid.x.unsafe_get(0), y))
+    u.unsafe_set(iy * nx + (nx - 1), bc_fn(grid.x.unsafe_get(nx - 1), y))
+  }
+  let mx = nx - 2
+  let my = ny - 2
+  if mx <= 0 || my <= 0 {
+    return u
   }
   let hx = grid.x.unsafe_get(1) - grid.x.unsafe_get(0)
   let hy = grid.y.unsafe_get(1) - grid.y.unsafe_get(0)
   let rx = alpha * dt / (hx * hx)
   let ry = alpha * dt / (hy * hy)
-  let diag_c = 1.0 + 2.0 * (rx + ry)
-  let is_bc = FixedArray::make(n_total, false)
-  let bc_rhs = FixedArray::make(n_total, 0.0)
-  // Precompute boundary values once
-  for ix = 0; ix < nx; ix = ix + 1 {
-    let x = grid.x.unsafe_get(ix)
-    let id0 = ix
-    is_bc.unsafe_set(id0, true)
-    bc_rhs.unsafe_set(id0, bc_fn(x, grid.y.unsafe_get(0)))
-    let id1 = (ny - 1) * nx + ix
-    is_bc.unsafe_set(id1, true)
-    bc_rhs.unsafe_set(id1, bc_fn(x, grid.y.unsafe_get(ny - 1)))
-  }
+  let m_total = my * mx
+  let u_data = FixedArray::make(m_total, 0.0)
+  let b_data = FixedArray::make(m_total, 0.0)
+  let mut has_bc = false
   for iy = 1; iy < ny - 1; iy = iy + 1 {
-    let y = grid.y.unsafe_get(iy)
-    let id0 = iy * nx
-    is_bc.unsafe_set(id0, true)
-    bc_rhs.unsafe_set(id0, bc_fn(grid.x.unsafe_get(0), y))
-    let id1 = iy * nx + (nx - 1)
-    is_bc.unsafe_set(id1, true)
-    bc_rhs.unsafe_set(id1, bc_fn(grid.x.unsafe_get(nx - 1), y))
-  }
-  // Assemble constant SPD matrix and precompute boundary RHS contributions for interior nodes
-  let coo = @sparse.CooMatrix::new(n_total, n_total)
-  for iy = 0; iy < ny; iy = iy + 1 {
-    let row_off = iy * nx
-    for ix = 0; ix < nx; ix = ix + 1 {
-      let id = row_off + ix
-      if is_bc.unsafe_get(id) {
-        coo.push(id, id, 1.0)
-      } else {
-        coo.push(id, id, diag_c)
-        let mut b_lift = 0.0
-        if ix - 1 == 0 {
-          b_lift += rx * bc_rhs.unsafe_get(id - 1)
-        } else {
-          coo.push(id, id - 1, -rx)
-        }
-        if ix + 1 == nx - 1 {
-          b_lift += rx * bc_rhs.unsafe_get(id + 1)
-        } else {
-          coo.push(id, id + 1, -rx)
-        }
-        if iy - 1 == 0 {
-          b_lift += ry * bc_rhs.unsafe_get(id - nx)
-        } else {
-          coo.push(id, id - nx, -ry)
-        }
-        if iy + 1 == ny - 1 {
-          b_lift += ry * bc_rhs.unsafe_get(id + nx)
-        } else {
-          coo.push(id, id + nx, -ry)
-        }
-        bc_rhs.unsafe_set(id, b_lift)
+    let ry_idx = iy - 1
+    let row_off = ry_idx * mx
+    let u_row = iy * nx
+    for ix = 1; ix < nx - 1; ix = ix + 1 {
+      u_data.unsafe_set(row_off + (ix - 1), u0.unsafe_get(u_row + ix))
+      let mut b_lift = 0.0
+      if ix == 1 {
+        b_lift += rx * u.unsafe_get(u_row)
+      }
+      if ix == nx - 2 {
+        b_lift += rx * u.unsafe_get(u_row + nx - 1)
+      }
+      if iy == 1 {
+        b_lift += ry * u.unsafe_get(ix)
+      }
+      if iy == ny - 2 {
+        b_lift += ry * u.unsafe_get((ny - 1) * nx + ix)
+      }
+      if b_lift != 0.0 {
+        has_bc = true
+        b_data.unsafe_set(row_off + (ix - 1), b_lift)
       }
     }
   }
-  let csr = coo.to_csr()
-  let precond = @sparse.ic0(csr)
-  let mut u = u0.copy()
-  let rhs = Array::make(n_total, 0.0)
-  for _step = 0; _step < n_steps; _step = _step + 1 {
-    for id = 0; id < n_total; id = id + 1 {
-      if is_bc.unsafe_get(id) {
-        rhs.unsafe_set(id, bc_rhs.unsafe_get(id))
-      } else {
-        rhs.unsafe_set(id, u.unsafe_get(id) + bc_rhs.unsafe_get(id))
+  // Exact O(N log N) 2D DST-I closed-form Backward-Euler evolution
+  let lx = 2 * (mx + 1)
+  let ly = 2 * (my + 1)
+  let plan_x = Plan1D::new(lx)
+  let plan_y = if ly == lx { plan_x } else { Plan1D::new(ly) }
+  let buf_x_re = FixedArray::make(lx, 0.0)
+  let buf_x_im = FixedArray::make(lx, 0.0)
+  let buf_y_re = if ly == lx { buf_x_re } else { FixedArray::make(ly, 0.0) }
+  let buf_y_im = if ly == lx { buf_x_im } else { FixedArray::make(ly, 0.0) }
+  dst1_2d_in_place(u_data, my, mx, plan_x, plan_y, buf_x_re, buf_x_im, buf_y_re, buf_y_im)
+  if has_bc {
+    dst1_2d_in_place(b_data, my, mx, plan_x, plan_y, buf_x_re, buf_x_im, buf_y_re, buf_y_im)
+  }
+  // Precompute 1D exact 5-point stencil eigenvalues scaled by alpha * dt:
+  // mu_x[kx] = 4 * rx * sin^2(pi*(kx+1)/(2*(mx+1))), mu_y[ky] = 4 * ry * sin^2(pi*(ky+1)/(2*(my+1)))
+  let lam_x = FixedArray::make(mx, 0.0)
+  let lam_y = FixedArray::make(my, 0.0)
+  let fac_x = 0.5 * @numeric.PI / (mx + 1).to_double()
+  let fac_y = 0.5 * @numeric.PI / (my + 1).to_double()
+  for k = 0; k < mx; k = k + 1 {
+    let s = @math.sin(fac_x * (k + 1).to_double())
+    lam_x.unsafe_set(k, 4.0 * rx * s * s)
+  }
+  for k = 0; k < my; k = k + 1 {
+    let s = @math.sin(fac_y * (k + 1).to_double())
+    lam_y.unsafe_set(k, 4.0 * ry * s * s)
+  }
+  let norm = 4.0 / ((mx + 1).to_double() * (my + 1).to_double())
+  let nf = n_steps.to_double()
+  if has_bc {
+    for ky = 0; ky < my; ky = ky + 1 {
+      let ly_k = lam_y.unsafe_get(ky)
+      let off = ky * mx
+      for kx = 0; kx < mx; kx = kx + 1 {
+        let mu = lam_x.unsafe_get(kx) + ly_k
+        let ln1p_mu = if mu < 1.0e-4 {
+          mu * (1.0 - mu * (0.5 - mu * (1.0 / 3.0 - mu * (0.25 - 0.2 * mu))))
+        } else {
+          @math.ln(1.0 + mu)
+        }
+        let x = nf * ln1p_mu
+        let pow_inv = if n_steps == 1 { 1.0 / (1.0 + mu) } else { @math.exp(-x) }
+        let b_fac = if n_steps == 1 {
+          pow_inv
+        } else if x < 1.0e-4 {
+          let one_m_p = x * (1.0 - x * (0.5 - x * (1.0 / 6.0 - x * (1.0 / 24.0 - x / 120.0))))
+          one_m_p / mu
+        } else {
+          (1.0 - pow_inv) / mu
+        }
+        let idx = off + kx
+        u_data.unsafe_set(
+          idx,
+          (u_data.unsafe_get(idx) * pow_inv + b_data.unsafe_get(idx) * b_fac) * norm,
+        )
       }
     }
-    u = @sparse.cg_with_ic0(csr, precond, rhs, x0=u, tol~).x
+  } else {
+    for ky = 0; ky < my; ky = ky + 1 {
+      let ly_k = lam_y.unsafe_get(ky)
+      let off = ky * mx
+      for kx = 0; kx < mx; kx = kx + 1 {
+        let mu = lam_x.unsafe_get(kx) + ly_k
+        let pow_inv = if n_steps == 1 {
+          1.0 / (1.0 + mu)
+        } else {
+          let ln1p_mu = if mu < 1.0e-4 {
+            mu * (1.0 - mu * (0.5 - mu * (1.0 / 3.0 - mu * (0.25 - 0.2 * mu))))
+          } else {
+            @math.ln(1.0 + mu)
+          }
+          @math.exp(-nf * ln1p_mu)
+        }
+        let idx = off + kx
+        u_data.unsafe_set(idx, u_data.unsafe_get(idx) * (pow_inv * norm))
+      }
+    }
+  }
+  dst1_2d_in_place(u_data, my, mx, plan_x, plan_y, buf_x_re, buf_x_im, buf_y_re, buf_y_im)
+  for iy = 1; iy < ny - 1; iy = iy + 1 {
+    let dst_row = iy * nx + 1
+    let src_row = (iy - 1) * mx
+    for rx_i = 0; rx_i < mx; rx_i = rx_i + 1 {
+      u.unsafe_set(dst_row + rx_i, u_data.unsafe_get(src_row + rx_i))
+    }
   }
   u
 }

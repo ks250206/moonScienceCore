@@ -201,18 +201,49 @@ pub fn SgdOptimizer::step(
   let mu = self.momentum
   let nesterov = self.nesterov
   let vel = self.velocity
-  for i = 0; i < self.n; i = i + 1 {
-    let p = params.unsafe_get(i)
-    let mut dp = grads.unsafe_get(i)
-    if wd != 0.0 {
-      dp += wd * p
+  let n = self.n
+  if mu == 0.0 {
+    if wd == 0.0 {
+      for i = 0; i < n; i = i + 1 {
+        params.unsafe_set(i, params.unsafe_get(i) - alpha * grads.unsafe_get(i))
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        let p = params.unsafe_get(i)
+        let dp = grads.unsafe_get(i) + wd * p
+        params.unsafe_set(i, p - alpha * dp)
+      }
     }
-    if mu != 0.0 {
-      let v_new = mu * vel.unsafe_get(i) + dp
+  } else if nesterov {
+    if wd == 0.0 {
+      for i = 0; i < n; i = i + 1 {
+        let dp = grads.unsafe_get(i)
+        let v_new = mu * vel.unsafe_get(i) + dp
+        vel.unsafe_set(i, v_new)
+        params.unsafe_set(i, params.unsafe_get(i) - alpha * (dp + mu * v_new))
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        let p = params.unsafe_get(i)
+        let dp = grads.unsafe_get(i) + wd * p
+        let v_new = mu * vel.unsafe_get(i) + dp
+        vel.unsafe_set(i, v_new)
+        params.unsafe_set(i, p - alpha * (dp + mu * v_new))
+      }
+    }
+  } else if wd == 0.0 {
+    for i = 0; i < n; i = i + 1 {
+      let v_new = mu * vel.unsafe_get(i) + grads.unsafe_get(i)
       vel.unsafe_set(i, v_new)
-      dp = if nesterov { dp + mu * v_new } else { v_new }
+      params.unsafe_set(i, params.unsafe_get(i) - alpha * v_new)
     }
-    params.unsafe_set(i, p - alpha * dp)
+  } else {
+    for i = 0; i < n; i = i + 1 {
+      let p = params.unsafe_get(i)
+      let v_new = mu * vel.unsafe_get(i) + grads.unsafe_get(i) + wd * p
+      vel.unsafe_set(i, v_new)
+      params.unsafe_set(i, p - alpha * v_new)
+    }
   }
 }
 
@@ -238,6 +269,8 @@ pub struct AdamOptimizer {
   priv m : FixedArray[Double]
   priv v : FixedArray[Double]
   priv mut t : Int
+  priv mut b1_pow : Double
+  priv mut b2_pow : Double
 }
 
 ///|
@@ -281,6 +314,8 @@ pub fn AdamOptimizer::new(
     m: FixedArray::make(n, 0.0),
     v: FixedArray::make(n, 0.0),
     t: 0,
+    b1_pow: 1.0,
+    b2_pow: 1.0,
   }
 }
 
@@ -306,14 +341,15 @@ pub fn AdamOptimizer::step(
     }
     None => self.lr
   }
-  self.t += 1
-  let tf = self.t.to_double()
   let b1 = self.beta1
   let b2 = self.beta2
+  self.t += 1
+  self.b1_pow *= b1
+  self.b2_pow *= b2
   let omb1 = 1.0 - b1
   let omb2 = 1.0 - b2
-  let bc1 = 1.0 - @math.pow(b1, tf)
-  let bc2 = 1.0 - @math.pow(b2, tf)
+  let bc1 = 1.0 - self.b1_pow
+  let bc2 = 1.0 - self.b2_pow
   let step_size = alpha / bc1
   let inv_sqrt_bc2 = 1.0 / bc2.sqrt()
   let eps = self.eps
@@ -321,22 +357,41 @@ pub fn AdamOptimizer::step(
   let decoupled = self.decoupled_wd
   let m = self.m
   let v = self.v
-  for i = 0; i < self.n; i = i + 1 {
-    let mut p = params.unsafe_get(i)
-    let mut g = grads.unsafe_get(i)
-    if wd != 0.0 {
-      if decoupled {
-        p -= alpha * wd * p
-      } else {
-        g += wd * p
-      }
+  let n = self.n
+  if wd == 0.0 {
+    for i = 0; i < n; i = i + 1 {
+      let g = grads.unsafe_get(i)
+      let m_new = b1 * m.unsafe_get(i) + omb1 * g
+      let v_new = b2 * v.unsafe_get(i) + omb2 * g * g
+      m.unsafe_set(i, m_new)
+      v.unsafe_set(i, v_new)
+      let denom = v_new.sqrt() * inv_sqrt_bc2 + eps
+      params.unsafe_set(i, params.unsafe_get(i) - step_size * m_new / denom)
     }
-    let m_new = b1 * m.unsafe_get(i) + omb1 * g
-    let v_new = b2 * v.unsafe_get(i) + omb2 * g * g
-    m.unsafe_set(i, m_new)
-    v.unsafe_set(i, v_new)
-    let denom = v_new.sqrt() * inv_sqrt_bc2 + eps
-    params.unsafe_set(i, p - step_size * m_new / denom)
+  } else if decoupled {
+    let awd = alpha * wd
+    for i = 0; i < n; i = i + 1 {
+      let p0 = params.unsafe_get(i)
+      let p = p0 - awd * p0
+      let g = grads.unsafe_get(i)
+      let m_new = b1 * m.unsafe_get(i) + omb1 * g
+      let v_new = b2 * v.unsafe_get(i) + omb2 * g * g
+      m.unsafe_set(i, m_new)
+      v.unsafe_set(i, v_new)
+      let denom = v_new.sqrt() * inv_sqrt_bc2 + eps
+      params.unsafe_set(i, p - step_size * m_new / denom)
+    }
+  } else {
+    for i = 0; i < n; i = i + 1 {
+      let p = params.unsafe_get(i)
+      let g = grads.unsafe_get(i) + wd * p
+      let m_new = b1 * m.unsafe_get(i) + omb1 * g
+      let v_new = b2 * v.unsafe_get(i) + omb2 * g * g
+      m.unsafe_set(i, m_new)
+      v.unsafe_set(i, v_new)
+      let denom = v_new.sqrt() * inv_sqrt_bc2 + eps
+      params.unsafe_set(i, p - step_size * m_new / denom)
+    }
   }
 }
 
@@ -348,6 +403,8 @@ pub fn AdamOptimizer::reset(self : AdamOptimizer) -> Unit {
     self.v.unsafe_set(i, 0.0)
   }
   self.t = 0
+  self.b1_pow = 1.0
+  self.b2_pow = 1.0
 }
 
 ///|
@@ -441,21 +498,45 @@ pub fn RmspropOptimizer::step(
   let wd = self.weight_decay
   let sq = self.sq_avg
   let buf = self.buf
-  for i = 0; i < self.n; i = i + 1 {
-    let p = params.unsafe_get(i)
-    let mut g = grads.unsafe_get(i)
-    if wd != 0.0 {
-      g += wd * p
-    }
-    let s_new = a * sq.unsafe_get(i) + oma * g * g
-    sq.unsafe_set(i, s_new)
-    let denom = s_new.sqrt() + eps
-    if mu > 0.0 {
-      let b_new = mu * buf.unsafe_get(i) + g / denom
-      buf.unsafe_set(i, b_new)
-      params.unsafe_set(i, p - step_lr * b_new)
+  let n = self.n
+  if mu > 0.0 {
+    if wd == 0.0 {
+      for i = 0; i < n; i = i + 1 {
+        let g = grads.unsafe_get(i)
+        let s_new = a * sq.unsafe_get(i) + oma * g * g
+        sq.unsafe_set(i, s_new)
+        let b_new = mu * buf.unsafe_get(i) + g / (s_new.sqrt() + eps)
+        buf.unsafe_set(i, b_new)
+        params.unsafe_set(i, params.unsafe_get(i) - step_lr * b_new)
+      }
     } else {
-      params.unsafe_set(i, p - step_lr * g / denom)
+      for i = 0; i < n; i = i + 1 {
+        let p = params.unsafe_get(i)
+        let g = grads.unsafe_get(i) + wd * p
+        let s_new = a * sq.unsafe_get(i) + oma * g * g
+        sq.unsafe_set(i, s_new)
+        let b_new = mu * buf.unsafe_get(i) + g / (s_new.sqrt() + eps)
+        buf.unsafe_set(i, b_new)
+        params.unsafe_set(i, p - step_lr * b_new)
+      }
+    }
+  } else if wd == 0.0 {
+    for i = 0; i < n; i = i + 1 {
+      let g = grads.unsafe_get(i)
+      let s_new = a * sq.unsafe_get(i) + oma * g * g
+      sq.unsafe_set(i, s_new)
+      params.unsafe_set(
+        i,
+        params.unsafe_get(i) - step_lr * g / (s_new.sqrt() + eps),
+      )
+    }
+  } else {
+    for i = 0; i < n; i = i + 1 {
+      let p = params.unsafe_get(i)
+      let g = grads.unsafe_get(i) + wd * p
+      let s_new = a * sq.unsafe_get(i) + oma * g * g
+      sq.unsafe_set(i, s_new)
+      params.unsafe_set(i, p - step_lr * g / (s_new.sqrt() + eps))
     }
   }
 }
@@ -488,6 +569,15 @@ pub fn minimize_adam(
 ) -> OptimizeResult raise @numeric.NumericError {
   if max_steps < 0 {
     raise @numeric.InvalidInput("minimize_adam: max_steps must be non-negative")
+  }
+  match clip_norm {
+    Some(cn) =>
+      if cn < 0.0 || cn.is_nan() {
+        raise @numeric.InvalidInput(
+          "clip_grad_norm: max_norm must be non-negative, got \{cn}",
+        )
+      }
+    None => ()
   }
   let n = x0.length()
   let x = x0.copy()
@@ -536,9 +626,13 @@ pub fn minimize_adam(
       }
     }
     match clip_norm {
-      Some(cn) => {
-        let _ = clip_grad_norm(g, cn)
-      }
+      Some(cn) =>
+        if gnorm > cn && gnorm > 0.0 {
+          let scale = cn / gnorm
+          for i = 0; i < n; i = i + 1 {
+            g.unsafe_set(i, g.unsafe_get(i) * scale)
+          }
+        }
       None => ()
     }
     let step_lr = match schedule {

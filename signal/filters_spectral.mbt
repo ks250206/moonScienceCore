@@ -588,17 +588,32 @@ pub fn lfilter(
     raise @numeric.InvalidInput("lfilter: a[0] must be non-zero")
   }
   let n_filt = @cmp.maximum(b.length(), a.length())
-  let bn = Array::makei(n_filt, fn(i) { if i < b.length() { b[i] / a0 } else { 0.0 } })
-  let an = Array::makei(n_filt, fn(i) { if i < a.length() { a[i] / a0 } else { 0.0 } })
-  let z = Array::make(n_filt, 0.0)
+  let inv_a0 = 1.0 / a0
+  let bn = FixedArray::makei(n_filt, fn(i) {
+    if i < b.length() { b.unsafe_get(i) * inv_a0 } else { 0.0 }
+  })
+  let an = FixedArray::makei(n_filt, fn(i) {
+    if i < a.length() { a.unsafe_get(i) * inv_a0 } else { 0.0 }
+  })
+  let z = FixedArray::make(n_filt, 0.0)
+  let bn0 = bn.unsafe_get(0)
   let nx = x.length()
   let y = Array::make(nx, 0.0)
+  if n_filt == 1 {
+    for n = 0; n < nx; n = n + 1 {
+      y.unsafe_set(n, bn0 * x.unsafe_get(n))
+    }
+    return y
+  }
   for n = 0; n < nx; n = n + 1 {
-    let xn = x[n]
-    let yn = bn[0] * xn + z[0]
-    y[n] = yn
+    let xn = x.unsafe_get(n)
+    let yn = bn0 * xn + z.unsafe_get(0)
+    y.unsafe_set(n, yn)
     for k = 1; k < n_filt; k = k + 1 {
-      z[k - 1] = bn[k] * xn + z[k] - an[k] * yn
+      z.unsafe_set(
+        k - 1,
+        bn.unsafe_get(k) * xn + z.unsafe_get(k) - an.unsafe_get(k) * yn,
+      )
     }
   }
   y

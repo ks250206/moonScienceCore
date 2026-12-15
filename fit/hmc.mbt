@@ -64,28 +64,27 @@ fn leapfrog_step(
   eps : Double,
 ) -> (Array[Double], Array[Double], Double, Array[Double], Bool) {
   let d = q.length()
-  let p_half = Array::make(d, 0.0)
+  let p_new = Array::make(d, 0.0)
   let q_new = Array::make(d, 0.0)
   let half_eps = 0.5 * eps
   for i = 0; i < d; i = i + 1 {
     let ph = p.unsafe_get(i) + half_eps * grad.unsafe_get(i)
-    p_half.unsafe_set(i, ph)
+    p_new.unsafe_set(i, ph)
     q_new.unsafe_set(i, q.unsafe_get(i) + eps * ph)
   }
   if !all_finite(q_new) {
-    return (q_new, p_half, -1.0 / 0.0, Array::make(d, 0.0), false)
+    return (q_new, p_new, -1.0 / 0.0, Array::make(d, 0.0), false)
   }
   let (lp_new, grad_new) = try {
     log_prob_and_grad(q_new)
   } catch {
-    _ => return (q_new, p_half, -1.0 / 0.0, Array::make(d, 0.0), false)
+    _ => return (q_new, p_new, -1.0 / 0.0, Array::make(d, 0.0), false)
   }
   if !@numeric.is_finite(lp_new) || grad_new.length() != d || !all_finite(grad_new) {
-    return (q_new, p_half, -1.0 / 0.0, Array::make(d, 0.0), false)
+    return (q_new, p_new, -1.0 / 0.0, Array::make(d, 0.0), false)
   }
-  let p_new = Array::make(d, 0.0)
   for i = 0; i < d; i = i + 1 {
-    p_new.unsafe_set(i, p_half.unsafe_get(i) + half_eps * grad_new.unsafe_get(i))
+    p_new.unsafe_set(i, p_new.unsafe_get(i) + half_eps * grad_new.unsafe_get(i))
   }
   (q_new, p_new, lp_new, grad_new, all_finite(p_new))
 }
@@ -169,7 +168,7 @@ pub fn hmc_sample(
     raise @numeric.OutOfRange("fit::hmc_sample: step_size must be finite and > 0")
   }
   let mut q_curr = init.copy()
-  let (lp0, grad0) = log_prob_and_grad(q_curr)
+  let (lp0, grad0) = log_prob_and_grad(q_curr.copy())
   if !@numeric.is_finite(lp0) || grad0.length() != d || !all_finite(grad0) {
     raise @numeric.InvalidInput(
       "fit::hmc_sample: initial log probability and gradient must be finite and match init length",
@@ -182,16 +181,22 @@ pub fn hmc_sample(
   let mut eps = step_size
   let target_accept = 0.65
   let delta_max = 1000.0
-  let samples : Array[Array[Double]] = []
-  let log_probs : Array[Double] = []
+  let samples : Array[Array[Double]] = Array::make(n_samples, [])
+  let log_probs : Array[Double] = Array::make(n_samples, 0.0)
+  let mut q_prop = Array::make(d, 0.0)
+  let p_prop = Array::make(d, 0.0)
   let mut accepted_count = 0
   let mut n_divergences = 0
   let total_iters = n_warmup + n_samples
   for it = 1; it <= total_iters; it = it + 1 {
-    let p0 = rng.normal_array(d)
-    let joint_0 = lp_curr - 0.5 * vec_norm_sq(p0)
-    let mut q_prop = q_curr
-    let mut p_prop = p0
+    let mut p0_sq = 0.0
+    for i = 0; i < d; i = i + 1 {
+      let pi = rng.normal()
+      p_prop.unsafe_set(i, pi)
+      p0_sq += pi * pi
+      q_prop.unsafe_set(i, q_curr.unsafe_get(i))
+    }
+    let joint_0 = lp_curr - 0.5 * p0_sq
     let mut lp_prop = lp_curr
     let mut grad_prop = grad_curr
     // Apply +/-10% step-size jitter after warmup to prevent periodic resonant trajectories
@@ -200,16 +205,36 @@ pub fn hmc_sample(
     } else {
       eps
     }
+    let half_eps = 0.5 * eps_traj
     let mut ok = true
     for _step = 0; _step < n_leapfrog; _step = _step + 1 {
-      let (qn, pn, lpn, gn, step_ok) = leapfrog_step(
-        log_prob_and_grad, q_prop, p_prop, grad_prop, eps_traj,
-      )
-      q_prop = qn
-      p_prop = pn
+      for i = 0; i < d; i = i + 1 {
+        let ph = p_prop.unsafe_get(i) + half_eps * grad_prop.unsafe_get(i)
+        p_prop.unsafe_set(i, ph)
+        q_prop.unsafe_set(i, q_prop.unsafe_get(i) + eps_traj * ph)
+      }
+      if !all_finite(q_prop) {
+        ok = false
+        break
+      }
+      let (lpn, gn) = try {
+        log_prob_and_grad(q_prop.copy())
+      } catch {
+        _ => {
+          ok = false
+          break
+        }
+      }
+      if !@numeric.is_finite(lpn) || gn.length() != d || !all_finite(gn) {
+        ok = false
+        break
+      }
+      for i = 0; i < d; i = i + 1 {
+        p_prop.unsafe_set(i, p_prop.unsafe_get(i) + half_eps * gn.unsafe_get(i))
+      }
       lp_prop = lpn
       grad_prop = gn
-      if !step_ok {
+      if !all_finite(p_prop) {
         ok = false
         break
       }
@@ -226,7 +251,9 @@ pub fn hmc_sample(
     }
     let accepted = !divergent && (log_alpha >= 0.0 || rng.uniform() < accept_prob)
     if accepted {
+      let tmp = q_curr
       q_curr = q_prop
+      q_prop = tmp
       lp_curr = lp_prop
       grad_curr = grad_prop
     }
@@ -244,8 +271,9 @@ pub fn hmc_sample(
       if accepted {
         accepted_count += 1
       }
-      samples.push(q_curr.copy())
-      log_probs.push(lp_curr)
+      let idx = it - n_warmup - 1
+      samples.unsafe_set(idx, q_curr.copy())
+      log_probs.unsafe_set(idx, lp_curr)
     }
   }
   {
@@ -435,7 +463,7 @@ pub fn nuts_sample(
     )
   }
   let mut q_curr = init.copy()
-  let (lp0, grad0) = log_prob_and_grad(q_curr)
+  let (lp0, grad0) = log_prob_and_grad(q_curr.copy())
   if !@numeric.is_finite(lp0) || grad0.length() != d || !all_finite(grad0) {
     raise @numeric.InvalidInput(
       "fit::nuts_sample: initial log probability and gradient must be finite and match init length",
@@ -446,8 +474,8 @@ pub fn nuts_sample(
   let rng = @random.Rng::new(seed)
   let da = DualAveraging::new(init_step_size)
   let mut eps = init_step_size
-  let samples : Array[Array[Double]] = []
-  let log_probs : Array[Double] = []
+  let samples : Array[Array[Double]] = Array::make(n_samples, [])
+  let log_probs : Array[Double] = Array::make(n_samples, 0.0)
   let mut accept_stat_sum = 0.0
   let mut n_divergences = 0
   let total_iters = n_warmup + n_samples
@@ -525,8 +553,9 @@ pub fn nuts_sample(
       if iter_divergent {
         n_divergences += 1
       }
-      samples.push(q_curr.copy())
-      log_probs.push(lp_curr)
+      let idx = it - n_warmup - 1
+      samples.unsafe_set(idx, q_curr.copy())
+      log_probs.unsafe_set(idx, lp_curr)
     }
   }
   {

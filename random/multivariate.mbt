@@ -136,6 +136,7 @@ pub fn Rng::wishart(
     raise @numeric.OutOfRange("Rng::wishart: degrees of freedom must satisfy df > p - 1")
   }
   let chol = @linalg.cholesky(scale)
+  let l_raw = chol.l.raw_data()
   let a_data = FixedArray::make(p * p, 0.0)
   for i = 0; i < p; i = i + 1 {
     let row_off = i * p
@@ -145,19 +146,34 @@ pub fn Rng::wishart(
       a_data.unsafe_set(row_off + j, self.normal())
     }
   }
-  let a = @matrix.Matrix::from_fixed(p, p, a_data)
-  let la = chol.l.mat_mul(a)
-  let w = la.mat_mul(la.transpose())
-  // Symmetrize to eliminate floating-point asymmetry
-  let w_raw = w.raw_data()
-  let sym = FixedArray::make(p * p, 0.0)
+  // Both L and A are lower-triangular => LA = L * A is lower-triangular (1/6 p^3 FLOPs)
+  let la = FixedArray::make(p * p, 0.0)
   for i = 0; i < p; i = i + 1 {
-    sym.unsafe_set(i * p + i, w_raw.unsafe_get(i * p + i))
-    for j = i + 1; j < p; j = j + 1 {
-      let avg = 0.5 * (w_raw.unsafe_get(i * p + j) + w_raw.unsafe_get(j * p + i))
-      sym.unsafe_set(i * p + j, avg)
-      sym.unsafe_set(j * p + i, avg)
+    let ri = i * p
+    for j = 0; j <= i; j = j + 1 {
+      let mut s = 0.0
+      for k = j; k <= i; k = k + 1 {
+        s += l_raw.unsafe_get(ri + k) * a_data.unsafe_get(k * p + j)
+      }
+      la.unsafe_set(ri + j, s)
     }
   }
-  @matrix.Matrix::from_fixed(p, p, sym)
+  // W = LA * LA^T computed directly into Matrix::zeros symmetrically (1/6 p^3 FLOPs, zero copies)
+  let w_mat = @matrix.Matrix::zeros(p, p)
+  let w_raw = w_mat.raw_data()
+  for i = 0; i < p; i = i + 1 {
+    let ri = i * p
+    for j = 0; j <= i; j = j + 1 {
+      let rj = j * p
+      let mut s = 0.0
+      for k = 0; k <= j; k = k + 1 {
+        s += la.unsafe_get(ri + k) * la.unsafe_get(rj + k)
+      }
+      w_raw.unsafe_set(ri + j, s)
+      if i != j {
+        w_raw.unsafe_set(rj + i, s)
+      }
+    }
+  }
+  w_mat
 }

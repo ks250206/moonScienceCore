@@ -435,57 +435,85 @@ pub fn solve_nonlinear_diffusion_1d(
     raise @numeric.InvalidInput("solve_nonlinear_diffusion_1d: invalid dx, dt, or n_steps")
   }
   let r = dt / (dx * dx)
-  let mut u = u0.copy()
-  let lower = Array::make(n - 1, 0.0)
-  let diag = Array::make(n, 0.0)
-  let upper = Array::make(n - 1, 0.0)
-  let rhs = Array::make(n, 0.0)
+  let mut u = FixedArray::makei(n, fn(i) { u0.unsafe_get(i) })
+  let mut u_iter = FixedArray::make(n, 0.0)
+  let mut u_next = FixedArray::make(n, 0.0)
   let d_cell = FixedArray::make(n, 0.0)
+  let cp = FixedArray::make(n, 0.0)
+  let dp = FixedArray::make(n, 0.0)
 
   for _step = 0; _step < n_steps; _step = _step + 1 {
-    let mut u_iter = u.copy()
+    for i = 0; i < n; i = i + 1 {
+      u_iter.unsafe_set(i, u.unsafe_get(i))
+    }
     for _p = 0; _p < picard_iters; _p = _p + 1 {
       for i = 0; i < n; i = i + 1 {
         d_cell.unsafe_set(i, diffusivity(u_iter.unsafe_get(i)))
       }
-      for i = 0; i < n; i = i + 1 {
-        let d_left = if i > 0 { 0.5 * (d_cell.unsafe_get(i - 1) + d_cell.unsafe_get(i)) } else { 0.0 }
-        let d_right = if i + 1 < n { 0.5 * (d_cell.unsafe_get(i) + d_cell.unsafe_get(i + 1)) } else { 0.0 }
-        diag.unsafe_set(i, 1.0 + r * (d_left + d_right))
-        rhs.unsafe_set(i, u.unsafe_get(i))
-        if i > 0 { lower.unsafe_set(i - 1, -r * d_left) }
-        if i + 1 < n { upper.unsafe_set(i, -r * d_right) }
-      }
-      match left_dirichlet {
-        Some(v_l) => {
-          diag.unsafe_set(0, 1.0)
-          upper.unsafe_set(0, 0.0)
-          rhs.unsafe_set(0, v_l)
+      // Fused assembly + zero-allocation forward Thomas sweep
+      let (diag0, upper0, rhs0) = match left_dirichlet {
+        Some(v_l) => (1.0, 0.0, v_l)
+        None => {
+          let dr0 = 0.5 * (d_cell.unsafe_get(0) + d_cell.unsafe_get(1))
+          (1.0 + r * dr0, -r * dr0, u.unsafe_get(0))
         }
-        None => ()
       }
-      match right_dirichlet {
-        Some(v_r) => {
-          diag.unsafe_set(n - 1, 1.0)
-          lower.unsafe_set(n - 2, 0.0)
-          rhs.unsafe_set(n - 1, v_r)
+      if diag0.abs() <= 1.0e-30 {
+        raise @numeric.SingularMatrix("solve_nonlinear_diffusion_1d: singular tridiagonal system")
+      }
+      let inv_d0 = 1.0 / diag0
+      cp.unsafe_set(0, upper0 * inv_d0)
+      dp.unsafe_set(0, rhs0 * inv_d0)
+      for i = 1; i < n - 1; i = i + 1 {
+        let di = d_cell.unsafe_get(i)
+        let d_left = 0.5 * (d_cell.unsafe_get(i - 1) + di)
+        let d_right = 0.5 * (di + d_cell.unsafe_get(i + 1))
+        let a_i = -r * d_left
+        let b_i = 1.0 + r * (d_left + d_right)
+        let c_i = -r * d_right
+        let denom = b_i - a_i * cp.unsafe_get(i - 1)
+        if denom.abs() <= 1.0e-30 {
+          raise @numeric.SingularMatrix("solve_nonlinear_diffusion_1d: singular tridiagonal system")
         }
-        None => ()
+        let inv_d = 1.0 / denom
+        cp.unsafe_set(i, c_i * inv_d)
+        dp.unsafe_set(i, (u.unsafe_get(i) - a_i * dp.unsafe_get(i - 1)) * inv_d)
       }
-      let u_next = @linalg.solve_tridiagonal(lower, diag, upper, rhs)
-      let mut max_diff = 0.0
-      for i = 0; i < n; i = i + 1 {
-        let df = (u_next.unsafe_get(i) - u_iter.unsafe_get(i)).abs()
-        if df > max_diff { max_diff = df }
+      let (a_last, b_last, rhs_last) = match right_dirichlet {
+        Some(v_r) => (0.0, 1.0, v_r)
+        None => {
+          let dl = 0.5 * (d_cell.unsafe_get(n - 2) + d_cell.unsafe_get(n - 1))
+          (-r * dl, 1.0 + r * dl, u.unsafe_get(n - 1))
+        }
       }
+      let denom_last = b_last - a_last * cp.unsafe_get(n - 2)
+      if denom_last.abs() <= 1.0e-30 {
+        raise @numeric.SingularMatrix("solve_nonlinear_diffusion_1d: singular tridiagonal system")
+      }
+      let x_last = (rhs_last - a_last * dp.unsafe_get(n - 2)) / denom_last
+      u_next.unsafe_set(n - 1, x_last)
+      let mut max_diff = (x_last - u_iter.unsafe_get(n - 1)).abs()
+      let mut next_x = x_last
+      for i = n - 2; i >= 0; i = i - 1 {
+        next_x = dp.unsafe_get(i) - cp.unsafe_get(i) * next_x
+        u_next.unsafe_set(i, next_x)
+        let df = (next_x - u_iter.unsafe_get(i)).abs()
+        if df > max_diff {
+          max_diff = df
+        }
+      }
+      let tmp = u_iter
       u_iter = u_next
+      u_next = tmp
       if max_diff < 1.0e-11 {
         break
       }
     }
+    let tmp_u = u
     u = u_iter
+    u_iter = tmp_u
   }
-  u
+  Array::makei(n, fn(i) { u.unsafe_get(i) })
 }
 
 ///|

@@ -338,24 +338,87 @@ pub fn logm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
     x_raw.unsafe_set(i * n + i, x_raw.unsafe_get(i * n + i) - 1.0)
   }
   // Evaluate log(I + X) via 8-point Gauss-Legendre quadrature (exact Padé[8/8])
+  // using direct quasi-upper-triangular back-substitution on (I + tq * X) * Yq = X
+  // (zero dense LUs, ~16x fewer flops since strictly lower blocks of X and Yq are zero).
   let log_t = @matrix.Matrix::zeros(n, n)
   let lt_raw = log_t.raw_data()
   let total = n * n
-  let mat_t = @matrix.Matrix::zeros(n, n)
-  let mt_raw = mat_t.raw_data()
+  let yq_raw = FixedArray::make(total, 0.0)
+  let nb = blocks.length()
   for q = 0; q < 8; q = q + 1 {
     let tq = logm_gl8_t.unsafe_get(q)
     let wq = logm_gl8_w.unsafe_get(q)
-    for idx = 0; idx < total; idx = idx + 1 {
-      mt_raw.unsafe_set(idx, tq * x_raw.unsafe_get(idx))
-    }
-    for i = 0; i < n; i = i + 1 {
-      mt_raw.unsafe_set(i * n + i, mt_raw.unsafe_get(i * n + i) + 1.0)
-    }
-    let yq = solve_matrix(mat_t, x)
-    let yq_raw = yq.raw_data()
-    for idx = 0; idx < total; idx = idx + 1 {
-      lt_raw.unsafe_set(idx, lt_raw.unsafe_get(idx) + wq * yq_raw.unsafe_get(idx))
+    for bi = nb - 1; bi >= 0; bi = bi - 1 {
+      let (i0, si) = blocks[bi]
+      if si == 1 {
+        let ri = i0 * n
+        for j = i0; j < n; j = j + 1 {
+          yq_raw.unsafe_set(ri + j, x_raw.unsafe_get(ri + j))
+        }
+        for bk = bi + 1; bk < nb; bk = bk + 1 {
+          let (k0, sk) = blocks[bk]
+          for kk = 0; kk < sk; kk = kk + 1 {
+            let k = k0 + kk
+            let mik = tq * x_raw.unsafe_get(ri + k)
+            if mik != 0.0 {
+              let rk = k * n
+              for j = k0; j < n; j = j + 1 {
+                yq_raw.unsafe_set(
+                  ri + j,
+                  yq_raw.unsafe_get(ri + j) - mik * yq_raw.unsafe_get(rk + j),
+                )
+              }
+            }
+          }
+        }
+        let inv_d = 1.0 / (1.0 + tq * x_raw.unsafe_get(ri + i0))
+        for j = i0; j < n; j = j + 1 {
+          let v = yq_raw.unsafe_get(ri + j) * inv_d
+          yq_raw.unsafe_set(ri + j, v)
+          lt_raw.unsafe_set(ri + j, lt_raw.unsafe_get(ri + j) + wq * v)
+        }
+      } else {
+        let ri0 = i0 * n
+        let ri1 = ri0 + n
+        for j = i0; j < n; j = j + 1 {
+          yq_raw.unsafe_set(ri0 + j, x_raw.unsafe_get(ri0 + j))
+          yq_raw.unsafe_set(ri1 + j, x_raw.unsafe_get(ri1 + j))
+        }
+        for bk = bi + 1; bk < nb; bk = bk + 1 {
+          let (k0, sk) = blocks[bk]
+          for kk = 0; kk < sk; kk = kk + 1 {
+            let k = k0 + kk
+            let m0k = tq * x_raw.unsafe_get(ri0 + k)
+            let m1k = tq * x_raw.unsafe_get(ri1 + k)
+            if m0k != 0.0 || m1k != 0.0 {
+              let rk = k * n
+              for j = k0; j < n; j = j + 1 {
+                let ykj = yq_raw.unsafe_get(rk + j)
+                yq_raw.unsafe_set(ri0 + j, yq_raw.unsafe_get(ri0 + j) - m0k * ykj)
+                yq_raw.unsafe_set(ri1 + j, yq_raw.unsafe_get(ri1 + j) - m1k * ykj)
+              }
+            }
+          }
+        }
+        let a00 = 1.0 + tq * x_raw.unsafe_get(ri0 + i0)
+        let a01 = tq * x_raw.unsafe_get(ri0 + i0 + 1)
+        let a10 = tq * x_raw.unsafe_get(ri1 + i0)
+        let a11 = 1.0 + tq * x_raw.unsafe_get(ri1 + i0 + 1)
+        for j = i0; j < n; j = j + 1 {
+          let (y0, y1) = solve_2x2_inline(
+            a00,
+            a01,
+            a10,
+            a11,
+            yq_raw.unsafe_get(ri0 + j),
+            yq_raw.unsafe_get(ri1 + j),
+          )
+          yq_raw.unsafe_set(ri0 + j, y0)
+          yq_raw.unsafe_set(ri1 + j, y1)
+          lt_raw.unsafe_set(ri0 + j, lt_raw.unsafe_get(ri0 + j) + wq * y0)
+          lt_raw.unsafe_set(ri1 + j, lt_raw.unsafe_get(ri1 + j) + wq * y1)
+        }
+      }
     }
   }
   // Scale by 2^s
@@ -670,7 +733,178 @@ pub fn solve_sylvester(
 }
 
 ///|
-/// Solves the continuous Lyapunov equation `A * X + X * A^T = Q`.
+/// Solves the quasi-triangular continuous Lyapunov equation `T * Y + Y * T^T = F`
+/// where `T` (`n x n`) is a Real Schur upper quasi-triangular matrix.
+fn solve_quasi_lyapunov(
+  t : @matrix.Matrix,
+  f : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError {
+  let n = t.rows()
+  let blocks = schur_blocks(t)
+  let nb = blocks.length()
+  let t_raw = t.raw_data()
+  let mut t_scale = 0.0
+  for idx = 0; idx < n * n; idx = idx + 1 {
+    let av = t_raw.unsafe_get(idx).abs()
+    if av > t_scale {
+      t_scale = av
+    }
+  }
+  let diag_tol = @cmp.maximum(1.0e-14 * t_scale, 1.0e-30)
+  let f_raw = f.raw_data()
+  let y = @matrix.Matrix::zeros(n, n)
+  let y_raw = y.raw_data()
+  let k4 = FixedArray::make(16, 0.0)
+  let r4 = FixedArray::make(4, 0.0)
+  for bj = nb - 1; bj >= 0; bj = bj - 1 {
+    let (j0, sj) = blocks[bj]
+    let l_start = j0 + sj
+    for bi = nb - 1; bi >= 0; bi = bi - 1 {
+      let (i0, si) = blocks[bi]
+      let k_start = i0 + si
+      if si == 1 && sj == 1 {
+        let ri = i0 * n
+        let rj = j0 * n
+        let mut c = f_raw.unsafe_get(ri + j0)
+        for k = k_start; k < n; k = k + 1 {
+          c -= t_raw.unsafe_get(ri + k) * y_raw.unsafe_get(k * n + j0)
+        }
+        for l = l_start; l < n; l = l + 1 {
+          c -= y_raw.unsafe_get(ri + l) * t_raw.unsafe_get(rj + l)
+        }
+        let denom = t_raw.unsafe_get(ri + i0) + t_raw.unsafe_get(rj + j0)
+        if !@numeric.is_finite(denom) || denom.abs() <= diag_tol {
+          raise @numeric.SingularMatrix(
+            "solve_lyapunov: singular 1x1 Lyapunov block (lambda_i + lambda_j == 0)",
+          )
+        }
+        y_raw.unsafe_set(ri + j0, c / denom)
+      } else if si == 2 && sj == 1 {
+        let ri0 = i0 * n
+        let ri1 = ri0 + n
+        let rj = j0 * n
+        let mut c0 = f_raw.unsafe_get(ri0 + j0)
+        let mut c1 = f_raw.unsafe_get(ri1 + j0)
+        for k = k_start; k < n; k = k + 1 {
+          let ykj = y_raw.unsafe_get(k * n + j0)
+          c0 -= t_raw.unsafe_get(ri0 + k) * ykj
+          c1 -= t_raw.unsafe_get(ri1 + k) * ykj
+        }
+        for l = l_start; l < n; l = l + 1 {
+          let tjl = t_raw.unsafe_get(rj + l)
+          c0 -= y_raw.unsafe_get(ri0 + l) * tjl
+          c1 -= y_raw.unsafe_get(ri1 + l) * tjl
+        }
+        let s00 = t_raw.unsafe_get(rj + j0)
+        let (x0, x1) = solve_2x2_inline(
+          t_raw.unsafe_get(ri0 + i0) + s00,
+          t_raw.unsafe_get(ri0 + i0 + 1),
+          t_raw.unsafe_get(ri1 + i0),
+          t_raw.unsafe_get(ri1 + i0 + 1) + s00,
+          c0,
+          c1,
+        )
+        y_raw.unsafe_set(ri0 + j0, x0)
+        y_raw.unsafe_set(ri1 + j0, x1)
+      } else if si == 1 && sj == 2 {
+        let ri = i0 * n
+        let rj0 = j0 * n
+        let rj1 = rj0 + n
+        let mut c0 = f_raw.unsafe_get(ri + j0)
+        let mut c1 = f_raw.unsafe_get(ri + j0 + 1)
+        for k = k_start; k < n; k = k + 1 {
+          let tik = t_raw.unsafe_get(ri + k)
+          let yk = k * n
+          c0 -= tik * y_raw.unsafe_get(yk + j0)
+          c1 -= tik * y_raw.unsafe_get(yk + j0 + 1)
+        }
+        for l = l_start; l < n; l = l + 1 {
+          let yil = y_raw.unsafe_get(ri + l)
+          c0 -= yil * t_raw.unsafe_get(rj0 + l)
+          c1 -= yil * t_raw.unsafe_get(rj1 + l)
+        }
+        let a00 = t_raw.unsafe_get(ri + i0)
+        let (x0, x1) = solve_2x2_inline(
+          a00 + t_raw.unsafe_get(rj0 + j0),
+          t_raw.unsafe_get(rj0 + j0 + 1),
+          t_raw.unsafe_get(rj1 + j0),
+          a00 + t_raw.unsafe_get(rj1 + j0 + 1),
+          c0,
+          c1,
+        )
+        y_raw.unsafe_set(ri + j0, x0)
+        y_raw.unsafe_set(ri + j0 + 1, x1)
+      } else {
+        let ri0 = i0 * n
+        let ri1 = ri0 + n
+        let rj0 = j0 * n
+        let rj1 = rj0 + n
+        let mut c00 = f_raw.unsafe_get(ri0 + j0)
+        let mut c01 = f_raw.unsafe_get(ri0 + j0 + 1)
+        let mut c10 = f_raw.unsafe_get(ri1 + j0)
+        let mut c11 = f_raw.unsafe_get(ri1 + j0 + 1)
+        for k = k_start; k < n; k = k + 1 {
+          let t0k = t_raw.unsafe_get(ri0 + k)
+          let t1k = t_raw.unsafe_get(ri1 + k)
+          let yk = k * n
+          let yk0 = y_raw.unsafe_get(yk + j0)
+          let yk1 = y_raw.unsafe_get(yk + j0 + 1)
+          c00 -= t0k * yk0
+          c01 -= t0k * yk1
+          c10 -= t1k * yk0
+          c11 -= t1k * yk1
+        }
+        for l = l_start; l < n; l = l + 1 {
+          let y0l = y_raw.unsafe_get(ri0 + l)
+          let y1l = y_raw.unsafe_get(ri1 + l)
+          let tj0l = t_raw.unsafe_get(rj0 + l)
+          let tj1l = t_raw.unsafe_get(rj1 + l)
+          c00 -= y0l * tj0l
+          c01 -= y0l * tj1l
+          c10 -= y1l * tj0l
+          c11 -= y1l * tj1l
+        }
+        let a00 = t_raw.unsafe_get(ri0 + i0)
+        let a01 = t_raw.unsafe_get(ri0 + i0 + 1)
+        let a10 = t_raw.unsafe_get(ri1 + i0)
+        let a11 = t_raw.unsafe_get(ri1 + i0 + 1)
+        let b00 = t_raw.unsafe_get(rj0 + j0)
+        let b01 = t_raw.unsafe_get(rj0 + j0 + 1)
+        let b10 = t_raw.unsafe_get(rj1 + j0)
+        let b11 = t_raw.unsafe_get(rj1 + j0 + 1)
+        k4.unsafe_set(0, a00 + b00)
+        k4.unsafe_set(1, a01)
+        k4.unsafe_set(2, b01)
+        k4.unsafe_set(3, 0.0)
+        k4.unsafe_set(4, a10)
+        k4.unsafe_set(5, a11 + b00)
+        k4.unsafe_set(6, 0.0)
+        k4.unsafe_set(7, b01)
+        k4.unsafe_set(8, b10)
+        k4.unsafe_set(9, 0.0)
+        k4.unsafe_set(10, a00 + b11)
+        k4.unsafe_set(11, a01)
+        k4.unsafe_set(12, 0.0)
+        k4.unsafe_set(13, b10)
+        k4.unsafe_set(14, a10)
+        k4.unsafe_set(15, a11 + b11)
+        r4.unsafe_set(0, c00)
+        r4.unsafe_set(1, c10)
+        r4.unsafe_set(2, c01)
+        r4.unsafe_set(3, c11)
+        solve_4x4_inline(k4, r4)
+        y_raw.unsafe_set(ri0 + j0, r4.unsafe_get(0))
+        y_raw.unsafe_set(ri1 + j0, r4.unsafe_get(1))
+        y_raw.unsafe_set(ri0 + j0 + 1, r4.unsafe_get(2))
+        y_raw.unsafe_set(ri1 + j0 + 1, r4.unsafe_get(3))
+      }
+    }
+  }
+  y
+}
+
+///|
+/// Solves the continuous Lyapunov equation `A * X + X * A^T = Q` using a single Real Schur decomposition.
 pub fn solve_lyapunov(
   a : @matrix.Matrix,
   q : @matrix.Matrix,
@@ -680,7 +914,16 @@ pub fn solve_lyapunov(
       "solve_lyapunov: A and Q must be square of equal size",
     )
   }
-  solve_sylvester(a, a.transpose(), q)
+  let n = a.rows()
+  if n == 0 {
+    return @matrix.Matrix::zeros(0, 0)
+  }
+  let dec = schur(a)
+  let z = dec.z
+  let zt = z.transpose()
+  let f = zt.mat_mul(q).mat_mul(z)
+  let y = solve_quasi_lyapunov(dec.t, f)
+  z.mat_mul(y).mat_mul(zt)
 }
 
 ///|
@@ -1141,16 +1384,36 @@ pub fn solve_dare(
   let mut ak = a.copy()
   let mut gk = symmetrize_real(b.mat_mul(solve_matrix(r_sym, bt)))
   let mut hk = q_sym.copy()
-  let eye_n = @matrix.Matrix::identity(n)
   let a0_norm = a.frobenius_norm()
   let mut converged = false
   for _iter = 0; _iter < 60; _iter = _iter + 1 {
-    let w = eye_n.add(gk.mat_mul(hk))
-    let va = solve_matrix(w, ak)
-    let vg = solve_matrix(w, gk)
+    let w = gk.mat_mul(hk)
+    let w_raw = w.raw_data()
+    for i = 0; i < n; i = i + 1 {
+      w_raw.unsafe_set(i * n + i, w_raw.unsafe_get(i * n + i) + 1.0)
+    }
+    // Factor W ONCE and solve both W * Va = Ak and W * Vg = Gk via lu_solve_multi_raw
+    let (w_lu, w_perm, _) = lu_factor_raw(w)
+    let va = @matrix.Matrix::zeros(n, n)
+    let vg = @matrix.Matrix::zeros(n, n)
+    let va_raw = va.raw_data()
+    let vg_raw = vg.raw_data()
+    let ak_raw = ak.raw_data()
+    let gk_raw = gk.raw_data()
+    for i = 0; i < n; i = i + 1 {
+      let src = w_perm.unsafe_get(i) * n
+      let dst = i * n
+      for j = 0; j < n; j = j + 1 {
+        va_raw.unsafe_set(dst + j, ak_raw.unsafe_get(src + j))
+        vg_raw.unsafe_set(dst + j, gk_raw.unsafe_get(src + j))
+      }
+    }
+    lu_solve_multi_raw(w_lu, w_perm, n, va_raw, n)
+    lu_solve_multi_raw(w_lu, w_perm, n, vg_raw, n)
+    let akt = ak.transpose()
     let ak_next = ak.mat_mul(va)
-    let gk_next = symmetrize_real(gk.add(ak.mat_mul(vg).mat_mul(ak.transpose())))
-    let hk_next = symmetrize_real(hk.add(ak.transpose().mat_mul(hk).mat_mul(va)))
+    let gk_next = symmetrize_real(gk.add(ak.mat_mul(vg).mat_mul(akt)))
+    let hk_next = symmetrize_real(hk.add(akt.mat_mul(hk).mat_mul(va)))
     let diff = hk_next.sub(hk).frobenius_norm()
     let h_norm = hk_next.frobenius_norm()
     ak = ak_next
@@ -1163,13 +1426,15 @@ pub fn solve_dare(
   }
   if !converged {
     // Check if residual is already tiny despite A_k scale
-    let s_mat = r_sym.add(bt.mat_mul(hk).mat_mul(b))
-    let k_gain = solve_matrix(s_mat, bt.mat_mul(hk).mat_mul(a))
+    let pa = hk.mat_mul(a)
+    let pb = hk.mat_mul(b)
+    let s_mat = r_sym.add(bt.mat_mul(pb))
+    let bt_pa = bt.mat_mul(pa)
+    let k_gain = solve_matrix(s_mat, bt_pa)
     let res = at
-      .mat_mul(hk)
-      .mat_mul(a)
+      .mat_mul(pa)
       .sub(hk)
-      .sub(at.mat_mul(hk).mat_mul(b).mat_mul(k_gain))
+      .sub(bt_pa.transpose().mat_mul(k_gain))
       .add(q_sym)
     if res.frobenius_norm() > 1.0e-8 * (1.0 + q_sym.frobenius_norm() + hk.frobenius_norm()) {
       raise @numeric.NonConvergence(
@@ -1177,17 +1442,19 @@ pub fn solve_dare(
       )
     }
   }
-  // Discrete Kleinman-Newton polishing (up to 2 steps)
+  // Discrete Kleinman-Newton polishing (up to 2 steps), reusing pa = P * A and pb = P * B
   let mut p = hk
   let q_norm = q_sym.frobenius_norm()
   for _polish = 0; _polish < 2; _polish = _polish + 1 {
-    let s_mat = symmetrize_real(r_sym.add(bt.mat_mul(p).mat_mul(b)))
-    let k_gain = solve_matrix(s_mat, bt.mat_mul(p).mat_mul(a))
+    let pa = p.mat_mul(a)
+    let pb = p.mat_mul(b)
+    let s_mat = symmetrize_real(r_sym.add(bt.mat_mul(pb)))
+    let bt_pa = bt.mat_mul(pa)
+    let k_gain = solve_matrix(s_mat, bt_pa)
     let res = at
-      .mat_mul(p)
-      .mat_mul(a)
+      .mat_mul(pa)
       .sub(p)
-      .sub(at.mat_mul(p).mat_mul(b).mat_mul(k_gain))
+      .sub(bt_pa.transpose().mat_mul(k_gain))
       .add(q_sym)
     let res_norm = res.frobenius_norm()
     if res_norm <= 1.0e-13 * (1.0 + q_norm + p.frobenius_norm()) {
@@ -1196,13 +1463,15 @@ pub fn solve_dare(
     let a_cl = a.sub(b.mat_mul(k_gain))
     let dp = solve_discrete_lyapunov(a_cl.transpose(), res)
     let p_new = symmetrize_real(p.add(dp))
-    let s_new = symmetrize_real(r_sym.add(bt.mat_mul(p_new).mat_mul(b)))
-    let k_new = solve_matrix(s_new, bt.mat_mul(p_new).mat_mul(a))
+    let pa_new = p_new.mat_mul(a)
+    let pb_new = p_new.mat_mul(b)
+    let s_new = symmetrize_real(r_sym.add(bt.mat_mul(pb_new)))
+    let bt_pa_new = bt.mat_mul(pa_new)
+    let k_new = solve_matrix(s_new, bt_pa_new)
     let res_new = at
-      .mat_mul(p_new)
-      .mat_mul(a)
+      .mat_mul(pa_new)
       .sub(p_new)
-      .sub(at.mat_mul(p_new).mat_mul(b).mat_mul(k_new))
+      .sub(bt_pa_new.transpose().mat_mul(k_new))
       .add(q_sym)
     if res_new.frobenius_norm() < res_norm {
       p = p_new

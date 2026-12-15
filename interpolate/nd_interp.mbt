@@ -195,6 +195,61 @@ fn contract_cubic(
 }
 
 ///|
+/// Iterative multilinear folding for `ndim >= 4` using reusable scratch buffers:
+/// folds axis `ndim - 1` during corner loads, then folds axes `ndim - 2 .. 0` sequentially
+/// in `2^D - 1` FMAs instead of `D * 2^D` weight multiplications.
+fn eval_linear_nd_fold(
+  grids : Array[Array[Double]],
+  vals : FixedArray[Double],
+  strides : Array[Int],
+  point : Array[Double],
+  ndim : Int,
+  fracs : FixedArray[Double],
+  offs : FixedArray[Int],
+  fold_buf : FixedArray[Double],
+) -> Double {
+  let mut base_off = 0
+  for d = 0; d < ndim; d = d + 1 {
+    let g = grids.unsafe_get(d)
+    let x = point.unsafe_get(d)
+    let idx = find_grid_interval(g, x)
+    base_off += idx * strides.unsafe_get(d)
+    let x0 = g.unsafe_get(idx)
+    fracs.unsafe_set(d, (x - x0) / (g.unsafe_get(idx + 1) - x0))
+  }
+  // Build 2^(ndim-1) base offsets with bit b corresponding to axis (ndim - 2 - b)
+  offs.unsafe_set(0, base_off)
+  let mut step = 1
+  for b = 0; b < ndim - 1; b = b + 1 {
+    let st = strides.unsafe_get(ndim - 2 - b)
+    for m = 0; m < step; m = m + 1 {
+      offs.unsafe_set(m + step, offs.unsafe_get(m) + st)
+    }
+    step = step << 1
+  }
+  // Load corners and fold last axis (stride == 1) in one pass
+  let half = step
+  let t_last = fracs.unsafe_get(ndim - 1)
+  for m = 0; m < half; m = m + 1 {
+    let off = offs.unsafe_get(m)
+    let v0 = vals.unsafe_get(off)
+    fold_buf.unsafe_set(m, v0 + t_last * (vals.unsafe_get(off + 1) - v0))
+  }
+  // Iteratively fold axes ndim - 2 down to 0
+  let mut cur_len = half >> 1
+  for d = ndim - 2; d >= 0; d = d - 1 {
+    let td = fracs.unsafe_get(d)
+    for i = 0; i < cur_len; i = i + 1 {
+      let a = fold_buf.unsafe_get(i << 1)
+      let b = fold_buf.unsafe_get((i << 1) + 1)
+      fold_buf.unsafe_set(i, a + td * (b - a))
+    }
+    cur_len = cur_len >> 1
+  }
+  fold_buf.unsafe_get(0)
+}
+
+///|
 /// Evaluates the N-dimensional interpolator at a single query `point` of length `D`.
 pub fn RegularGridInterpolator::eval(
   self : RegularGridInterpolator,
@@ -275,34 +330,20 @@ pub fn RegularGridInterpolator::eval(
         let c1 = c10 + t1 * (c11 - c10)
         c0 + t0 * (c1 - c0)
       } else {
-        let idxs = FixedArray::make(ndim, 0)
+        let half = 1 << (ndim - 1)
         let fracs = FixedArray::make(ndim, 0.0)
-        for d = 0; d < ndim; d = d + 1 {
-          let g = self.grids[d]
-          let idx = find_grid_interval(g, point[d])
-          idxs.unsafe_set(d, idx)
-          fracs.unsafe_set(d, (point[d] - g[idx]) / (g[idx + 1] - g[idx]))
-        }
-        // Sum over 2^D corners of the enclosing hypercube
-        let n_corners = 1 << ndim
-        let mut acc = 0.0
-        for mask = 0; mask < n_corners; mask = mask + 1 {
-          let mut w = 1.0
-          let mut off = 0
-          for d = 0; d < ndim; d = d + 1 {
-            let bit = (mask >> d) & 1
-            let t = fracs.unsafe_get(d)
-            if bit == 0 {
-              w *= 1.0 - t
-              off += idxs.unsafe_get(d) * self.strides[d]
-            } else {
-              w *= t
-              off += (idxs.unsafe_get(d) + 1) * self.strides[d]
-            }
-          }
-          acc += w * vals.unsafe_get(off)
-        }
-        acc
+        let offs = FixedArray::make(half, 0)
+        let fold_buf = FixedArray::make(half, 0.0)
+        eval_linear_nd_fold(
+          self.grids,
+          vals,
+          self.strides,
+          point,
+          ndim,
+          fracs,
+          offs,
+          fold_buf,
+        )
       }
     Cubic =>
       if ndim == 1 {
@@ -417,14 +458,117 @@ pub fn RegularGridInterpolator::eval(
 }
 
 ///|
-/// Batch evaluation at an array of query points.
+/// Batch evaluation at an array of query points with preallocated output and hoisted scratch buffers.
 pub fn RegularGridInterpolator::eval_batch(
   self : RegularGridInterpolator,
   points : Array[Array[Double]],
 ) -> Array[Double] raise @numeric.NumericError {
-  let out : Array[Double] = []
-  for p in points {
-    out.push(self.eval(p))
+  let nq = points.length()
+  let out = Array::make(nq, 0.0)
+  let ndim = self.grids.length()
+  if ndim < 4 {
+    for q = 0; q < nq; q = q + 1 {
+      out.unsafe_set(q, self.eval(points.unsafe_get(q)))
+    }
+    return out
+  }
+  let vals = self.values
+  match self.kind {
+    Linear => {
+      let half = 1 << (ndim - 1)
+      let fracs = FixedArray::make(ndim, 0.0)
+      let offs = FixedArray::make(half, 0)
+      let fold_buf = FixedArray::make(half, 0.0)
+      for q = 0; q < nq; q = q + 1 {
+        let point = points.unsafe_get(q)
+        if point.length() != ndim {
+          raise @numeric.InvalidDimension(
+            "RegularGridInterpolator::eval: point dimension mismatch",
+          )
+        }
+        let mut oob = false
+        for d = 0; d < ndim; d = d + 1 {
+          let g = self.grids.unsafe_get(d)
+          let x = point.unsafe_get(d)
+          if x < g.unsafe_get(0) || x > g.unsafe_get(g.length() - 1) {
+            if self.bounds_error {
+              raise @numeric.OutOfRange(
+                "RegularGridInterpolator::eval: point out of grid bounds",
+              )
+            } else {
+              oob = true
+              break
+            }
+          }
+        }
+        if oob {
+          out.unsafe_set(q, self.fill_value)
+        } else {
+          out.unsafe_set(
+            q,
+            eval_linear_nd_fold(
+              self.grids,
+              vals,
+              self.strides,
+              point,
+              ndim,
+              fracs,
+              offs,
+              fold_buf,
+            ),
+          )
+        }
+      }
+    }
+    Cubic => {
+      let starts = FixedArray::make(ndim, 0)
+      let wins = FixedArray::make(ndim, 0)
+      let weights = FixedArray::make(ndim * 4, 0.0)
+      for q = 0; q < nq; q = q + 1 {
+        let point = points.unsafe_get(q)
+        if point.length() != ndim {
+          raise @numeric.InvalidDimension(
+            "RegularGridInterpolator::eval: point dimension mismatch",
+          )
+        }
+        let mut oob = false
+        for d = 0; d < ndim; d = d + 1 {
+          let g = self.grids.unsafe_get(d)
+          let x = point.unsafe_get(d)
+          if x < g.unsafe_get(0) || x > g.unsafe_get(g.length() - 1) {
+            if self.bounds_error {
+              raise @numeric.OutOfRange(
+                "RegularGridInterpolator::eval: point out of grid bounds",
+              )
+            } else {
+              oob = true
+              break
+            }
+          }
+        }
+        if oob {
+          out.unsafe_set(q, self.fill_value)
+        } else {
+          for d = 0; d < ndim; d = d + 1 {
+            let (st, wn, w0, w1, w2, w3) = lagrange_stencil_weights(
+              self.grids.unsafe_get(d),
+              point.unsafe_get(d),
+            )
+            starts.unsafe_set(d, st)
+            wins.unsafe_set(d, wn)
+            let woff = d * 4
+            weights.unsafe_set(woff, w0)
+            weights.unsafe_set(woff + 1, w1)
+            weights.unsafe_set(woff + 2, w2)
+            weights.unsafe_set(woff + 3, w3)
+          }
+          out.unsafe_set(
+            q,
+            contract_cubic(vals, self.strides, starts, wins, weights, 0, ndim, 0),
+          )
+        }
+      }
+    }
   }
   out
 }

@@ -268,6 +268,7 @@ pub fn eigsh(
   // Flat contiguous basis storage: q_buf[j*n .. (j+1)*n] for j = 0..m_sub
   let q_buf = FixedArray::make((m_sub + 1) * n, 0.0)
   let q_tmp = FixedArray::make(keep * n, 0.0)
+  let c_rot = FixedArray::make(keep * m_sub, 0.0)
   let w = FixedArray::make(n, 0.0)
   let lu_work = FixedArray::make(n, 0.0)
   let h_mat = @matrix.Matrix::zeros(m_sub, m_sub)
@@ -379,51 +380,33 @@ pub fn eigsh(
     }
     let done = max_rel_res <= tol || m_act >= n || op_scale == 0.0 || restart + 1 >= max_iter
     if done {
-      // Reconstruct the k Ritz vectors ONLY on final exit
+      // Reconstruct the k Ritz vectors ONLY on final exit via fast GEMM
       for idx_pos = 0; idx_pos < k; idx_pos = idx_pos + 1 {
         let c = chosen.unsafe_get(idx_pos)
         best_vals.unsafe_set(idx_pos, eig.eigenvalues.unsafe_get(c))
-        let dst_off = idx_pos * n
-        for i = 0; i < n; i = i + 1 {
-          best_vecs.unsafe_set(dst_off + i, 0.0)
-        }
+        let row_off = idx_pos * m_act
         for j = 0; j < m_act; j = j + 1 {
-          let coeff = eig.eigenvectors.unsafe_get(j, c)
-          let q_off = j * n
-          for i = 0; i < n; i = i + 1 {
-            best_vecs.unsafe_set(
-              dst_off + i,
-              best_vecs.unsafe_get(dst_off + i) + coeff * q_buf.unsafe_get(q_off + i),
-            )
-          }
+          c_rot.unsafe_set(row_off + j, eig.eigenvectors.unsafe_get(j, c))
         }
       }
+      @matrix.dgemm_raw(k, n, m_act, 1.0, c_rot, q_buf, 0.0, best_vecs)
       if max_rel_res <= tol || m_act >= n || op_scale == 0.0 {
         converged = true
       }
       break
     }
-    // Wu-Simon Thick Restart: rotate top `p_keep` Ritz vectors into q_buf[0..p_keep-1],
+    // Wu-Simon Thick Restart: rotate top `p_keep` Ritz vectors into q_buf[0..p_keep-1] via GEMM,
     // place normalized residual vector at q_buf[p_keep], and set arrowhead H_new directly!
     let p_keep = @cmp.minimum(keep, m_act - 1)
     let keep_idx = select_eigh_indices(eig.eigenvalues, p_keep, eff_which)
     for r = 0; r < p_keep; r = r + 1 {
       let c = keep_idx.unsafe_get(r)
-      let dst_off = r * n
-      for i = 0; i < n; i = i + 1 {
-        q_tmp.unsafe_set(dst_off + i, 0.0)
-      }
+      let row_off = r * m_act
       for j = 0; j < m_act; j = j + 1 {
-        let coeff = eig.eigenvectors.unsafe_get(j, c)
-        let q_off = j * n
-        for i = 0; i < n; i = i + 1 {
-          q_tmp.unsafe_set(
-            dst_off + i,
-            q_tmp.unsafe_get(dst_off + i) + coeff * q_buf.unsafe_get(q_off + i),
-          )
-        }
+        c_rot.unsafe_set(row_off + j, eig.eigenvectors.unsafe_get(j, c))
       }
     }
+    @matrix.dgemm_raw(p_keep, n, m_act, 1.0, c_rot, q_buf, 0.0, q_tmp)
     // Copy rotated Ritz vectors back into q_buf[0..p_keep-1]
     let copy_len = p_keep * n
     for i = 0; i < copy_len; i = i + 1 {
@@ -556,6 +539,8 @@ pub fn svds(
   let v_buf = FixedArray::make((m_sub + 1) * n, 0.0)
   let u_tmp = FixedArray::make(keep * m, 0.0)
   let v_tmp = FixedArray::make(keep * n, 0.0)
+  let c_u = FixedArray::make(keep * m_sub, 0.0)
+  let c_v = FixedArray::make(keep * m_sub, 0.0)
   let w_u = FixedArray::make(m, 0.0)
   let w_v = FixedArray::make(n, 0.0)
   let b_proj = @matrix.Matrix::zeros(m_sub, m_sub)
@@ -692,31 +677,18 @@ pub fn svds(
     if done {
       for r = 0; r < k; r = r + 1 {
         best_s.unsafe_set(r, svd_b.s.unsafe_get(r))
-        for p = 0; p < m; p = p + 1 {
-          w_u.unsafe_set(p, 0.0)
-        }
+        let row_off = r * m_act
         for i = 0; i < m_act; i = i + 1 {
-          let c = svd_b.u.unsafe_get(i, r)
-          let u_off = i * m
-          for p = 0; p < m; p = p + 1 {
-            w_u.unsafe_set(p, w_u.unsafe_get(p) + c * u_buf.unsafe_get(u_off + p))
-          }
+          c_u.unsafe_set(row_off + i, svd_b.u.unsafe_get(i, r))
+          c_v.unsafe_set(row_off + i, svd_b.vt.unsafe_get(r, i))
         }
+      }
+      @matrix.dgemm_raw(k, m, m_act, 1.0, c_u, u_buf, 0.0, u_tmp)
+      @matrix.dgemm_raw(k, n, m_act, 1.0, c_v, v_buf, 0.0, vt_mat.raw_data())
+      for r = 0; r < k; r = r + 1 {
+        let u_off = r * m
         for p = 0; p < m; p = p + 1 {
-          u_mat.unsafe_set(p, r, w_u.unsafe_get(p))
-        }
-        for p = 0; p < n; p = p + 1 {
-          w_v.unsafe_set(p, 0.0)
-        }
-        for j = 0; j < m_act; j = j + 1 {
-          let c = svd_b.vt.unsafe_get(r, j)
-          let v_off = j * n
-          for p = 0; p < n; p = p + 1 {
-            w_v.unsafe_set(p, w_v.unsafe_get(p) + c * v_buf.unsafe_get(v_off + p))
-          }
-        }
-        for p = 0; p < n; p = p + 1 {
-          vt_mat.unsafe_set(r, p, w_v.unsafe_get(p))
+          u_mat.unsafe_set(p, r, u_tmp.unsafe_get(u_off + p))
         }
       }
       if max_rel_res <= tol || m_act >= min_dim || a_scale == 0.0 {
@@ -724,33 +696,18 @@ pub fn svds(
       }
       break
     }
-    // Baglama-Reichel Thick Restart: rotate top p_keep left/right singular vectors
+    // Baglama-Reichel Thick Restart: rotate top p_keep left/right singular vectors via GEMM
     // and augment B with exact residual couplings B[r, p_keep] = f_norm * P[m_act-1, r]
     let p_keep = @cmp.minimum(keep, m_act - 1)
     for r = 0; r < p_keep; r = r + 1 {
-      let u_dst = r * m
-      for p = 0; p < m; p = p + 1 {
-        u_tmp.unsafe_set(u_dst + p, 0.0)
-      }
+      let row_off = r * m_act
       for i = 0; i < m_act; i = i + 1 {
-        let c = svd_b.u.unsafe_get(i, r)
-        let u_off = i * m
-        for p = 0; p < m; p = p + 1 {
-          u_tmp.unsafe_set(u_dst + p, u_tmp.unsafe_get(u_dst + p) + c * u_buf.unsafe_get(u_off + p))
-        }
-      }
-      let v_dst = r * n
-      for p = 0; p < n; p = p + 1 {
-        v_tmp.unsafe_set(v_dst + p, 0.0)
-      }
-      for j = 0; j < m_act; j = j + 1 {
-        let c = svd_b.vt.unsafe_get(r, j)
-        let v_off = j * n
-        for p = 0; p < n; p = p + 1 {
-          v_tmp.unsafe_set(v_dst + p, v_tmp.unsafe_get(v_dst + p) + c * v_buf.unsafe_get(v_off + p))
-        }
+        c_u.unsafe_set(row_off + i, svd_b.u.unsafe_get(i, r))
+        c_v.unsafe_set(row_off + i, svd_b.vt.unsafe_get(r, i))
       }
     }
+    @matrix.dgemm_raw(p_keep, m, m_act, 1.0, c_u, u_buf, 0.0, u_tmp)
+    @matrix.dgemm_raw(p_keep, n, m_act, 1.0, c_v, v_buf, 0.0, v_tmp)
     for i = 0; i < p_keep * m; i = i + 1 {
       u_buf.unsafe_set(i, u_tmp.unsafe_get(i))
     }

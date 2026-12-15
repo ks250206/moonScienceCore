@@ -160,12 +160,19 @@ pub fn interp1d_linear_array(
     raise @numeric.InvalidDimension("interp1d_linear_array: xs and ys length mismatch")
   }
   validate_sorted_xs(xs)
-  Array::makei(queries.length(), fn(k) {
-    let x = queries[k]
-    let i = find_interval(xs, x)
-    let t = (x - xs[i]) / (xs[i + 1] - xs[i])
-    ys[i] + t * (ys[i + 1] - ys[i])
-  })
+  let qlen = queries.length()
+  let out = Array::make(qlen, 0.0)
+  let mut prev = 0
+  for k = 0; k < qlen; k = k + 1 {
+    let x = queries.unsafe_get(k)
+    let i = find_interval_hint(xs, x, prev)
+    prev = i
+    let x0 = xs.unsafe_get(i)
+    let t = (x - x0) / (xs.unsafe_get(i + 1) - x0)
+    let y0 = ys.unsafe_get(i)
+    out.unsafe_set(k, y0 + t * (ys.unsafe_get(i + 1) - y0))
+  }
+  out
 }
 
 ///|

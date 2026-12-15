@@ -215,77 +215,185 @@ pub fn rfft3(
       }
     }
   }
-  // Pass 2: 1D complex FFT along y-axis
+  // Pass 2: 1D complex FFT along y-axis (direct 1-pencil for small slabs, tiled for large)
   let plan_y : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
-  let y_re = FixedArray::make(ny, 0.0)
-  let y_im = FixedArray::make(ny, 0.0)
-  for x = 0; x < nx; x = x + 1 {
-    let x_off = x * nyz
-    for kz = 0; kz < nz_out; kz = kz + 1 {
-      match plan_y {
-        Some(p) => {
-          let br = p.bitrev
-          for y = 0; y < ny; y = y + 1 {
-            let idx = x_off + y * nz_out + kz
-            let j = br.unsafe_get(y)
-            y_re.unsafe_set(j, re.unsafe_get(idx))
-            y_im.unsafe_set(j, im.unsafe_get(idx))
+  if nyz < 512 {
+    let y_re = FixedArray::make(ny, 0.0)
+    let y_im = FixedArray::make(ny, 0.0)
+    for x = 0; x < nx; x = x + 1 {
+      let x_off = x * nyz
+      for kz = 0; kz < nz_out; kz = kz + 1 {
+        let base0 = x_off + kz
+        match plan_y {
+          Some(p) => {
+            let br = p.bitrev
+            for y = 0; y < ny; y = y + 1 {
+              let idx = base0 + y * nz_out
+              let j = br.unsafe_get(y)
+              y_re.unsafe_set(j, re.unsafe_get(idx))
+              y_im.unsafe_set(j, im.unsafe_get(idx))
+            }
+            p.exec_bitrev_split_fwd(y_re, y_im)
           }
-          p.exec_bitrev_split_fwd(y_re, y_im)
+          None => {
+            for y = 0; y < ny; y = y + 1 {
+              let idx = base0 + y * nz_out
+              y_re.unsafe_set(y, re.unsafe_get(idx))
+              y_im.unsafe_set(y, im.unsafe_get(idx))
+            }
+            fft_split_general(y_re, y_im, ny, false)
+          }
         }
-        None => {
-          for y = 0; y < ny; y = y + 1 {
-            let idx = x_off + y * nz_out + kz
-            y_re.unsafe_set(y, re.unsafe_get(idx))
-            y_im.unsafe_set(y, im.unsafe_get(idx))
-          }
-          fft_split_general(y_re, y_im, ny, false)
+        for y = 0; y < ny; y = y + 1 {
+          let idx = base0 + y * nz_out
+          re.unsafe_set(idx, y_re.unsafe_get(y))
+          im.unsafe_set(idx, y_im.unsafe_get(y))
         }
       }
-      for y = 0; y < ny; y = y + 1 {
-        let idx = x_off + y * nz_out + kz
-        re.unsafe_set(idx, y_re.unsafe_get(y))
-        im.unsafe_set(idx, y_im.unsafe_get(y))
+    }
+  } else {
+    let y_tile = if ny <= 128 { 16 } else { 8 }
+    let y_buf_re = FixedArray::makei(y_tile, fn(_) { FixedArray::make(ny, 0.0) })
+    let y_buf_im = FixedArray::makei(y_tile, fn(_) { FixedArray::make(ny, 0.0) })
+    for x = 0; x < nx; x = x + 1 {
+      let x_off = x * nyz
+      let mut kz0 = 0
+      while kz0 < nz_out {
+        let b = if kz0 + y_tile < nz_out { y_tile } else { nz_out - kz0 }
+        match plan_y {
+          Some(p) => {
+            let br = p.bitrev
+            for y = 0; y < ny; y = y + 1 {
+              let base = x_off + y * nz_out + kz0
+              let j = br.unsafe_get(y)
+              for t = 0; t < b; t = t + 1 {
+                y_buf_re.unsafe_get(t).unsafe_set(j, re.unsafe_get(base + t))
+                y_buf_im.unsafe_get(t).unsafe_set(j, im.unsafe_get(base + t))
+              }
+            }
+            for t = 0; t < b; t = t + 1 {
+              p.exec_bitrev_split_fwd(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t))
+            }
+          }
+          None => {
+            for y = 0; y < ny; y = y + 1 {
+              let base = x_off + y * nz_out + kz0
+              for t = 0; t < b; t = t + 1 {
+                y_buf_re.unsafe_get(t).unsafe_set(y, re.unsafe_get(base + t))
+                y_buf_im.unsafe_get(t).unsafe_set(y, im.unsafe_get(base + t))
+              }
+            }
+            for t = 0; t < b; t = t + 1 {
+              fft_split_general(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t), ny, false)
+            }
+          }
+        }
+        for y = 0; y < ny; y = y + 1 {
+          let base = x_off + y * nz_out + kz0
+          for t = 0; t < b; t = t + 1 {
+            re.unsafe_set(base + t, y_buf_re.unsafe_get(t).unsafe_get(y))
+            im.unsafe_set(base + t, y_buf_im.unsafe_get(t).unsafe_get(y))
+          }
+        }
+        kz0 += b
       }
     }
   }
   // Pass 3: 1D complex FFT along x-axis + pack output
   let plan_x : FftPlan? = if is_pow2(nx) { Some(get_cached_plan(nx)) } else { None }
-  let x_re = FixedArray::make(nx, 0.0)
-  let x_im = FixedArray::make(nx, 0.0)
   let out = Array::makei(nx, fn(_) {
     Array::makei(ny, fn(_) { Array::make(nz_out, @complex.Complex::zero()) })
   })
-  for y = 0; y < ny; y = y + 1 {
-    let y_off = y * nz_out
-    for kz = 0; kz < nz_out; kz = kz + 1 {
-      let yz = y_off + kz
+  if nyz < 512 {
+    let x_re = FixedArray::make(nx, 0.0)
+    let x_im = FixedArray::make(nx, 0.0)
+    for y = 0; y < ny; y = y + 1 {
+      let y_off = y * nz_out
+      for kz = 0; kz < nz_out; kz = kz + 1 {
+        let yz = y_off + kz
+        match plan_x {
+          Some(p) => {
+            let br = p.bitrev
+            for x = 0; x < nx; x = x + 1 {
+              let idx = x * nyz + yz
+              let j = br.unsafe_get(x)
+              x_re.unsafe_set(j, re.unsafe_get(idx))
+              x_im.unsafe_set(j, im.unsafe_get(idx))
+            }
+            p.exec_bitrev_split_fwd(x_re, x_im)
+          }
+          None => {
+            for x = 0; x < nx; x = x + 1 {
+              let idx = x * nyz + yz
+              x_re.unsafe_set(x, re.unsafe_get(idx))
+              x_im.unsafe_set(x, im.unsafe_get(idx))
+            }
+            fft_split_general(x_re, x_im, nx, false)
+          }
+        }
+        for x = 0; x < nx; x = x + 1 {
+          out.unsafe_get(x).unsafe_get(y).unsafe_set(
+            kz,
+            @complex.Complex::new(x_re.unsafe_get(x), x_im.unsafe_get(x)),
+          )
+        }
+      }
+    }
+  } else {
+    let x_tile = if nx <= 128 { 16 } else { 8 }
+    let x_buf_re = FixedArray::makei(x_tile, fn(_) { FixedArray::make(nx, 0.0) })
+    let x_buf_im = FixedArray::makei(x_tile, fn(_) { FixedArray::make(nx, 0.0) })
+    let y_idx = FixedArray::make(x_tile, 0)
+    let kz_idx = FixedArray::make(x_tile, 0)
+    let mut yz0 = 0
+    while yz0 < nyz {
+      let b = if yz0 + x_tile < nyz { x_tile } else { nyz - yz0 }
+      for t = 0; t < b; t = t + 1 {
+        let yz = yz0 + t
+        y_idx.unsafe_set(t, yz / nz_out)
+        kz_idx.unsafe_set(t, yz % nz_out)
+      }
       match plan_x {
         Some(p) => {
           let br = p.bitrev
           for x = 0; x < nx; x = x + 1 {
-            let idx = x * nyz + yz
+            let base = x * nyz + yz0
             let j = br.unsafe_get(x)
-            x_re.unsafe_set(j, re.unsafe_get(idx))
-            x_im.unsafe_set(j, im.unsafe_get(idx))
+            for t = 0; t < b; t = t + 1 {
+              x_buf_re.unsafe_get(t).unsafe_set(j, re.unsafe_get(base + t))
+              x_buf_im.unsafe_get(t).unsafe_set(j, im.unsafe_get(base + t))
+            }
           }
-          p.exec_bitrev_split_fwd(x_re, x_im)
+          for t = 0; t < b; t = t + 1 {
+            p.exec_bitrev_split_fwd(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t))
+          }
         }
         None => {
           for x = 0; x < nx; x = x + 1 {
-            let idx = x * nyz + yz
-            x_re.unsafe_set(x, re.unsafe_get(idx))
-            x_im.unsafe_set(x, im.unsafe_get(idx))
+            let base = x * nyz + yz0
+            for t = 0; t < b; t = t + 1 {
+              x_buf_re.unsafe_get(t).unsafe_set(x, re.unsafe_get(base + t))
+              x_buf_im.unsafe_get(t).unsafe_set(x, im.unsafe_get(base + t))
+            }
           }
-          fft_split_general(x_re, x_im, nx, false)
+          for t = 0; t < b; t = t + 1 {
+            fft_split_general(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t), nx, false)
+          }
         }
       }
       for x = 0; x < nx; x = x + 1 {
-        out.unsafe_get(x).unsafe_get(y).unsafe_set(
-          kz,
-          @complex.Complex::new(x_re.unsafe_get(x), x_im.unsafe_get(x)),
-        )
+        let out_x = out.unsafe_get(x)
+        for t = 0; t < b; t = t + 1 {
+          out_x.unsafe_get(y_idx.unsafe_get(t)).unsafe_set(
+            kz_idx.unsafe_get(t),
+            @complex.Complex::new(
+              x_buf_re.unsafe_get(t).unsafe_get(x),
+              x_buf_im.unsafe_get(t).unsafe_get(x),
+            ),
+          )
+        }
       }
+      yz0 += b
     }
   }
   out
@@ -343,14 +451,12 @@ pub fn irfft3(
       }
     }
   }
-  // Pass 1: 1D complex IFFT along x-axis (unscaled)
+  // Pass 1: 1D complex IFFT along x-axis (direct 1-pencil for small slabs, tiled for large)
   let plan_x : FftPlan? = if is_pow2(nx) { Some(get_cached_plan(nx)) } else { None }
-  let x_re = FixedArray::make(nx, 0.0)
-  let x_im = FixedArray::make(nx, 0.0)
-  for y = 0; y < ny; y = y + 1 {
-    let y_off = y * m_z
-    for kz = 0; kz < m_z; kz = kz + 1 {
-      let yz = y_off + kz
+  if nyz < 512 {
+    let x_re = FixedArray::make(nx, 0.0)
+    let x_im = FixedArray::make(nx, 0.0)
+    for yz = 0; yz < nyz; yz = yz + 1 {
       match plan_x {
         Some(p) => {
           let br = p.bitrev
@@ -377,39 +483,133 @@ pub fn irfft3(
         im.unsafe_set(idx, x_im.unsafe_get(x))
       }
     }
+  } else {
+    let x_tile = if nx <= 128 { 16 } else { 8 }
+    let x_buf_re = FixedArray::makei(x_tile, fn(_) { FixedArray::make(nx, 0.0) })
+    let x_buf_im = FixedArray::makei(x_tile, fn(_) { FixedArray::make(nx, 0.0) })
+    let mut yz0 = 0
+    while yz0 < nyz {
+      let b = if yz0 + x_tile < nyz { x_tile } else { nyz - yz0 }
+      match plan_x {
+        Some(p) => {
+          let br = p.bitrev
+          for x = 0; x < nx; x = x + 1 {
+            let base = x * nyz + yz0
+            let j = br.unsafe_get(x)
+            for t = 0; t < b; t = t + 1 {
+              x_buf_re.unsafe_get(t).unsafe_set(j, re.unsafe_get(base + t))
+              x_buf_im.unsafe_get(t).unsafe_set(j, im.unsafe_get(base + t))
+            }
+          }
+          for t = 0; t < b; t = t + 1 {
+            p.exec_bitrev_split_inv(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t))
+          }
+        }
+        None => {
+          for x = 0; x < nx; x = x + 1 {
+            let base = x * nyz + yz0
+            for t = 0; t < b; t = t + 1 {
+              x_buf_re.unsafe_get(t).unsafe_set(x, re.unsafe_get(base + t))
+              x_buf_im.unsafe_get(t).unsafe_set(x, im.unsafe_get(base + t))
+            }
+          }
+          for t = 0; t < b; t = t + 1 {
+            fft_split_general(x_buf_re.unsafe_get(t), x_buf_im.unsafe_get(t), nx, true)
+          }
+        }
+      }
+      for x = 0; x < nx; x = x + 1 {
+        let base = x * nyz + yz0
+        for t = 0; t < b; t = t + 1 {
+          re.unsafe_set(base + t, x_buf_re.unsafe_get(t).unsafe_get(x))
+          im.unsafe_set(base + t, x_buf_im.unsafe_get(t).unsafe_get(x))
+        }
+      }
+      yz0 += b
+    }
   }
   // Pass 2: 1D complex IFFT along y-axis (scaled by 1 / (nx * ny))
   let plan_y : FftPlan? = if is_pow2(ny) { Some(get_cached_plan(ny)) } else { None }
-  let y_re = FixedArray::make(ny, 0.0)
-  let y_im = FixedArray::make(ny, 0.0)
   let inv_xy = 1.0 / (nx * ny).to_double()
-  for x = 0; x < nx; x = x + 1 {
-    let x_off = x * nyz
-    for kz = 0; kz < m_z; kz = kz + 1 {
-      match plan_y {
-        Some(p) => {
-          let br = p.bitrev
-          for y = 0; y < ny; y = y + 1 {
-            let idx = x_off + y * m_z + kz
-            let j = br.unsafe_get(y)
-            y_re.unsafe_set(j, re.unsafe_get(idx))
-            y_im.unsafe_set(j, im.unsafe_get(idx))
+  if nyz < 512 {
+    let y_re = FixedArray::make(ny, 0.0)
+    let y_im = FixedArray::make(ny, 0.0)
+    for x = 0; x < nx; x = x + 1 {
+      let x_off = x * nyz
+      for kz = 0; kz < m_z; kz = kz + 1 {
+        let base0 = x_off + kz
+        match plan_y {
+          Some(p) => {
+            let br = p.bitrev
+            for y = 0; y < ny; y = y + 1 {
+              let idx = base0 + y * m_z
+              let j = br.unsafe_get(y)
+              y_re.unsafe_set(j, re.unsafe_get(idx))
+              y_im.unsafe_set(j, im.unsafe_get(idx))
+            }
+            p.exec_bitrev_split_inv(y_re, y_im)
           }
-          p.exec_bitrev_split_inv(y_re, y_im)
+          None => {
+            for y = 0; y < ny; y = y + 1 {
+              let idx = base0 + y * m_z
+              y_re.unsafe_set(y, re.unsafe_get(idx))
+              y_im.unsafe_set(y, im.unsafe_get(idx))
+            }
+            fft_split_general(y_re, y_im, ny, true)
+          }
         }
-        None => {
-          for y = 0; y < ny; y = y + 1 {
-            let idx = x_off + y * m_z + kz
-            y_re.unsafe_set(y, re.unsafe_get(idx))
-            y_im.unsafe_set(y, im.unsafe_get(idx))
-          }
-          fft_split_general(y_re, y_im, ny, true)
+        for y = 0; y < ny; y = y + 1 {
+          let idx = base0 + y * m_z
+          re.unsafe_set(idx, y_re.unsafe_get(y) * inv_xy)
+          im.unsafe_set(idx, y_im.unsafe_get(y) * inv_xy)
         }
       }
-      for y = 0; y < ny; y = y + 1 {
-        let idx = x_off + y * m_z + kz
-        re.unsafe_set(idx, y_re.unsafe_get(y) * inv_xy)
-        im.unsafe_set(idx, y_im.unsafe_get(y) * inv_xy)
+    }
+  } else {
+    let y_tile = if ny <= 128 { 16 } else { 8 }
+    let y_buf_re = FixedArray::makei(y_tile, fn(_) { FixedArray::make(ny, 0.0) })
+    let y_buf_im = FixedArray::makei(y_tile, fn(_) { FixedArray::make(ny, 0.0) })
+    for x = 0; x < nx; x = x + 1 {
+      let x_off = x * nyz
+      let mut kz0 = 0
+      while kz0 < m_z {
+        let b = if kz0 + y_tile < m_z { y_tile } else { m_z - kz0 }
+        match plan_y {
+          Some(p) => {
+            let br = p.bitrev
+            for y = 0; y < ny; y = y + 1 {
+              let base = x_off + y * m_z + kz0
+              let j = br.unsafe_get(y)
+              for t = 0; t < b; t = t + 1 {
+                y_buf_re.unsafe_get(t).unsafe_set(j, re.unsafe_get(base + t))
+                y_buf_im.unsafe_get(t).unsafe_set(j, im.unsafe_get(base + t))
+              }
+            }
+            for t = 0; t < b; t = t + 1 {
+              p.exec_bitrev_split_inv(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t))
+            }
+          }
+          None => {
+            for y = 0; y < ny; y = y + 1 {
+              let base = x_off + y * m_z + kz0
+              for t = 0; t < b; t = t + 1 {
+                y_buf_re.unsafe_get(t).unsafe_set(y, re.unsafe_get(base + t))
+                y_buf_im.unsafe_get(t).unsafe_set(y, im.unsafe_get(base + t))
+              }
+            }
+            for t = 0; t < b; t = t + 1 {
+              fft_split_general(y_buf_re.unsafe_get(t), y_buf_im.unsafe_get(t), ny, true)
+            }
+          }
+        }
+        for y = 0; y < ny; y = y + 1 {
+          let base = x_off + y * m_z + kz0
+          for t = 0; t < b; t = t + 1 {
+            re.unsafe_set(base + t, y_buf_re.unsafe_get(t).unsafe_get(y) * inv_xy)
+            im.unsafe_set(base + t, y_buf_im.unsafe_get(t).unsafe_get(y) * inv_xy)
+          }
+        }
+        kz0 += b
       }
     }
   }

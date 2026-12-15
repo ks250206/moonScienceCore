@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "0.3.0")
+  assert_eq(@moonScienceCore.version(), "0.3.1")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),

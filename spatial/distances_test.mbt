@@ -157,3 +157,12 @@ test "pdist and cdist avoid catastrophic cancellation for close points far from 
   }
   assert_true(rejected)
 }
+
+///|
+test "kernel_matrix self-path propagates NaN diagonal for non-finite rows" {
+  let x = @matrix.Matrix::from_rows([[0.0, 0.0], [0.0 / 0.0, 1.0], [1.0, 0.0]])
+  let k_rbf = @spatial.kernel_matrix(x, x, @spatial.KernelKind::Rbf(1.0))
+  assert_true((k_rbf.get(0, 0) - 1.0).abs() < 1.0e-12)
+  assert_true(k_rbf.get(1, 1) != k_rbf.get(1, 1))
+  assert_true((k_rbf.get(2, 2) - 1.0).abs() < 1.0e-12)
+}

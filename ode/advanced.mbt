@@ -26,7 +26,7 @@ fn real_lu_factor(
         piv = i
       }
     }
-    if max_abs <= 1.0e-30 {
+    if !@numeric.is_finite(max_abs) || max_abs <= 1.0e-30 {
       return false
     }
     if piv != k {

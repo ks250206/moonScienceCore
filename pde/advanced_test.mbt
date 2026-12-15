@@ -55,4 +55,38 @@ test "pde & mesh: Advection-Diffusion, 2D Heat, Mixed Neumann/Robin FEM, Mesh qu
   let vtk = m.to_vtk(point_scalars=u_mixed, field_name="u")
   assert_true(vtk.contains("DATASET UNSTRUCTURED_GRID"))
   assert_true(vtk.contains("SCALARS u double 1"))
+
+  // 2D Heat equation with non-zero constant Dirichlet BCs on non-square non-pow2 grid (13 x 11):
+  // u(x, y, 0) = (1 + 2x + 3y) + sin(pi*x)*sin(pi*y), bc = 1 + 2x + 3y
+  // Exact 1-step & n-step Backward Euler preserves harmonic part exactly and decays eigenmode by (1+mu)^(-n)!
+  let g_ns = @mesh.Grid2D::uniform(0.0, 1.0, 13, 0.0, 1.0, 11)
+  let bc_lin = fn(x : Double, y : Double) -> Double { 1.0 + 2.0 * x + 3.0 * y }
+  let u0_ns = Array::make(13 * 11, 0.0)
+  for iy = 0; iy < 11; iy = iy + 1 {
+    for ix = 0; ix < 13; ix = ix + 1 {
+      let x = g_ns.x[ix]
+      let y = g_ns.y[iy]
+      u0_ns[g_ns.node_index(ix, iy)] = bc_lin(x, y) +
+        @math.sin(@numeric.PI * x) * @math.sin(@numeric.PI * y)
+    }
+  }
+  let alpha_ns = 0.75
+  let dt_ns = 0.005
+  let n_st = 17
+  let u_ns = @pde.solve_heat_2d_fdm(g_ns, u0_ns, alpha_ns, dt_ns, n_st, bc_lin)
+  let hx = g_ns.x[1] - g_ns.x[0]
+  let hy = g_ns.y[1] - g_ns.y[0]
+  let sx = @math.sin(0.5 * @numeric.PI * hx)
+  let sy = @math.sin(0.5 * @numeric.PI * hy)
+  let mu_11 = 4.0 * alpha_ns * dt_ns * (sx * sx / (hx * hx) + sy * sy / (hy * hy))
+  let decay_exact = @math.pow(1.0 + mu_11, -n_st.to_double())
+  for iy = 0; iy < 11; iy = iy + 1 {
+    for ix = 0; ix < 13; ix = ix + 1 {
+      let x = g_ns.x[ix]
+      let y = g_ns.y[iy]
+      let expected = bc_lin(x, y) +
+        decay_exact * @math.sin(@numeric.PI * x) * @math.sin(@numeric.PI * y)
+      assert_true((u_ns[g_ns.node_index(ix, iy)] - expected).abs() < 1.0e-13)
+    }
+  }
 }

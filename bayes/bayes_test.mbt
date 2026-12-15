@@ -31,3 +31,19 @@ test "Gaussian Process interpolation, Bayesian Optimization, TPE, and MCMC" {
   assert_true((chain.means[0] - 3.0).abs() < 0.1)
   assert_true((chain.stds[0] - 0.5).abs() < 0.1)
 }
+
+///|
+test "metropolis_hastings handles negative burn_in safely" {
+  let chain = @bayes.metropolis_hastings(
+    fn(x) { -0.5 * x[0] * x[0] },
+    [0.0],
+    [0.5],
+    n_steps=20,
+    burn_in=-5,
+    seed=7UL,
+  )
+  assert_eq(chain.samples.length(), 20)
+  for s in chain.samples {
+    assert_eq(s.length(), 1)
+  }
+}

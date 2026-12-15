@@ -201,3 +201,54 @@ test "complex eigh, svd, qr, generalized eigh, pinv on 20x20 and 28x14 matrices"
   let p_rect = @linalg.pinv_complex(rect)
   assert_true(p_rect.mat_mul(rect).sub(eye_k).frobenius_norm() < 1.0e-10)
 }
+
+///|
+test "blocked Level-3 thresholds (n=70): real/complex LU, TRSM, QR, Cholesky, Eigh" {
+  let n = 70
+  let ar = @matrix.Matrix::zeros(n, n)
+  let ac = @matrix.ComplexMatrix::zeros(n, n)
+  let hpd = @matrix.ComplexMatrix::zeros(n, n)
+  for i = 0; i < n; i = i + 1 {
+    for j = 0; j < n; j = j + 1 {
+      let vr = @math.sin((i * 5 + j * 3 + 1).to_double() * 0.13) * 0.15 +
+        (if i == j { 12.0 } else { 0.0 })
+      let vi = @math.cos((i * 7 - j * 2 + 1).to_double() * 0.11) * 0.12
+      ar.unsafe_set(i, j, vr)
+      ac.unsafe_set_parts(i, j, vr, vi)
+    }
+  }
+  for i = 0; i < n; i = i + 1 {
+    hpd.unsafe_set_parts(i, i, 20.0 + 0.1 * i.to_double(), 0.0)
+    for j = i + 1; j < n; j = j + 1 {
+      let d = (j - i).to_double()
+      let rr = 0.2 * @math.cos(0.3 * (i + j).to_double()) / (1.0 + d)
+      let ri = 0.2 * @math.sin(0.3 * (i - j).to_double()) / (1.0 + d)
+      hpd.unsafe_set_parts(i, j, rr, ri)
+      hpd.unsafe_set_parts(j, i, rr, -ri)
+    }
+  }
+  // Real blocked LU + blocked TRSM inv + Compact-WY QR
+  let eye_r = @matrix.Matrix::identity(n)
+  let ar_inv = @linalg.inv(ar)
+  assert_true(ar.mat_mul(ar_inv).sub(eye_r).frobenius_norm() < 1.0e-10)
+  let qr_r = @linalg.qr(ar)
+  assert_true(qr_r.q.transpose().mat_mul(qr_r.q).sub(eye_r).frobenius_norm() < 1.0e-10)
+  assert_true(qr_r.q.mat_mul(qr_r.r).sub(ar).frobenius_norm() < 1.0e-10)
+  // Complex blocked LU + blocked TRSM inv_complex + Compact-WY qr_complex
+  let eye_c = @matrix.ComplexMatrix::identity(n)
+  let ac_inv = @linalg.inv_complex(ac)
+  assert_true(ac.mat_mul(ac_inv).sub(eye_c).frobenius_norm() < 1.0e-10)
+  let qr_c = @linalg.qr_complex(ac)
+  assert_true(qr_c.q.adjoint().mat_mul(qr_c.q).sub(eye_c).frobenius_norm() < 1.0e-10)
+  assert_true(qr_c.q.mat_mul(qr_c.r).sub(ac).frobenius_norm() < 1.0e-10)
+  // Complex blocked Cholesky + lower-triangle eigh_complex
+  let lc = @linalg.cholesky_complex(hpd)
+  assert_true(lc.mat_mul(lc.adjoint()).sub(hpd).frobenius_norm() < 1.0e-10)
+  let ec = @linalg.eigh_complex(hpd)
+  assert_true(ec.vectors.adjoint().mat_mul(ec.vectors).sub(eye_c).frobenius_norm() < 1.0e-9)
+  let diag_e = @matrix.ComplexMatrix::zeros(n, n)
+  for i = 0; i < n; i = i + 1 {
+    diag_e.unsafe_set_parts(i, i, ec.values[i], 0.0)
+  }
+  assert_true(hpd.mat_mul(ec.vectors).sub(ec.vectors.mat_mul(diag_e)).frobenius_norm() < 1.0e-9)
+}

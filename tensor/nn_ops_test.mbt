@@ -273,3 +273,78 @@ test "Convolutions (conv1d, conv2d) and Pooling (max_pool2d, avg_pool2d)" {
   assert_true(@numeric.approx_eq(ap.get([0, 0, 0, 0]), 3.5))
   assert_true(@numeric.approx_eq(ap.get([0, 0, 2, 2]), 13.5))
 }
+
+///|
+test "Fast paths: 1x1 conv1d/conv2d and flattened batched matmul" {
+  // 1x1 conv1d (N=1 and N=2, with & without bias)
+  let x1a = @tensor.Tensor::new([1, 3, 4], Array::makei(12, fn(i) { (i + 1).to_double() * 0.2 }))
+  let w1a = @tensor.Tensor::new([2, 3, 1], [0.5, -0.3, 0.7, -0.2, 0.4, 0.1])
+  let b1a = @tensor.Tensor::new([2], [0.25, -0.5])
+  let y1a = @tensor.conv1d(x1a, w1a, bias=b1a)
+  assert_eq(y1a.shape, [1, 2, 4])
+  for oc = 0; oc < 2; oc = oc + 1 {
+    for l = 0; l < 4; l = l + 1 {
+      let mut exp = b1a.get([oc])
+      for ic = 0; ic < 3; ic = ic + 1 {
+        exp += x1a.get([0, ic, l]) * w1a.get([oc, ic, 0])
+      }
+      assert_true(@numeric.approx_eq(y1a.get([0, oc, l]), exp, rtol=1.0e-12, atol=1.0e-12))
+    }
+  }
+  let x1b = @tensor.Tensor::new([2, 3, 4], Array::makei(24, fn(i) { ((i * 7) % 13 - 6).to_double() * 0.15 }))
+  let y1b = @tensor.conv1d(x1b, w1a, bias=b1a)
+  assert_eq(y1b.shape, [2, 2, 4])
+  for n = 0; n < 2; n = n + 1 {
+    for oc = 0; oc < 2; oc = oc + 1 {
+      for l = 0; l < 4; l = l + 1 {
+        let mut exp = b1a.get([oc])
+        for ic = 0; ic < 3; ic = ic + 1 {
+          exp += x1b.get([n, ic, l]) * w1a.get([oc, ic, 0])
+        }
+        assert_true(@numeric.approx_eq(y1b.get([n, oc, l]), exp, rtol=1.0e-12, atol=1.0e-12))
+      }
+    }
+  }
+
+  // 1x1 conv2d (N=1 and N=2, with bias)
+  let x2a = @tensor.Tensor::new([2, 3, 2, 3], Array::makei(36, fn(i) { (i - 17).to_double() * 0.1 }))
+  let w2a = @tensor.Tensor::new([2, 3, 1, 1], [0.6, -0.2, 0.4, 0.3, 0.5, -0.7])
+  let b2a = @tensor.Tensor::new([2], [0.1, -0.2])
+  let y2a = @tensor.conv2d(x2a, w2a, bias=b2a)
+  assert_eq(y2a.shape, [2, 2, 2, 3])
+  for n = 0; n < 2; n = n + 1 {
+    for oc = 0; oc < 2; oc = oc + 1 {
+      for h = 0; h < 2; h = h + 1 {
+        for w = 0; w < 3; w = w + 1 {
+          let mut exp = b2a.get([oc])
+          for ic = 0; ic < 3; ic = ic + 1 {
+            exp += x2a.get([n, ic, h, w]) * w2a.get([oc, ic, 0, 0])
+          }
+          assert_true(@numeric.approx_eq(y2a.get([n, oc, h, w]), exp, rtol=1.0e-12, atol=1.0e-12))
+        }
+      }
+    }
+  }
+
+  // Flattened batched matmul: [2, 3, 2, 4] @ [4, 3] and [2, 3, 2, 4] @ [1, 1, 4, 3]
+  let a = @tensor.Tensor::new([2, 3, 2, 4], Array::makei(48, fn(i) { (i + 1).to_double() * 0.1 }))
+  let b2d = @tensor.Tensor::new([4, 3], Array::makei(12, fn(i) { (i - 5).to_double() * 0.25 }))
+  let b4d = b2d.reshape([1, 1, 4, 3])
+  let c1 = @tensor.matmul(a, b2d)
+  let c2 = @tensor.matmul(a, b4d)
+  assert_eq(c1.shape, [2, 3, 2, 3])
+  assert_true(c1.approx_eq(c2, rtol=1.0e-12, atol=1.0e-12))
+  for b0 = 0; b0 < 2; b0 = b0 + 1 {
+    for b1 = 0; b1 < 3; b1 = b1 + 1 {
+      for r = 0; r < 2; r = r + 1 {
+        for col = 0; col < 3; col = col + 1 {
+          let mut exp = 0.0
+          for k = 0; k < 4; k = k + 1 {
+            exp += a.get([b0, b1, r, k]) * b2d.get([k, col])
+          }
+          assert_true(@numeric.approx_eq(c1.get([b0, b1, r, col]), exp, rtol=1.0e-12, atol=1.0e-12))
+        }
+      }
+    }
+  }
+}

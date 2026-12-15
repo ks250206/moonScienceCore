@@ -532,26 +532,32 @@ pub fn bdf(
   let mut n_fev = 0
   let mut n_steps = 0
 
-  // Reusable scratch buffers and cached Jacobian/LU
+  // Reusable scratch buffers and cached Jacobian + zero-alloc flat LU
   let rhs_const = FixedArray::make(n, 0.0)
   let z_pert = Array::make(n, 0.0)
-  let neg_g = Array::make(n, 0.0)
+  let neg_g = FixedArray::make(n, 0.0)
+  let dz = FixedArray::make(n, 0.0)
   let j_f = FixedArray::make(n * n, 0.0)
+  let lu_buf = FixedArray::make(n * n, 0.0)
+  let lu_perm = FixedArray::make(n, 0)
   let mut has_jac = false
-  let mut cached_lu : @linalg.LuResult? = None
+  let mut has_lu = false
   let mut lu_beta_h = 0.0
   let mut jac_age = 0
 
-  let build_lu_mat = fn(bh : Double) -> @linalg.LuResult raise @numeric.NumericError {
-    let jmat = @matrix.Matrix::zeros(n, n)
+  let build_lu_mat = fn(bh : Double) -> Unit raise @numeric.NumericError {
     for i = 0; i < n; i = i + 1 {
       let row_off = i * n
       for j = 0; j < n; j = j + 1 {
         let d = if i == j { 1.0 } else { 0.0 }
-        jmat.unsafe_set(i, j, d - bh * j_f.unsafe_get(row_off + j))
+        lu_buf.unsafe_set(row_off + j, d - bh * j_f.unsafe_get(row_off + j))
       }
     }
-    @linalg.lu(jmat)
+    if !real_lu_factor(lu_buf, lu_perm, n) {
+      raise @numeric.SingularMatrix("ode::bdf: singular Newton Jacobian")
+    }
+    has_lu = true
+    lu_beta_h = bh
   }
 
   while t < t1 - 1.0e-14 && n_steps < max_steps {
@@ -599,29 +605,18 @@ pub fn bdf(
         has_jac = true
         jac_age = 0
         refreshed_this_step = true
-        cached_lu = Some(build_lu_mat(beta_h))
-        lu_beta_h = beta_h
+        build_lu_mat(beta_h)
       } else {
         let ratio = if lu_beta_h > 0.0 { beta_h / lu_beta_h } else { 0.0 }
-        let need_lu = match cached_lu {
-          None => true
-          Some(_) => ratio < 0.7 || ratio > 1.3 || (slow && (ratio - 1.0).abs() > 1.0e-12)
-        }
+        let need_lu = !has_lu ||
+          ratio < 0.7 ||
+          ratio > 1.3 ||
+          (slow && (ratio - 1.0).abs() > 1.0e-12)
         if need_lu {
-          cached_lu = Some(build_lu_mat(beta_h))
-          lu_beta_h = beta_h
+          build_lu_mat(beta_h)
         }
       }
-      let fac = match cached_lu {
-        Some(lu_f) => lu_f
-        None => {
-          let lu_f = build_lu_mat(beta_h)
-          cached_lu = Some(lu_f)
-          lu_beta_h = beta_h
-          lu_f
-        }
-      }
-      let dz = @linalg.lu_solve(fac, neg_g)
+      real_lu_solve_into(lu_buf, lu_perm, neg_g, dz, n)
       let mut snorm_sq = 0.0
       for i = 0; i < n; i = i + 1 {
         let d = dz.unsafe_get(i)

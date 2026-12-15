@@ -297,26 +297,36 @@ pub fn tpe_optimize_multivariate(
       let kde_good = WhitenedMvKde::new(good_u, l_good, ld_good)
       let kde_bad = WhitenedMvKde::new(bad_u, l_bad, ld_bad)
       let mut best_score = -1.0e300
-      let mut best_u = good_u[0]
+      let best_u = good_u[0].copy()
+      let eps_buf = FixedArray::make(d, 0.0)
+      let u_buf = Array::make(d, 0.0)
+      let lg_raw = l_good.raw_data()
       let p_prior = @cmp.maximum(0.15, 1.0 / (n_good_c + 1).to_double())
       for _c = 0; _c < n_candidates; _c = _c + 1 {
-        let u = if rng.uniform() < p_prior {
-          Array::makei(d, fn(_) { rng.uniform() })
+        if rng.uniform() < p_prior {
+          for i = 0; i < d; i = i + 1 {
+            u_buf.unsafe_set(i, rng.uniform())
+          }
         } else {
-          let base = good_u[rng.int_range(0, n_good_c)]
-          let eps = Array::makei(d, fn(_) { rng.normal() })
-          Array::makei(d, fn(i) {
+          let base = good_u.unsafe_get(rng.int_range(0, n_good_c))
+          for i = 0; i < d; i = i + 1 {
+            eps_buf.unsafe_set(i, rng.normal())
+          }
+          for i = 0; i < d; i = i + 1 {
+            let ri = i * d
             let mut delta = 0.0
             for j = 0; j <= i; j = j + 1 {
-              delta += l_good.unsafe_get(i, j) * eps[j]
+              delta += lg_raw.unsafe_get(ri + j) * eps_buf.unsafe_get(j)
             }
-            @numeric.clamp(base[i] + delta, 0.0, 1.0)
-          })
+            u_buf.unsafe_set(i, @numeric.clamp(base.unsafe_get(i) + delta, 0.0, 1.0))
+          }
         }
-        let score = kde_good.log_density(u) - kde_bad.log_density(u)
+        let score = kde_good.log_density(u_buf) - kde_bad.log_density(u_buf)
         if score > best_score {
           best_score = score
-          best_u = u
+          for i = 0; i < d; i = i + 1 {
+            best_u.unsafe_set(i, u_buf.unsafe_get(i))
+          }
         }
       }
       best_u
@@ -533,29 +543,37 @@ fn propose_mixed_tpe(
   // Sample `n_candidates` joint proposals and pick maximum log(l(x) / g(x))
   let mut best_score = -1.0e300
   let mut best_params : Array[ParamValue] = []
+  let eps_buf = FixedArray::make(dn, 0.0)
+  let u_buf = Array::make(dn, 0.0)
   for _c = 0; _c < n_candidates; _c = _c + 1 {
     let cand = Array::make(d, ParamValue::FloatVal(0.0))
     let mut score = 0.0
     match chol_opt {
       Some((lg, kde_good, kde_bad)) => {
+        let lg_raw = lg.raw_data()
         let p_prior = @cmp.maximum(0.15, 1.0 / (n_good + 1).to_double())
-        let u = if rng.uniform() < p_prior {
-          Array::makei(dn, fn(_) { rng.uniform() })
+        if rng.uniform() < p_prior {
+          for i = 0; i < dn; i = i + 1 {
+            u_buf.unsafe_set(i, rng.uniform())
+          }
         } else {
-          let base = good_u[rng.int_range(0, n_good)]
-          let eps = Array::makei(dn, fn(_) { rng.normal() })
-          Array::makei(dn, fn(i) {
+          let base = good_u.unsafe_get(rng.int_range(0, n_good))
+          for i = 0; i < dn; i = i + 1 {
+            eps_buf.unsafe_set(i, rng.normal())
+          }
+          for i = 0; i < dn; i = i + 1 {
+            let ri = i * dn
             let mut delta = 0.0
             for j = 0; j <= i; j = j + 1 {
-              delta += lg.unsafe_get(i, j) * eps[j]
+              delta += lg_raw.unsafe_get(ri + j) * eps_buf.unsafe_get(j)
             }
-            @numeric.clamp(base[i] + delta, 0.0, 1.0)
-          })
+            u_buf.unsafe_set(i, @numeric.clamp(base.unsafe_get(i) + delta, 0.0, 1.0))
+          }
         }
-        score += kde_good.log_density(u) - kde_bad.log_density(u)
+        score += kde_good.log_density(u_buf) - kde_bad.log_density(u_buf)
         for k = 0; k < dn; k = k + 1 {
-          let dim_idx = num_dims[k]
-          cand[dim_idx] = decode_numeric_dim(space[dim_idx], u[k])
+          let dim_idx = num_dims.unsafe_get(k)
+          cand.unsafe_set(dim_idx, decode_numeric_dim(space.unsafe_get(dim_idx), u_buf.unsafe_get(k)))
         }
       }
       None => ()
@@ -651,7 +669,55 @@ pub fn tpe_optimize_mixed(
 }
 
 ///|
-/// Check whether an intermediate step value `val` at `step` should be pruned.
+/// O(N) expected-time in-place 3-way Quickselect for index `k` in `a`.
+fn quickselect_tpe(a : FixedArray[Double], k : Int) -> Double {
+  let mut left = 0
+  let mut right = a.length() - 1
+  while left < right {
+    let mid = left + ((right - left) >> 1)
+    let al = a.unsafe_get(left)
+    let am = a.unsafe_get(mid)
+    let ar = a.unsafe_get(right)
+    let pivot = if al <= am {
+      if am <= ar { am } else if al <= ar { ar } else { al }
+    } else if al <= ar {
+      al
+    } else if am <= ar {
+      ar
+    } else {
+      am
+    }
+    let mut lt = left
+    let mut i = left
+    let mut gt = right
+    while i <= gt {
+      let v = a.unsafe_get(i)
+      if v < pivot {
+        a.unsafe_set(i, a.unsafe_get(lt))
+        a.unsafe_set(lt, v)
+        lt += 1
+        i += 1
+      } else if v > pivot {
+        a.unsafe_set(i, a.unsafe_get(gt))
+        a.unsafe_set(gt, v)
+        gt -= 1
+      } else {
+        i += 1
+      }
+    }
+    if k < lt {
+      right = lt - 1
+    } else if k > gt {
+      left = gt + 1
+    } else {
+      return pivot
+    }
+  }
+  a.unsafe_get(k)
+}
+
+///|
+/// Check whether an intermediate step value `val` at `step` should be pruned using O(T) Quickselect.
 fn should_prune(
   pruner : Pruner,
   step : Int,
@@ -664,17 +730,25 @@ fn should_prune(
       if step < n_warmup_steps {
         return false
       }
-      let prev = step_history[step]
-      if prev.length() < n_startup_trials {
+      let prev = step_history.unsafe_get(step)
+      let m = prev.length()
+      if m < n_startup_trials {
         return false
       }
-      let sorted = prev.copy()
-      sorted.sort_by(fn(a, b) { if a < b { -1 } else if a > b { 1 } else { 0 } })
-      let mid = sorted.length() / 2
-      let med = if sorted.length() % 2 == 1 {
-        sorted[mid]
+      let buf = FixedArray::makei(m, fn(i) { prev.unsafe_get(i) })
+      let mid = m >> 1
+      let v_mid = quickselect_tpe(buf, mid)
+      let med = if (m & 1) == 1 {
+        v_mid
       } else {
-        0.5 * (sorted[mid - 1] + sorted[mid])
+        let mut v_lo = buf.unsafe_get(0)
+        for i = 1; i < mid; i = i + 1 {
+          let v = buf.unsafe_get(i)
+          if v > v_lo {
+            v_lo = v
+          }
+        }
+        0.5 * (v_lo + v_mid)
       }
       val > med
     }
@@ -690,14 +764,14 @@ fn should_prune(
       if rung != resource {
         return false
       }
-      let prev = step_history[step]
-      if prev.length() < eta {
+      let prev = step_history.unsafe_get(step)
+      let m = prev.length()
+      if m < eta {
         return false
       }
-      let sorted = prev.copy()
-      sorted.sort_by(fn(a, b) { if a < b { -1 } else if a > b { 1 } else { 0 } })
-      let keep = @cmp.maximum(1, sorted.length() / eta)
-      val > sorted[keep - 1]
+      let buf = FixedArray::makei(m, fn(i) { prev.unsafe_get(i) })
+      let keep = @cmp.maximum(1, m / eta)
+      val > quickselect_tpe(buf, keep - 1)
     }
   }
 }

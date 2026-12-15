@@ -166,3 +166,17 @@ test "AndersonMixer and BroydenMixer validate lengths and parameters" {
   }
   assert_true(bm_mismatch)
 }
+
+///|
+test "AndersonMixer and BroydenMixer handle empty vectors safely" {
+  let am = @roots.AndersonMixer::new(m=4, beta=0.5)
+  let a1 = am.step([], [])
+  let a2 = am.step([], [])
+  assert_eq(a1.length(), 0)
+  assert_eq(a2.length(), 0)
+  let bm = @roots.BroydenMixer::new(beta=0.5, max_history=4)
+  let b1 = bm.step([], [])
+  let b2 = bm.step([], [])
+  assert_eq(b1.length(), 0)
+  assert_eq(b2.length(), 0)
+}

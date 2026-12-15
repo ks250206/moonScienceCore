@@ -150,7 +150,7 @@ pub fn monte_carlo_propagate(
     for i = 0; i < n; i = i + 1 {
       draw[i] = rng.normal(mean=means[i], std=stds[i])
     }
-    ys[s] = f(draw)
+    ys[s] = f(draw.copy())
   }
   summarize_samples(ys)
 }
@@ -175,7 +175,7 @@ pub fn bootstrap_statistic(
       let idx = rng.int_range(0, n)
       buf[i] = data[idx]
     }
-    stats_out[b] = stat_fn(buf)
+    stats_out[b] = stat_fn(buf.copy())
   }
   summarize_samples(stats_out)
 }
@@ -205,14 +205,24 @@ pub fn sobol_sensitivity(
   let rng = @random.Rng::new(seed)
   let a_pts = @random.latin_hypercube(n_base, d, rng)
   let b_pts = @random.latin_hypercube(n_base, d, rng)
-  let scale = fn(u : Array[Double]) -> Array[Double] {
-    Array::makei(d, fn(j) { lower[j] + u[j] * (upper[j] - lower[j]) })
+  // Pre-scale A and B once in-place into physical coordinates
+  let spans = FixedArray::makei(d, fn(j) { upper.unsafe_get(j) - lower.unsafe_get(j) })
+  for i = 0; i < n_base; i = i + 1 {
+    let ai = a_pts.unsafe_get(i)
+    let bi = b_pts.unsafe_get(i)
+    for j = 0; j < d; j = j + 1 {
+      let lo = lower.unsafe_get(j)
+      let sp = spans.unsafe_get(j)
+      ai.unsafe_set(j, lo + ai.unsafe_get(j) * sp)
+      bi.unsafe_set(j, lo + bi.unsafe_get(j) * sp)
+    }
   }
-  let ya = Array::makei(n_base, fn(i) { f(scale(a_pts[i])) })
-  let yb = Array::makei(n_base, fn(i) { f(scale(b_pts[i])) })
-  let all_y = ya.copy()
-  for v in yb {
-    all_y.push(v)
+  let ya = Array::makei(n_base, fn(i) { f(a_pts.unsafe_get(i).copy()) })
+  let yb = Array::makei(n_base, fn(i) { f(b_pts.unsafe_get(i).copy()) })
+  let all_y = Array::make(2 * n_base, 0.0)
+  for i = 0; i < n_base; i = i + 1 {
+    all_y.unsafe_set(i, ya.unsafe_get(i))
+    all_y.unsafe_set(n_base + i, yb.unsafe_get(i))
   }
   let total_var = @stats.variance(all_y, ddof=0)
   if total_var <= 1.0e-30 {
@@ -222,24 +232,31 @@ pub fn sobol_sensitivity(
       output_variance: 0.0,
     }
   }
-  let s1 = Array::make(d, 0.0)
-  let st = Array::make(d, 0.0)
-  let inv_n = 1.0 / n_base.to_double()
-  for j = 0; j < d; j = j + 1 {
-    let mut sum_s1 = 0.0
-    let mut sum_st = 0.0
-    for i = 0; i < n_base; i = i + 1 {
-      // A_B^(j): row i of A with column j replaced by B[i][j]
-      let ab = a_pts[i].copy()
-      ab[j] = b_pts[i][j]
-      let y_ab = f(scale(ab))
-      // Saltelli first-order and Jansen total-effect estimators
-      sum_s1 += yb[i] * (y_ab - ya[i])
-      let diff = ya[i] - y_ab
-      sum_st += diff * diff
+  let sum_s1 = FixedArray::make(d, 0.0)
+  let sum_st = FixedArray::make(d, 0.0)
+  let ab_phys = Array::make(d, 0.0)
+  for i = 0; i < n_base; i = i + 1 {
+    let ai = a_pts.unsafe_get(i)
+    let bi = b_pts.unsafe_get(i)
+    let ya_i = ya.unsafe_get(i)
+    let yb_i = yb.unsafe_get(i)
+    for j = 0; j < d; j = j + 1 {
+      ab_phys.unsafe_set(j, ai.unsafe_get(j))
     }
-    s1[j] = inv_n * sum_s1 / total_var
-    st[j] = 0.5 * inv_n * sum_st / total_var
+    for j = 0; j < d; j = j + 1 {
+      // A_B^(j): row i of A with column j swapped to B[i][j]
+      let orig = ab_phys.unsafe_get(j)
+      ab_phys.unsafe_set(j, bi.unsafe_get(j))
+      let y_ab = f(ab_phys.copy())
+      ab_phys.unsafe_set(j, orig)
+      // Saltelli first-order and Jansen total-effect estimators
+      sum_s1.unsafe_set(j, sum_s1.unsafe_get(j) + yb_i * (y_ab - ya_i))
+      let diff = ya_i - y_ab
+      sum_st.unsafe_set(j, sum_st.unsafe_get(j) + diff * diff)
+    }
   }
+  let inv_n_var = 1.0 / (n_base.to_double() * total_var)
+  let s1 = Array::makei(d, fn(j) { sum_s1.unsafe_get(j) * inv_n_var })
+  let st = Array::makei(d, fn(j) { 0.5 * sum_st.unsafe_get(j) * inv_n_var })
   { first_order: s1, total_order: st, output_variance: total_var }
 }

@@ -401,7 +401,7 @@ pub fn ComplexMatrix::mat_mul(
 }
 
 ///|
-/// Complex matrix-vector multiplication `self * v`.
+/// Complex matrix-vector multiplication `self * v` (4-row unrolled).
 pub fn ComplexMatrix::mat_vec(
   self : ComplexMatrix,
   v : Array[@complex.Complex],
@@ -411,19 +411,63 @@ pub fn ComplexMatrix::mat_vec(
   }
   let m = self.rows
   let n = self.cols
+  let a_re = self.re
+  let a_im = self.im
   let out = Array::make(m, @complex.Complex::zero())
-  for i = 0; i < m; i = i + 1 {
+  let mut i = 0
+  while i + 3 < m {
+    let r0 = i * n
+    let r1 = r0 + n
+    let r2 = r1 + n
+    let r3 = r2 + n
+    let mut sr0 = 0.0
+    let mut si0 = 0.0
+    let mut sr1 = 0.0
+    let mut si1 = 0.0
+    let mut sr2 = 0.0
+    let mut si2 = 0.0
+    let mut sr3 = 0.0
+    let mut si3 = 0.0
+    for j = 0; j < n; j = j + 1 {
+      let vj = v.unsafe_get(j)
+      let vr = vj.re
+      let vi = vj.im
+      let a0r = a_re.unsafe_get(r0 + j)
+      let a0i = a_im.unsafe_get(r0 + j)
+      sr0 += a0r * vr - a0i * vi
+      si0 += a0r * vi + a0i * vr
+      let a1r = a_re.unsafe_get(r1 + j)
+      let a1i = a_im.unsafe_get(r1 + j)
+      sr1 += a1r * vr - a1i * vi
+      si1 += a1r * vi + a1i * vr
+      let a2r = a_re.unsafe_get(r2 + j)
+      let a2i = a_im.unsafe_get(r2 + j)
+      sr2 += a2r * vr - a2i * vi
+      si2 += a2r * vi + a2i * vr
+      let a3r = a_re.unsafe_get(r3 + j)
+      let a3i = a_im.unsafe_get(r3 + j)
+      sr3 += a3r * vr - a3i * vi
+      si3 += a3r * vi + a3i * vr
+    }
+    out.unsafe_set(i, @complex.Complex::new(sr0, si0))
+    out.unsafe_set(i + 1, @complex.Complex::new(sr1, si1))
+    out.unsafe_set(i + 2, @complex.Complex::new(sr2, si2))
+    out.unsafe_set(i + 3, @complex.Complex::new(sr3, si3))
+    i += 4
+  }
+  while i < m {
     let base = i * n
     let mut sr = 0.0
     let mut si = 0.0
     for j = 0; j < n; j = j + 1 {
-      let ar = self.re.unsafe_get(base + j)
-      let ai = self.im.unsafe_get(base + j)
+      let ar = a_re.unsafe_get(base + j)
+      let ai = a_im.unsafe_get(base + j)
       let vj = v.unsafe_get(j)
       sr += ar * vj.re - ai * vj.im
       si += ar * vj.im + ai * vj.re
     }
     out.unsafe_set(i, @complex.Complex::new(sr, si))
+    i += 1
   }
   out
 }

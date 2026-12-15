@@ -154,6 +154,7 @@ pub struct LockInAmplifier {
   lpf_i : SosFilter
   lpf_q : SosFilter
   mut phase_cycles : Double
+  // private fields
 }
 pub fn LockInAmplifier::new(Double, Double, Double, lpf_order? : Int32) -> Self raise @numeric.NumericError
 pub fn LockInAmplifier::reset(Self) -> Unit

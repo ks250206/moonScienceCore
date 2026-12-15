@@ -95,6 +95,37 @@ test "clenshaw_curtis_nodes and clenshaw_curtis" {
     @math.exp(2.0) - @math.exp(-1.0),
     1.0e-14,
   )
+  // Even n (odd m) uncached symmetry + recurrence check
+  assert_quad_close(
+    @integrate.clenshaw_curtis(fn(x) { @math.exp(x) }, -1.0, 2.0, 24),
+    @math.exp(2.0) - @math.exp(-1.0),
+    1.0e-14,
+  )
+  // Cache mutation isolation check: mutating returned node/weight arrays must not corrupt cache
+  let (gh_x, gh_w) = @integrate.gauss_hermite_nodes(16)
+  gh_x[0] = 999.0
+  gh_w[0] = -999.0
+  assert_quad_close(
+    @integrate.gauss_hermite(fn(x) { @math.cos(x) }, 16),
+    @numeric.SQRT_PI * @math.exp(-0.25),
+    1.0e-14,
+  )
+  let (gl_x, gl_w) = @integrate.gauss_laguerre_nodes(16)
+  gl_x[0] = 999.0
+  gl_w[0] = -999.0
+  assert_quad_close(
+    @integrate.gauss_laguerre(fn(x) { x * x }, 16),
+    2.0,
+    1.0e-12,
+  )
+  let (cc_x, cc_w) = @integrate.clenshaw_curtis_nodes(17)
+  cc_x[0] = 999.0
+  cc_w[0] = -999.0
+  assert_quad_close(
+    @integrate.clenshaw_curtis(fn(x) { x * x }, -1.0, 1.0, 17),
+    2.0 / 3.0,
+    1.0e-14,
+  )
 }
 
 ///|

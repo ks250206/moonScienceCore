@@ -46,10 +46,12 @@ pub fn GaussianProcess::fit_auto(
   }
   // Reusable workspaces for zero-allocation Cholesky LML & analytic gradient evaluation
   let l_buf = FixedArray::make(n * n, 0.0)
+  let exp_buf = FixedArray::make(n * n, 0.0)
   let inv_diag = FixedArray::make(n, 0.0)
   let z_buf = FixedArray::make(n, 0.0)
   let alpha_buf = FixedArray::make(n, 0.0)
   let linv_buf = FixedArray::make(n * n, 0.0)
+  let linvt_buf = if n >= 48 { FixedArray::make(n * n, 0.0) } else { [] }
   let kinv_buf = FixedArray::make(n * n, 0.0)
   let lml_const = -0.5 * n.to_double() * @math.ln(@numeric.TAU)
   let s3 = (3.0).sqrt()
@@ -81,7 +83,7 @@ pub fn GaussianProcess::fit_auto(
     let nv = if optimize_noise { @math.exp(t2) } else { fixed_noise_var }
     let inv_l = 1.0 / l
     let diag_k = vs + nv + 1.0e-10
-    // Fill lower triangle of K into l_buf with family dispatch hoisted outside O(n^2) loop
+    // Fill lower triangle of K into l_buf and cache exp(...) factors in exp_buf for grad reuse
     match family {
       RbfFamily => {
         let neg_half_inv_l2 = -0.5 * inv_l * inv_l
@@ -90,7 +92,9 @@ pub fn GaussianProcess::fit_auto(
           l_buf.unsafe_set(ri + i, diag_k)
           for j = 0; j < i; j = j + 1 {
             let r = dist.unsafe_get(ri + j)
-            l_buf.unsafe_set(ri + j, vs * @math.exp(neg_half_inv_l2 * r * r))
+            let e = @math.exp(neg_half_inv_l2 * r * r)
+            exp_buf.unsafe_set(ri + j, e)
+            l_buf.unsafe_set(ri + j, vs * e)
           }
         }
       }
@@ -101,7 +105,9 @@ pub fn GaussianProcess::fit_auto(
           l_buf.unsafe_set(ri + i, diag_k)
           for j = 0; j < i; j = j + 1 {
             let t = s3_inv_l * dist.unsafe_get(ri + j)
-            l_buf.unsafe_set(ri + j, vs * (1.0 + t) * @math.exp(-t))
+            let e = @math.exp(-t)
+            exp_buf.unsafe_set(ri + j, e)
+            l_buf.unsafe_set(ri + j, vs * (1.0 + t) * e)
           }
         }
       }
@@ -112,7 +118,9 @@ pub fn GaussianProcess::fit_auto(
           l_buf.unsafe_set(ri + i, diag_k)
           for j = 0; j < i; j = j + 1 {
             let t = s5_inv_l * dist.unsafe_get(ri + j)
-            l_buf.unsafe_set(ri + j, vs * (1.0 + t + t * t / 3.0) * @math.exp(-t))
+            let e = @math.exp(-t)
+            exp_buf.unsafe_set(ri + j, e)
+            l_buf.unsafe_set(ri + j, vs * (1.0 + t + t * t / 3.0) * e)
           }
         }
       }
@@ -209,23 +217,37 @@ pub fn GaussianProcess::fit_auto(
         linv_buf.unsafe_set(ri + j, s * inv_diag.unsafe_get(i))
       }
     }
-    // Form lower triangle of K^{-1} = L^{-T} L^{-1} in row-major order over k
-    for i = 0; i < n; i = i + 1 {
-      let ri = i * n
-      for j = 0; j <= i; j = j + 1 {
-        kinv_buf.unsafe_set(ri + j, 0.0)
-      }
-    }
-    for k = 0; k < n; k = k + 1 {
-      let rk = k * n
-      for i = 0; i <= k; i = i + 1 {
-        let lki = linv_buf.unsafe_get(rk + i)
+    // Form K^{-1} = L^{-T} L^{-1}: use dgemm_raw for n >= 48, direct lower-triangle loop otherwise
+    if n >= 48 {
+      for i = 0; i < n; i = i + 1 {
         let ri = i * n
         for j = 0; j <= i; j = j + 1 {
-          kinv_buf.unsafe_set(
-            ri + j,
-            kinv_buf.unsafe_get(ri + j) + lki * linv_buf.unsafe_get(rk + j),
-          )
+          linvt_buf.unsafe_set(j * n + i, linv_buf.unsafe_get(ri + j))
+        }
+      }
+      try {
+        @matrix.dgemm_raw(n, n, n, 1.0, linvt_buf, linv_buf, 0.0, kinv_buf)
+      } catch {
+        _ => abort("bayes::auto_gp: dgemm_raw dimension mismatch")
+      }
+    } else {
+      for i = 0; i < n; i = i + 1 {
+        let ri = i * n
+        for j = 0; j <= i; j = j + 1 {
+          kinv_buf.unsafe_set(ri + j, 0.0)
+        }
+      }
+      for k = 0; k < n; k = k + 1 {
+        let rk = k * n
+        for i = 0; i <= k; i = i + 1 {
+          let lki = linv_buf.unsafe_get(rk + i)
+          let ri = i * n
+          for j = 0; j <= i; j = j + 1 {
+            kinv_buf.unsafe_set(
+              ri + j,
+              kinv_buf.unsafe_get(ri + j) + lki * linv_buf.unsafe_get(rk + j),
+            )
+          }
         }
       }
     }
@@ -237,7 +259,7 @@ pub fn GaussianProcess::fit_auto(
     }
     // Exact identity: tr(Q * K_sig) = (y^T K^{-1} y - n) - (nv + 1e-10) * tr(Q)
     let g_vs = -0.5 * ((cache_quad - nf) - (nv + 1.0e-10) * tr_q)
-    // g_l = -sum_{i > j} Q_ij * dK_ij/d(log_l) with hoisted family dispatch
+    // g_l = -sum_{i > j} Q_ij * dK_ij/d(log_l) reusing cached exp_buf (zero exp calls!)
     let mut g_l = 0.0
     match family {
       RbfFamily => {
@@ -246,8 +268,7 @@ pub fn GaussianProcess::fit_auto(
           let ai = alpha_buf.unsafe_get(i)
           for j = 0; j < i; j = j + 1 {
             let u = dist.unsafe_get(ri + j) * inv_l
-            let u2 = u * u
-            let dk = vs * u2 * @math.exp(-0.5 * u2)
+            let dk = vs * u * u * exp_buf.unsafe_get(ri + j)
             let qij = ai * alpha_buf.unsafe_get(j) - kinv_buf.unsafe_get(ri + j)
             g_l -= qij * dk
           }
@@ -260,7 +281,7 @@ pub fn GaussianProcess::fit_auto(
           let ai = alpha_buf.unsafe_get(i)
           for j = 0; j < i; j = j + 1 {
             let t = s3_inv_l * dist.unsafe_get(ri + j)
-            let dk = vs * t * t * @math.exp(-t)
+            let dk = vs * t * t * exp_buf.unsafe_get(ri + j)
             let qij = ai * alpha_buf.unsafe_get(j) - kinv_buf.unsafe_get(ri + j)
             g_l -= qij * dk
           }
@@ -273,7 +294,7 @@ pub fn GaussianProcess::fit_auto(
           let ai = alpha_buf.unsafe_get(i)
           for j = 0; j < i; j = j + 1 {
             let t = s5_inv_l * dist.unsafe_get(ri + j)
-            let dk = vs * (t * t * (1.0 + t) / 3.0) * @math.exp(-t)
+            let dk = vs * (t * t * (1.0 + t) / 3.0) * exp_buf.unsafe_get(ri + j)
             let qij = ai * alpha_buf.unsafe_get(j) - kinv_buf.unsafe_get(ri + j)
             g_l -= qij * dk
           }

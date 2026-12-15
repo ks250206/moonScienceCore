@@ -179,14 +179,17 @@ pub fn bdf_adaptive(
   let mut n_steps = 0
   let inv_n = 1.0 / @cmp.maximum(1, n).to_double()
 
-  // Reusable scratch buffers and cached Jacobian + LU across steps
+  // Reusable scratch buffers and cached Jacobian + zero-alloc flat LU across steps
   let j_f = FixedArray::make(n * n, 0.0)
+  let lu_buf = FixedArray::make(n * n, 0.0)
+  let lu_perm = FixedArray::make(n, 0)
   let mut has_jac = false
   let mut jac_age = 0
-  let mut cached_lu : @linalg.LuResult? = None
+  let mut has_lu = false
   let mut lu_beta_h = 0.0
   let z_pert = Array::make(n, 0.0)
-  let neg_g = Array::make(n, 0.0)
+  let neg_g = FixedArray::make(n, 0.0)
+  let dz = FixedArray::make(n, 0.0)
   let rhs_c = FixedArray::make(n, 0.0)
   let y_pred = Array::make(n, 0.0)
   let tau_buf = FixedArray::make(8, 0.0)
@@ -194,16 +197,15 @@ pub fn bdf_adaptive(
   let ts_dd = FixedArray::make(8, 0.0)
   let dd_buf = FixedArray::make(8, 0.0)
 
-  let build_lu = fn(beta_h : Double) -> @linalg.LuResult? raise @numeric.NumericError {
-    let jmat = @matrix.Matrix::zeros(n, n)
+  let build_lu = fn(beta_h : Double) -> Bool {
     for i = 0; i < n; i = i + 1 {
       let row_off = i * n
       for j = 0; j < n; j = j + 1 {
         let d = if i == j { 1.0 } else { 0.0 }
-        jmat.unsafe_set(i, j, d - beta_h * j_f.unsafe_get(row_off + j))
+        lu_buf.unsafe_set(row_off + j, d - beta_h * j_f.unsafe_get(row_off + j))
       }
     }
-    try { Some(@linalg.lu(jmat)) } catch { _ => None }
+    real_lu_factor(lu_buf, lu_perm, n)
   }
 
   let solve_bdf_step = fn(
@@ -211,7 +213,7 @@ pub fn bdf_adaptive(
     rhs_const : FixedArray[Double],
     beta_h : Double,
     y_guess : Array[Double],
-  ) -> (Array[Double], Bool) raise @numeric.NumericError {
+  ) -> (Array[Double], Bool) {
     let mut refreshed = false
     for _attempt = 0; _attempt < 2; _attempt = _attempt + 1 {
       let mut f_first : Array[Double]? = None
@@ -224,74 +226,69 @@ pub fn bdf_adaptive(
         jac_age = 0
         refreshed = true
         f_first = Some(f0)
-        cached_lu = build_lu(beta_h)
+        has_lu = build_lu(beta_h)
         lu_beta_h = beta_h
       } else {
         let ratio = if lu_beta_h > 0.0 { beta_h / lu_beta_h } else { 0.0 }
-        let need_lu = match cached_lu {
-          None => true
-          Some(_) => ratio < 0.7 || ratio > 1.3
-        }
+        let need_lu = !has_lu || ratio < 0.7 || ratio > 1.3
         if need_lu {
-          cached_lu = build_lu(beta_h)
+          has_lu = build_lu(beta_h)
           lu_beta_h = beta_h
         }
       }
-      match cached_lu {
-        None => {
-          if refreshed {
-            return (y_guess.copy(), false)
-          }
-          refreshed = true
+      if !has_lu {
+        if refreshed {
+          return (y_guess.copy(), false)
         }
-        Some(fac) => {
-          let z = y_guess.copy()
-          let mut prev_norm = 1.0e30
-          let mut diverged = false
-          for nw = 0; nw < 8; nw = nw + 1 {
-            let fz = if nw == 0 {
-              match f_first {
-                Some(f0) => f0
-                None => {
-                  n_fev += 1
-                  f(t_next, z)
-                }
+        refreshed = true
+      } else {
+        let z = y_guess.copy()
+        let mut prev_norm = 1.0e30
+        let mut diverged = false
+        for nw = 0; nw < 8; nw = nw + 1 {
+          let fz = if nw == 0 {
+            match f_first {
+              Some(f0) => f0
+              None => {
+                n_fev += 1
+                f(t_next, z)
               }
-            } else {
-              n_fev += 1
-              f(t_next, z)
             }
-            for i = 0; i < n; i = i + 1 {
-              neg_g.unsafe_set(
-                i,
-                -(z.unsafe_get(i) - rhs_const.unsafe_get(i) - beta_h * fz.unsafe_get(i)),
-              )
-            }
-            let dz = @linalg.lu_solve(fac, neg_g)
-            let mut snorm_sq = 0.0
-            for i = 0; i < n; i = i + 1 {
-              let zi = z.unsafe_get(i) + dz.unsafe_get(i)
-              z.unsafe_set(i, zi)
-              let sc = atol + rtol * zi.abs()
-              let r = dz.unsafe_get(i) / sc
-              snorm_sq += r * r
-            }
-            let snorm = (snorm_sq * inv_n).sqrt()
-            if snorm <= 0.05 {
-              jac_age += 1
-              return (z, true)
-            }
-            if nw > 0 && snorm > 0.9 * prev_norm {
-              diverged = true
-              break
-            }
-            prev_norm = snorm
+          } else {
+            n_fev += 1
+            f(t_next, z)
           }
-          if refreshed || !diverged {
-            return (z, false)
+          for i = 0; i < n; i = i + 1 {
+            neg_g.unsafe_set(
+              i,
+              -(z.unsafe_get(i) - rhs_const.unsafe_get(i) - beta_h * fz.unsafe_get(i)),
+            )
           }
-          refreshed = true
+          real_lu_solve_into(lu_buf, lu_perm, neg_g, dz, n)
+          let mut snorm_sq = 0.0
+          for i = 0; i < n; i = i + 1 {
+            let di = dz.unsafe_get(i)
+            let zi = z.unsafe_get(i) + di
+            z.unsafe_set(i, zi)
+            let sc = atol + rtol * zi.abs()
+            let r = di / sc
+            snorm_sq += r * r
+          }
+          let snorm = (snorm_sq * inv_n).sqrt()
+          if snorm <= 0.05 {
+            jac_age += 1
+            return (z, true)
+          }
+          if nw > 0 && snorm > 0.9 * prev_norm {
+            diverged = true
+            break
+          }
+          prev_norm = snorm
         }
+        if refreshed || !diverged {
+          return (z, false)
+        }
+        refreshed = true
       }
     }
     (y_guess.copy(), false)
@@ -336,12 +333,12 @@ pub fn bdf_adaptive(
         } else {
           h *= 0.5
           has_jac = false
-          cached_lu = None
+          has_lu = false
         }
       } else {
         h *= 0.5
         has_jac = false
-        cached_lu = None
+        has_lu = false
       }
     } else {
       let k = @cmp.minimum(order, hist_t.length())
@@ -459,7 +456,7 @@ pub fn bdf_adaptive(
       } else {
         h *= 0.5
         has_jac = false
-        cached_lu = None
+        has_lu = false
         if order > 1 {
           order -= 1
           steps_at_order = 0
