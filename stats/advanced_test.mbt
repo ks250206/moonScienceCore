@@ -57,3 +57,11 @@ test "kde_1d propagates NaN safely without corrupting grid bounds" {
   assert_true(d2[1] != d2[1])
   assert_true(@numeric.is_finite(d2[2]))
 }
+
+///|
+test "kde_1d does not misclassify small-scale nonuniform grid as uniform" {
+  let d = @stats.kde_1d([0.0, 0.0], [0.0, 1.0e-12, 4.0e-12], bandwidth=2.0e-12)
+  // Exact density at x = 1e-12 with bw = 2e-12: exp(-0.125) / (2e-12 * sqrt(2*pi))
+  let expected = @math.exp(-0.125) / (2.0e-12 * @numeric.SQRT_2 * @numeric.SQRT_PI)
+  assert_true((d[1] - expected).abs() <= 1.0e-11 * expected)
+}

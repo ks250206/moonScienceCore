@@ -223,9 +223,16 @@ pub fn poly_roots(
     return roots
   }
   let inv_lead = 1.0 / lead
-  for i = 0; i <= d; i = i + 1 {
-    p.unsafe_set(i, p.unsafe_get(i) * inv_lead)
+  if @numeric.is_finite(inv_lead) {
+    for i = 0; i < d; i = i + 1 {
+      p.unsafe_set(i, p.unsafe_get(i) * inv_lead)
+    }
+  } else {
+    for i = 0; i < d; i = i + 1 {
+      p.unsafe_set(i, p.unsafe_get(i) / lead)
+    }
   }
+  p.unsafe_set(d, 1.0)
   if d == 1 {
     roots.push(@complex.Complex::from_real(-p.unsafe_get(0)))
     return roots

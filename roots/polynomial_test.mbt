@@ -37,3 +37,11 @@ test "polynomial algebra, poly_fit, poly_roots, and chebyshev approximation" {
   let approx = @roots.chebyshev_eval(cheb, 1.23, a=0.0, b=2.0)
   assert_true((approx - @math.exp(1.23)).abs() < 1.0e-12)
 }
+
+///|
+test "poly_roots preserves finite normalization for subnormal leading coefficients" {
+  let rs = @roots.poly_roots([-1.0e-310, 1.0e-310])
+  assert_eq(rs.length(), 1)
+  assert_true((rs[0].re - 1.0).abs() < 1.0e-12)
+  assert_true(rs[0].im.abs() < 1.0e-12)
+}

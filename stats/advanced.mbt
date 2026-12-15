@@ -341,7 +341,7 @@ pub fn kde_1d(
     dx = (x_last - x0) / (m - 1).to_double()
     let ratio = dx * inv_bw
     if @numeric.is_finite(dx) && ratio >= 0.02 && ratio <= 2.0 {
-      let tol_u = 1.0e-11 * @cmp.maximum(1.0, @cmp.maximum(x0.abs(), x_last.abs()))
+      let tol_u = 1.0e-11 * @cmp.minimum(dx, bw)
       is_uniform = true
       for i = 1; i < m - 1; i = i + 1 {
         let diff = (eval_xs.unsafe_get(i) - (x0 + i.to_double() * dx)).abs()
