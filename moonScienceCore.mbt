@@ -1,5 +1,5 @@
 ///|
 /// Returns the library version string for `ks250206/moonScienceCore`.
 pub fn version() -> String {
-  "0.4.0"
+  "0.4.1"
 }

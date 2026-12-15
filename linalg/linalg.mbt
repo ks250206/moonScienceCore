@@ -212,7 +212,8 @@ fn lu_factor_raw(
       k0 += nb
     }
   } else {
-    // Unblocked row-major LU for small/medium matrices
+    // Unblocked row-major LU for small/medium matrices using a non-aliasing pivot row buffer
+    let piv_row = FixedArray::make(n, 0.0)
     for k = 0; k < n; k = k + 1 {
       let mut piv = k
       let mut max_val = w.unsafe_get(k * n + k).abs()
@@ -241,6 +242,9 @@ fn lu_factor_raw(
         sign = -sign
       }
       let inv_diag = 1.0 / w.unsafe_get(rk + k)
+      for j = k + 1; j < n; j = j + 1 {
+        piv_row.unsafe_set(j, w.unsafe_get(rk + j))
+      }
       for i = k + 1; i < n; i = i + 1 {
         let ri = i * n
         let factor = w.unsafe_get(ri + k) * inv_diag
@@ -250,26 +254,26 @@ fn lu_factor_raw(
           while j + 3 < n {
             w.unsafe_set(
               ri + j,
-              w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+              w.unsafe_get(ri + j) - factor * piv_row.unsafe_get(j),
             )
             w.unsafe_set(
               ri + j + 1,
-              w.unsafe_get(ri + j + 1) - factor * w.unsafe_get(rk + j + 1),
+              w.unsafe_get(ri + j + 1) - factor * piv_row.unsafe_get(j + 1),
             )
             w.unsafe_set(
               ri + j + 2,
-              w.unsafe_get(ri + j + 2) - factor * w.unsafe_get(rk + j + 2),
+              w.unsafe_get(ri + j + 2) - factor * piv_row.unsafe_get(j + 2),
             )
             w.unsafe_set(
               ri + j + 3,
-              w.unsafe_get(ri + j + 3) - factor * w.unsafe_get(rk + j + 3),
+              w.unsafe_get(ri + j + 3) - factor * piv_row.unsafe_get(j + 3),
             )
             j += 4
           }
           while j < n {
             w.unsafe_set(
               ri + j,
-              w.unsafe_get(ri + j) - factor * w.unsafe_get(rk + j),
+              w.unsafe_get(ri + j) - factor * piv_row.unsafe_get(j),
             )
             j += 1
           }
@@ -282,8 +286,8 @@ fn lu_factor_raw(
 
 ///|
 /// Row-major multi-RHS triangular solve `L * U * X = P * B` on a packed `lu_raw` buffer.
-/// Uses Level-3 blocked TRSM (`nb = 32`) via `@matrix.dgemm_raw` when `n >= 64 && k >= 16`,
-/// and unit-stride row-major 4-way unrolled sweeps for smaller sizes.
+/// Uses Level-3 blocked TRSM (`nb = 8/32`) via `@matrix.dgemm_raw` when `n >= 32 && k >= 16`
+/// with 4-way unrolled non-aliasing pivot row copies (`row_p`) in panel sweeps.
 fn lu_solve_multi_raw(
   lu_raw : FixedArray[Double],
   perm : Array[Int32],
@@ -291,8 +295,9 @@ fn lu_solve_multi_raw(
   x_raw : FixedArray[Double],
   k : Int32,
 ) -> Unit raise @numeric.NumericError {
-  if n >= 64 && k >= 16 {
-    let nb = 32
+  let row_p = FixedArray::make(k, 0.0)
+  if n >= 32 && k >= 16 {
+    let nb = if n >= 128 { 32 } else { 8 }
     let blk_a = FixedArray::make(n * nb, 0.0)
     let blk_x = FixedArray::make(nb * k, 0.0)
     let upd = FixedArray::make(n * k, 0.0)
@@ -301,40 +306,40 @@ fn lu_solve_multi_raw(
     while k0 < n {
       let k_end = if k0 + nb < n { k0 + nb } else { n }
       let kb = k_end - k0
-      for i = k0 + 1; i < k_end; i = i + 1 {
-        let ri_lu = i * n
-        let ri_x = i * k
-        for p = k0; p < i; p = p + 1 {
-          let lip = lu_raw.unsafe_get(ri_lu + p)
+      // Right-looking diagonal panel with 4-way unrolled non-aliasing row_p
+      for p = k0; p < k_end - 1; p = p + 1 {
+        let rp_x = p * k
+        for j = 0; j < k; j = j + 1 {
+          row_p.unsafe_set(j, x_raw.unsafe_get(rp_x + j))
+        }
+        for i = p + 1; i < k_end; i = i + 1 {
+          let lip = lu_raw.unsafe_get(i * n + p)
           if lip != 0.0 {
-            let rp_x = p * k
+            let ri_x = i * k
             let mut j = 0
             while j + 3 < k {
               x_raw.unsafe_set(
                 ri_x + j,
-                x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+                x_raw.unsafe_get(ri_x + j) - lip * row_p.unsafe_get(j),
               )
               x_raw.unsafe_set(
                 ri_x + j + 1,
-                x_raw.unsafe_get(ri_x + j + 1) -
-                lip * x_raw.unsafe_get(rp_x + j + 1),
+                x_raw.unsafe_get(ri_x + j + 1) - lip * row_p.unsafe_get(j + 1),
               )
               x_raw.unsafe_set(
                 ri_x + j + 2,
-                x_raw.unsafe_get(ri_x + j + 2) -
-                lip * x_raw.unsafe_get(rp_x + j + 2),
+                x_raw.unsafe_get(ri_x + j + 2) - lip * row_p.unsafe_get(j + 2),
               )
               x_raw.unsafe_set(
                 ri_x + j + 3,
-                x_raw.unsafe_get(ri_x + j + 3) -
-                lip * x_raw.unsafe_get(rp_x + j + 3),
+                x_raw.unsafe_get(ri_x + j + 3) - lip * row_p.unsafe_get(j + 3),
               )
               j += 4
             }
             while j < k {
               x_raw.unsafe_set(
                 ri_x + j,
-                x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+                x_raw.unsafe_get(ri_x + j) - lip * row_p.unsafe_get(j),
               )
               j += 1
             }
@@ -358,11 +363,32 @@ fn lu_solve_multi_raw(
         @matrix.dgemm_raw(rem, k, kb, 1.0, blk_a, blk_x, 0.0, upd)
         let x_dst_base = k_end * k
         let u_cnt = rem * k
-        for idx = 0; idx < u_cnt; idx = idx + 1 {
+        let mut idx = 0
+        while idx + 3 < u_cnt {
           x_raw.unsafe_set(
             x_dst_base + idx,
             x_raw.unsafe_get(x_dst_base + idx) - upd.unsafe_get(idx),
           )
+          x_raw.unsafe_set(
+            x_dst_base + idx + 1,
+            x_raw.unsafe_get(x_dst_base + idx + 1) - upd.unsafe_get(idx + 1),
+          )
+          x_raw.unsafe_set(
+            x_dst_base + idx + 2,
+            x_raw.unsafe_get(x_dst_base + idx + 2) - upd.unsafe_get(idx + 2),
+          )
+          x_raw.unsafe_set(
+            x_dst_base + idx + 3,
+            x_raw.unsafe_get(x_dst_base + idx + 3) - upd.unsafe_get(idx + 3),
+          )
+          idx += 4
+        }
+        while idx < u_cnt {
+          x_raw.unsafe_set(
+            x_dst_base + idx,
+            x_raw.unsafe_get(x_dst_base + idx) - upd.unsafe_get(idx),
+          )
+          idx += 1
         }
       }
       k0 += nb
@@ -372,52 +398,52 @@ fn lu_solve_multi_raw(
     while b_end > 0 {
       let b0 = if b_end - nb > 0 { b_end - nb } else { 0 }
       let kb = b_end - b0
-      for i = b_end - 1; i >= b0; i = i - 1 {
-        let ri_lu = i * n
-        let ri_x = i * k
-        for p = i + 1; p < b_end; p = p + 1 {
-          let uip = lu_raw.unsafe_get(ri_lu + p)
+      // Right-looking diagonal panel with 4-way unrolled non-aliasing row_p
+      for p = b_end - 1; p >= b0; p = p - 1 {
+        let rp_lu = p * n
+        let diag = lu_raw.unsafe_get(rp_lu + p)
+        if diag.abs() <= 1.0e-300 {
+          raise @numeric.SingularMatrix("lu_solve_multi: zero diagonal in U")
+        }
+        let inv_d = 1.0 / diag
+        let rp_x = p * k
+        for j = 0; j < k; j = j + 1 {
+          let v = x_raw.unsafe_get(rp_x + j) * inv_d
+          x_raw.unsafe_set(rp_x + j, v)
+          row_p.unsafe_set(j, v)
+        }
+        for i = b0; i < p; i = i + 1 {
+          let uip = lu_raw.unsafe_get(i * n + p)
           if uip != 0.0 {
-            let rp_x = p * k
+            let ri_x = i * k
             let mut j = 0
             while j + 3 < k {
               x_raw.unsafe_set(
                 ri_x + j,
-                x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+                x_raw.unsafe_get(ri_x + j) - uip * row_p.unsafe_get(j),
               )
               x_raw.unsafe_set(
                 ri_x + j + 1,
-                x_raw.unsafe_get(ri_x + j + 1) -
-                uip * x_raw.unsafe_get(rp_x + j + 1),
+                x_raw.unsafe_get(ri_x + j + 1) - uip * row_p.unsafe_get(j + 1),
               )
               x_raw.unsafe_set(
                 ri_x + j + 2,
-                x_raw.unsafe_get(ri_x + j + 2) -
-                uip * x_raw.unsafe_get(rp_x + j + 2),
+                x_raw.unsafe_get(ri_x + j + 2) - uip * row_p.unsafe_get(j + 2),
               )
               x_raw.unsafe_set(
                 ri_x + j + 3,
-                x_raw.unsafe_get(ri_x + j + 3) -
-                uip * x_raw.unsafe_get(rp_x + j + 3),
+                x_raw.unsafe_get(ri_x + j + 3) - uip * row_p.unsafe_get(j + 3),
               )
               j += 4
             }
             while j < k {
               x_raw.unsafe_set(
                 ri_x + j,
-                x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+                x_raw.unsafe_get(ri_x + j) - uip * row_p.unsafe_get(j),
               )
               j += 1
             }
           }
-        }
-        let diag = lu_raw.unsafe_get(ri_lu + i)
-        if diag.abs() <= 1.0e-300 {
-          raise @numeric.SingularMatrix("lu_solve_multi: zero diagonal in U")
-        }
-        let inv_d = 1.0 / diag
-        for j = 0; j < k; j = j + 1 {
-          x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) * inv_d)
         }
       }
       if b0 > 0 {
@@ -433,105 +459,100 @@ fn lu_solve_multi_raw(
         for idx = 0; idx < x_cnt; idx = idx + 1 {
           blk_x.unsafe_set(idx, x_raw.unsafe_get(x_src_base + idx))
         }
-        @matrix.dgemm_raw(b0, k, kb, 1.0, blk_a, blk_x, 0.0, upd)
-        let u_cnt = b0 * k
-        for idx = 0; idx < u_cnt; idx = idx + 1 {
-          x_raw.unsafe_set(idx, x_raw.unsafe_get(idx) - upd.unsafe_get(idx))
-        }
+        // Directly accumulate X[0..b0, :] -= U12 * X[b0..b_end, :] with zero extra buffer copy
+        @matrix.dgemm_raw(b0, k, kb, -1.0, blk_a, blk_x, 1.0, x_raw)
       }
       b_end = b0
     }
     ignore(perm)
     return
   }
-  // Forward substitution: L * Y = X_permuted (L has unit diagonal)
-  for i = 1; i < n; i = i + 1 {
-    let ri_lu = i * n
-    let ri_x = i * k
-    for p = 0; p < i; p = p + 1 {
-      let lip = lu_raw.unsafe_get(ri_lu + p)
+  // Unblocked right-looking forward substitution: L * Y = X_permuted (4-way unrolled)
+  for p = 0; p < n - 1; p = p + 1 {
+    let rp_x = p * k
+    for j = 0; j < k; j = j + 1 {
+      row_p.unsafe_set(j, x_raw.unsafe_get(rp_x + j))
+    }
+    for i = p + 1; i < n; i = i + 1 {
+      let lip = lu_raw.unsafe_get(i * n + p)
       if lip != 0.0 {
-        let rp_x = p * k
+        let ri_x = i * k
         let mut j = 0
         while j + 3 < k {
           x_raw.unsafe_set(
             ri_x + j,
-            x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+            x_raw.unsafe_get(ri_x + j) - lip * row_p.unsafe_get(j),
           )
           x_raw.unsafe_set(
             ri_x + j + 1,
-            x_raw.unsafe_get(ri_x + j + 1) -
-            lip * x_raw.unsafe_get(rp_x + j + 1),
+            x_raw.unsafe_get(ri_x + j + 1) - lip * row_p.unsafe_get(j + 1),
           )
           x_raw.unsafe_set(
             ri_x + j + 2,
-            x_raw.unsafe_get(ri_x + j + 2) -
-            lip * x_raw.unsafe_get(rp_x + j + 2),
+            x_raw.unsafe_get(ri_x + j + 2) - lip * row_p.unsafe_get(j + 2),
           )
           x_raw.unsafe_set(
             ri_x + j + 3,
-            x_raw.unsafe_get(ri_x + j + 3) -
-            lip * x_raw.unsafe_get(rp_x + j + 3),
+            x_raw.unsafe_get(ri_x + j + 3) - lip * row_p.unsafe_get(j + 3),
           )
           j += 4
         }
         while j < k {
           x_raw.unsafe_set(
             ri_x + j,
-            x_raw.unsafe_get(ri_x + j) - lip * x_raw.unsafe_get(rp_x + j),
+            x_raw.unsafe_get(ri_x + j) - lip * row_p.unsafe_get(j),
           )
           j += 1
         }
       }
     }
   }
-  // Backward substitution: U * X = Y
-  for i = n - 1; i >= 0; i = i - 1 {
-    let ri_lu = i * n
-    let ri_x = i * k
-    for p = i + 1; p < n; p = p + 1 {
-      let uip = lu_raw.unsafe_get(ri_lu + p)
+  // Unblocked right-looking backward substitution: U * X = Y (4-way unrolled)
+  for p = n - 1; p >= 0; p = p - 1 {
+    let rp_lu = p * n
+    let diag = lu_raw.unsafe_get(rp_lu + p)
+    if diag.abs() <= 1.0e-300 {
+      raise @numeric.SingularMatrix("lu_solve_multi: zero diagonal in U")
+    }
+    let inv_d = 1.0 / diag
+    let rp_x = p * k
+    for j = 0; j < k; j = j + 1 {
+      let v = x_raw.unsafe_get(rp_x + j) * inv_d
+      x_raw.unsafe_set(rp_x + j, v)
+      row_p.unsafe_set(j, v)
+    }
+    for i = 0; i < p; i = i + 1 {
+      let uip = lu_raw.unsafe_get(i * n + p)
       if uip != 0.0 {
-        let rp_x = p * k
+        let ri_x = i * k
         let mut j = 0
         while j + 3 < k {
           x_raw.unsafe_set(
             ri_x + j,
-            x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+            x_raw.unsafe_get(ri_x + j) - uip * row_p.unsafe_get(j),
           )
           x_raw.unsafe_set(
             ri_x + j + 1,
-            x_raw.unsafe_get(ri_x + j + 1) -
-            uip * x_raw.unsafe_get(rp_x + j + 1),
+            x_raw.unsafe_get(ri_x + j + 1) - uip * row_p.unsafe_get(j + 1),
           )
           x_raw.unsafe_set(
             ri_x + j + 2,
-            x_raw.unsafe_get(ri_x + j + 2) -
-            uip * x_raw.unsafe_get(rp_x + j + 2),
+            x_raw.unsafe_get(ri_x + j + 2) - uip * row_p.unsafe_get(j + 2),
           )
           x_raw.unsafe_set(
             ri_x + j + 3,
-            x_raw.unsafe_get(ri_x + j + 3) -
-            uip * x_raw.unsafe_get(rp_x + j + 3),
+            x_raw.unsafe_get(ri_x + j + 3) - uip * row_p.unsafe_get(j + 3),
           )
           j += 4
         }
         while j < k {
           x_raw.unsafe_set(
             ri_x + j,
-            x_raw.unsafe_get(ri_x + j) - uip * x_raw.unsafe_get(rp_x + j),
+            x_raw.unsafe_get(ri_x + j) - uip * row_p.unsafe_get(j),
           )
           j += 1
         }
       }
-    }
-    let diag = lu_raw.unsafe_get(ri_lu + i)
-    if diag.abs() <= 1.0e-300 {
-      raise @numeric.SingularMatrix("lu_solve_multi: zero diagonal in U")
-    }
-    let inv_d = 1.0 / diag
-    for j = 0; j < k; j = j + 1 {
-      x_raw.unsafe_set(ri_x + j, x_raw.unsafe_get(ri_x + j) * inv_d)
     }
   }
   ignore(perm)
@@ -783,7 +804,10 @@ pub fn det(a : @matrix.Matrix) -> Double raise @numeric.NumericError {
 }
 
 ///|
-/// Inverse of a square non-singular matrix via LU decomposition and row-major multi-RHS `dtrsm`.
+/// Inverse of a square non-singular matrix via LU decomposition (`P * A = L * U`),
+/// triangular inversions `L^-1`, `U^-1`, and `A^-1 = U^-1 * L^-1 * P`.
+/// Uses native SIMD/BLAS `dgemm_fast` for `U^-1 * L^-1` on native targets (`n >= 24`),
+/// and a structure-exploiting triangular product (`2/3 n^3` FLOPs) on pure targets.
 pub fn inv(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
   if !a.is_square() {
     raise @numeric.InvalidDimension("inv: matrix must be square")
@@ -793,20 +817,174 @@ pub fn inv(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError {
     return @matrix.Matrix::zeros(0, 0)
   }
   let (w, perm, _) = lu_factor_raw(a)
+  let l_inv = FixedArray::make(n * n, 0.0)
+  let u_inv = FixedArray::make(n * n, 0.0)
+  let row_buf = FixedArray::make(n, 0.0)
+  // 1. Invert unit lower triangular L: L * L_inv = I (row-major, non-aliasing row_buf)
+  for i = 0; i < n; i = i + 1 {
+    let ri = i * n
+    l_inv.unsafe_set(ri + i, 1.0)
+    if i == 0 {
+      continue
+    }
+    for j = 0; j < i; j = j + 1 {
+      row_buf.unsafe_set(j, -w.unsafe_get(ri + j))
+    }
+    for p = 1; p < i; p = p + 1 {
+      let lip = w.unsafe_get(ri + p)
+      if lip != 0.0 {
+        let rp = p * n
+        let mut j = 0
+        while j + 3 < p {
+          row_buf.unsafe_set(
+            j,
+            row_buf.unsafe_get(j) - lip * l_inv.unsafe_get(rp + j),
+          )
+          row_buf.unsafe_set(
+            j + 1,
+            row_buf.unsafe_get(j + 1) - lip * l_inv.unsafe_get(rp + j + 1),
+          )
+          row_buf.unsafe_set(
+            j + 2,
+            row_buf.unsafe_get(j + 2) - lip * l_inv.unsafe_get(rp + j + 2),
+          )
+          row_buf.unsafe_set(
+            j + 3,
+            row_buf.unsafe_get(j + 3) - lip * l_inv.unsafe_get(rp + j + 3),
+          )
+          j += 4
+        }
+        while j < p {
+          row_buf.unsafe_set(
+            j,
+            row_buf.unsafe_get(j) - lip * l_inv.unsafe_get(rp + j),
+          )
+          j += 1
+        }
+      }
+    }
+    for j = 0; j < i; j = j + 1 {
+      l_inv.unsafe_set(ri + j, row_buf.unsafe_get(j))
+    }
+  }
+  // 2. Invert upper triangular U: U * U_inv = I (row-major, non-aliasing row_buf)
+  for i = n - 1; i >= 0; i = i - 1 {
+    let ri = i * n
+    let diag = w.unsafe_get(ri + i)
+    if diag.abs() <= 1.0e-300 {
+      raise @numeric.SingularMatrix("inv: zero diagonal in U")
+    }
+    let inv_d = 1.0 / diag
+    u_inv.unsafe_set(ri + i, inv_d)
+    if i == n - 1 {
+      continue
+    }
+    for j = i + 1; j < n; j = j + 1 {
+      row_buf.unsafe_set(j, 0.0)
+    }
+    for p = i + 1; p < n; p = p + 1 {
+      let uip = -w.unsafe_get(ri + p) * inv_d
+      if uip != 0.0 {
+        let rp = p * n
+        let mut j = p
+        while j + 3 < n {
+          row_buf.unsafe_set(
+            j,
+            row_buf.unsafe_get(j) + uip * u_inv.unsafe_get(rp + j),
+          )
+          row_buf.unsafe_set(
+            j + 1,
+            row_buf.unsafe_get(j + 1) + uip * u_inv.unsafe_get(rp + j + 1),
+          )
+          row_buf.unsafe_set(
+            j + 2,
+            row_buf.unsafe_get(j + 2) + uip * u_inv.unsafe_get(rp + j + 2),
+          )
+          row_buf.unsafe_set(
+            j + 3,
+            row_buf.unsafe_get(j + 3) + uip * u_inv.unsafe_get(rp + j + 3),
+          )
+          j += 4
+        }
+        while j < n {
+          row_buf.unsafe_set(
+            j,
+            row_buf.unsafe_get(j) + uip * u_inv.unsafe_get(rp + j),
+          )
+          j += 1
+        }
+      }
+    }
+    for j = i + 1; j < n; j = j + 1 {
+      u_inv.unsafe_set(ri + j, row_buf.unsafe_get(j))
+    }
+  }
+  // 3. Multiply Z = U^-1 * L^-1 and apply column permutation A^-1[:, perm[j]] = Z[:, j]
   let out = @matrix.Matrix::zeros(n, n)
   let out_raw = out.raw_data()
-  // Initialize X = P * I directly (row i has 1.0 at column perm[i])
-  for i = 0; i < n; i = i + 1 {
-    out_raw.unsafe_set(i * n + perm.unsafe_get(i), 1.0)
+  if n >= 24 && @accel.dgemm_fast(n, n, n, 1.0, u_inv, l_inv, 0.0, out_raw) == 0 {
+    for i = 0; i < n; i = i + 1 {
+      let ri = i * n
+      for j = 0; j < n; j = j + 1 {
+        row_buf.unsafe_set(j, out_raw.unsafe_get(ri + j))
+      }
+      for j = 0; j < n; j = j + 1 {
+        out_raw.unsafe_set(ri + perm.unsafe_get(j), row_buf.unsafe_get(j))
+      }
+    }
+  } else {
+    // Exploit upper * unit-lower triangular structure: Z[i, j] = sum_{p=max(i,j)}^{n-1} U_inv[i,p] * L_inv[p,j]
+    for i = 0; i < n; i = i + 1 {
+      let ri = i * n
+      for j = 0; j < n; j = j + 1 {
+        row_buf.unsafe_set(j, 0.0)
+      }
+      for p = i; p < n; p = p + 1 {
+        let uip = u_inv.unsafe_get(ri + p)
+        if uip != 0.0 {
+          row_buf.unsafe_set(p, row_buf.unsafe_get(p) + uip)
+          let rp = p * n
+          let mut j = 0
+          while j + 3 < p {
+            row_buf.unsafe_set(
+              j,
+              row_buf.unsafe_get(j) + uip * l_inv.unsafe_get(rp + j),
+            )
+            row_buf.unsafe_set(
+              j + 1,
+              row_buf.unsafe_get(j + 1) + uip * l_inv.unsafe_get(rp + j + 1),
+            )
+            row_buf.unsafe_set(
+              j + 2,
+              row_buf.unsafe_get(j + 2) + uip * l_inv.unsafe_get(rp + j + 2),
+            )
+            row_buf.unsafe_set(
+              j + 3,
+              row_buf.unsafe_get(j + 3) + uip * l_inv.unsafe_get(rp + j + 3),
+            )
+            j += 4
+          }
+          while j < p {
+            row_buf.unsafe_set(
+              j,
+              row_buf.unsafe_get(j) + uip * l_inv.unsafe_get(rp + j),
+            )
+            j += 1
+          }
+        }
+      }
+      for j = 0; j < n; j = j + 1 {
+        out_raw.unsafe_set(ri + perm.unsafe_get(j), row_buf.unsafe_get(j))
+      }
+    }
   }
-  lu_solve_multi_raw(w, perm, n, out_raw, n)
   out
 }
 
 ///|
 /// Cholesky decomposition `A = L * L^T` for symmetric positive definite matrices.
-/// Dispatches to LAPACK `dpotrf` when available and `n >= 24`, Level-3 blocked Cholesky (`nb = 32`)
-/// when `n >= 64`, and unblocked row-major Cholesky for smaller sizes.
+/// Uses Level-3 blocked Cholesky (`nb = 32`) when `n >= 160`, and 4-way unrolled row-major
+/// Cholesky with cached inverse diagonals for smaller sizes.
 pub fn cholesky(
   a : @matrix.Matrix,
 ) -> CholeskyResult raise @numeric.NumericError {
@@ -820,7 +998,8 @@ pub fn cholesky(
   let l = @matrix.Matrix::zeros(n, n)
   let l_raw = l.raw_data()
   let a_raw = a.raw_data()
-  if n >= 64 {
+  let inv_diag = FixedArray::make(n, 0.0)
+  if n >= 160 {
     // Copy lower triangle of A into L
     for i = 0; i < n; i = i + 1 {
       let ri = i * n
@@ -852,9 +1031,11 @@ pub fn cholesky(
                 "cholesky: non-positive pivot \{sum} at index \{i}",
               )
             }
-            l_raw.unsafe_set(ri + j, sum.sqrt())
+            let d = sum.sqrt()
+            l_raw.unsafe_set(ri + j, d)
+            inv_diag.unsafe_set(i, 1.0 / d)
           } else {
-            l_raw.unsafe_set(ri + j, sum / l_raw.unsafe_get(rj + j))
+            l_raw.unsafe_set(ri + j, sum * inv_diag.unsafe_get(j))
           }
         }
       }
@@ -865,11 +1046,24 @@ pub fn cholesky(
           let ri = i * n
           for j = k0; j < k_end; j = j + 1 {
             let rj = j * n
-            let mut sum = l_raw.unsafe_get(ri + j)
-            for p = k0; p < j; p = p + 1 {
-              sum -= l_raw.unsafe_get(ri + p) * l_raw.unsafe_get(rj + p)
+            let mut s0 = 0.0
+            let mut s1 = 0.0
+            let mut s2 = 0.0
+            let mut s3 = 0.0
+            let mut p = k0
+            while p + 3 < j {
+              s0 += l_raw.unsafe_get(ri + p) * l_raw.unsafe_get(rj + p)
+              s1 += l_raw.unsafe_get(ri + p + 1) * l_raw.unsafe_get(rj + p + 1)
+              s2 += l_raw.unsafe_get(ri + p + 2) * l_raw.unsafe_get(rj + p + 2)
+              s3 += l_raw.unsafe_get(ri + p + 3) * l_raw.unsafe_get(rj + p + 3)
+              p += 4
             }
-            l_raw.unsafe_set(ri + j, sum / l_raw.unsafe_get(rj + j))
+            let mut sum = l_raw.unsafe_get(ri + j) - (s0 + s1 + (s2 + s3))
+            while p < j {
+              sum -= l_raw.unsafe_get(ri + p) * l_raw.unsafe_get(rj + p)
+              p += 1
+            }
+            l_raw.unsafe_set(ri + j, sum * inv_diag.unsafe_get(j))
           }
         }
         // 3. Trailing symmetric rank-k update A22 -= L21 * L21^T via fast GEMM
@@ -898,26 +1092,60 @@ pub fn cholesky(
     }
     return { l, }
   }
-  // Unblocked row-major Cholesky for small/medium matrices
+  // Unblocked 4-way unrolled row-major Cholesky with cached reciprocal pivots
   for i = 0; i < n; i = i + 1 {
     let ri = i * n
-    for j = 0; j <= i; j = j + 1 {
+    for j = 0; j < i; j = j + 1 {
       let rj = j * n
-      let mut sum = a_raw.unsafe_get(ri + j)
-      for k = 0; k < j; k = k + 1 {
+      let mut s0 = 0.0
+      let mut s1 = 0.0
+      let mut s2 = 0.0
+      let mut s3 = 0.0
+      let mut k = 0
+      while k + 3 < j {
+        s0 += l_raw.unsafe_get(ri + k) * l_raw.unsafe_get(rj + k)
+        s1 += l_raw.unsafe_get(ri + k + 1) * l_raw.unsafe_get(rj + k + 1)
+        s2 += l_raw.unsafe_get(ri + k + 2) * l_raw.unsafe_get(rj + k + 2)
+        s3 += l_raw.unsafe_get(ri + k + 3) * l_raw.unsafe_get(rj + k + 3)
+        k += 4
+      }
+      let mut sum = a_raw.unsafe_get(ri + j) - (s0 + s1 + (s2 + s3))
+      while k < j {
         sum -= l_raw.unsafe_get(ri + k) * l_raw.unsafe_get(rj + k)
+        k += 1
       }
-      if i == j {
-        if sum <= 0.0 {
-          raise @numeric.NotPositiveDefinite(
-            "cholesky: non-positive pivot \{sum} at index \{i}",
-          )
-        }
-        l_raw.unsafe_set(ri + j, sum.sqrt())
-      } else {
-        l_raw.unsafe_set(ri + j, sum / l_raw.unsafe_get(rj + j))
-      }
+      l_raw.unsafe_set(ri + j, sum * inv_diag.unsafe_get(j))
     }
+    let mut d0 = 0.0
+    let mut d1 = 0.0
+    let mut d2 = 0.0
+    let mut d3 = 0.0
+    let mut k = 0
+    while k + 3 < i {
+      let v0 = l_raw.unsafe_get(ri + k)
+      let v1 = l_raw.unsafe_get(ri + k + 1)
+      let v2 = l_raw.unsafe_get(ri + k + 2)
+      let v3 = l_raw.unsafe_get(ri + k + 3)
+      d0 += v0 * v0
+      d1 += v1 * v1
+      d2 += v2 * v2
+      d3 += v3 * v3
+      k += 4
+    }
+    let mut diag = a_raw.unsafe_get(ri + i) - (d0 + d1 + (d2 + d3))
+    while k < i {
+      let v = l_raw.unsafe_get(ri + k)
+      diag -= v * v
+      k += 1
+    }
+    if diag <= 0.0 {
+      raise @numeric.NotPositiveDefinite(
+        "cholesky: non-positive pivot \{diag} at index \{i}",
+      )
+    }
+    let root = diag.sqrt()
+    l_raw.unsafe_set(ri + i, root)
+    inv_diag.unsafe_set(i, 1.0 / root)
   }
   { l, }
 }
