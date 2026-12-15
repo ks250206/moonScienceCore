@@ -1,44 +1,628 @@
 ---
-title: tensor — NDArray, Broadcasting, Matmul & Tensordot
-description: API reference for ks250206/moonScienceCore/tensor covering general-rank NDArray storage, NumPy-style broadcasting, axis reductions, reshape/transpose, batched N-D matmul, outer product, and tensordot contractions.
+title: tensor — N-D Tensor, Broadcasting, Einsum & Neural Network Ops
+description: Complete API reference for ks250206/moonScienceCore/tensor covering contiguous N-D Tensor arrays, NumPy-style broadcasting, tiled transpose, GEMM-backed batched matmul, tensordot, multi-operand einsum, gather/scatter_add, activations, softmax/layer_norm, losses, im2col conv1d/conv2d, and 2D pooling.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/tensor`
 
-The `tensor` package (Phase 6) adds general-rank `NDArray` computation (`Tensor { shape, strides, data }`) on top of `moonScienceCore`, supporting NumPy-compatible right-aligned broadcasting, arbitrary axis permutations, axis reductions, batched N-D `matmul`, outer products, and general `tensordot` contractions.
+The `tensor` package provides a high-performance, row-major contiguous **N-dimensional array (`Tensor`)** library for scientific computing, tensor algebra, and deep learning. It features zero-division odometer NumPy-style **broadcasting**, 32×32 cache-tiled **transpose**, GEMM-accelerated **batched `matmul`**, **`tensordot`**, multi-operand **`einsum`** (with automatic GEMM routing and greedy pairwise contraction), slicing/concatenation/stacking, **`gather` / `scatter_add` / `where_select` / `clip`**, numerically stable neural **activations and normalizations** (`relu`, `leaky_relu`, `sigmoid`, `softplus`, `gelu`, `silu`, `tanh`, `logsumexp`, `softmax`, `log_softmax`, `layer_norm`), **losses and divergences** (`mse_loss`, `huber_loss`, `cross_entropy_loss`, `kl_divergence`), and `im2col` + GEMM **1D/2D convolutions and 2D pooling**.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit BLIS 3×4 GEMM kernel) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** (automatically accelerates `matmul`, `einsum`, `conv1d`, `conv2d` via `@accel` native BLAS when enabled) |
+
+## Mathematical & Algorithmic Notes
+
+- **Row-Major Contiguous Layout**: A tensor of shape `[d_0, d_1, ..., d_{r-1}]` stores elements in a flat `FixedArray[Double]` with C-order strides $s_k = \prod_{j=k+1}^{r-1} d_j$. Scalar tensors have `shape = []`, `strides = []`, and `size() == 1`.
+- **Zero-Division Broadcast & Transpose Kernels**: `broadcast_zip`, `where_select`, `transpose`, `slice_axis`, `concat`, and axis reductions use unit-stride inner loops and division-free coordinate odometers; 2D and batched trailing-2D transposes use 32×32 cache blocking.
+- **GEMM-Accelerated Contractions**: `matmul`, `tensordot`, `einsum` (2-operand and greedy pairwise $\ge 3$-operand contractions), `conv1d`, and `conv2d` dispatch through `@matrix.dgemm_raw` / `@accel.dgemm_fast` (with Pure MoonBit BLIS 3×4 fallback).
+- **Numerical Stability**: `sum` uses Neumaier compensated summation; `sigmoid`, `softplus`, `logsumexp`, `softmax`, `log_softmax`, and `cross_entropy_loss` use branch-safe / max-shifted formulations to prevent overflow and underflow.
 
 ## Quick Start
 
 ```moonbit
-fn tensor_example() -> Unit raise @numeric.NumericError {
-  // Broadcasting [2, 3] + [1, 3] -> [2, 3]
-  let a = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-  let bias = @tensor.Tensor::new([1, 3], [10.0, 20.0, 30.0])
-  let shifted = a.add(bias)
+fn tensor_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. Batched matrix multiplication with broadcasting: [2, 3, 4] @ [4, 2] -> [2, 3, 2]
+  let a = @tensor.Tensor::ones([2, 3, 4])
+  let b = @tensor.Tensor::full([4, 2], 0.5)
+  let c = @tensor.matmul(a, b)
 
-  // Batched matmul: [2, 2, 3] @ [1, 3, 2] -> [2, 2, 2]
-  let ba = @tensor.Tensor::ones([2, 2, 3])
-  let bb = @tensor.Tensor::ones([1, 3, 2])
-  let bc = @tensor.matmul(ba, bb)
+  // 2. Multi-operand Einstein summation
+  let m1 = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  let m2 = @tensor.Tensor::new([3, 2], [1.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+  let prod = @tensor.einsum("ij,jk->ik", [m1, m2])
 
-  // General Einstein contraction via tensordot
-  let frob_sq = @tensor.tensordot(a, a, [0, 1], [0, 1]).get([])
-  println("shifted[1,2] = \{shifted.get([1, 2])}, bc shape = \{bc.shape}, ||a||_F^2 = \{frob_sq}")
+  // 3. 2D convolution + activation + pooling + cross-entropy
+  let img = @tensor.Tensor::ones([1, 1, 4, 4])
+  let kernel = @tensor.Tensor::full([2, 1, 3, 3], 0.25)
+  let feat = @tensor.conv2d(img, kernel, stride=1, padding=1).gelu()
+  let pooled = @tensor.max_pool2d(feat, 2)
+  let probs = prod.softmax(1)
+
+  println("c shape=\{c.shape}, pooled shape=\{pooled.shape}, probs=\{probs.data}")
 }
 ```
 
-## Reference
+---
 
-| Category | Methods / Functions |
-| --- | --- |
-| **Constructors & Bridges** | `Tensor::new`, `zeros`, `ones`, `full`, `from_matrix`, `to_matrix` |
-| **Shape & Indexing** | `ndim`, `size`, `get(indices)`, `set_in_place(indices, val)`, `reshape`, `transpose(axes?)`, `squeeze`, `unsqueeze`, `slice_axis`, `concat`, `stack` |
-| **Broadcasting Ops** | `broadcast_shape`, `broadcast_zip`, `add`, `sub`, `mul`, `div`, `map`, `approx_eq` |
-| **Reductions** | `sum`, `mean`, `sum_axis(axis, keepdims?)`, `mean_axis(axis, keepdims?)`, `max_argmin_axis(axis, find_min?)` |
-| **Contractions** | `matmul(a, b)` (1D, 2D, batched N-D), `tensordot(a, b, axes_a, axes_b)`, `outer(a, b)`, `einsum(subscripts, operands)` |
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Cause in `tensor` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Negative axis length, element-count mismatch in `new`/`from_fixed`/`reshape`, non-2D tensor in `to_matrix`, incompatible broadcast shapes, inner/channel/spatial dimension mismatch in `matmul`/`tensordot`/`einsum`/`conv1d`/`conv2d`/`max_pool2d`/`avg_pool2d`/`concat`/`stack`/`scatter_add`/`where_select`/`mse_loss`/`huber_loss`/`cross_entropy_loss`/`kl_divergence`, or empty reduction axis in `logsumexp`/`softmax`/`log_softmax`/`layer_norm`. |
+| `@numeric.InvalidInput(String)` | Empty tensor list in `concat`/`stack`, empty tensor in `mean`/`mse_loss`/`huber_loss`, invalid axis permutation in `transpose`, invalid `einsum` subscript syntax or unknown output label, `min_val > max_val` or `NaN` in `clip`, negative/NaN `eps` in `layer_norm`, non-positive `delta` in `huber_loss`, or invalid `stride`/`padding`/`kernel_size`. |
+| `@numeric.OutOfRange(String)` | Axis index outside `[0, ndim)` (or `[0, ndim]` for `unsqueeze` and `stack`), or empty axis in `max_argmin_axis`. |
+| `@numeric.BoundsError(String)` | Out-of-bounds element index in `get`/`set_in_place`, slice bounds `[start, stop)` in `slice_axis`, index in `gather`/`scatter_add`, or class label in `cross_entropy_loss`. |
+
+---
+
+## Traits
+
+`Tensor` derives `Eq` and `@debug.Debug`. Because binary tensor arithmetic may fail on incompatible broadcast shapes, element-wise operations are exposed as fallible methods (`add`, `sub`, `mul`, `div`) returning `Tensor raise @numeric.NumericError` rather than infallible operator traits.
+
+---
+
+## Complete Types Reference
+
+### `Tensor`
+
+General-rank floating-point tensor (`NDArray`) backed by contiguous row-major `FixedArray[Double]`.
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Tensor {
+  shape : Array[Int]
+  strides : Array[Int]
+  data : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `shape` | `Array[Int]` | Axis extents `[d_0, d_1, ..., d_{r-1}]` (`[]` for a 0-D scalar tensor). |
+| `strides` | `Array[Int]` | C-order row-major strides in elements along each axis. |
+| `data` | `FixedArray[Double]` | Contiguous backing buffer of length $\prod_i d_i$. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Constructors & Matrix Interop
+
+#### `Tensor::new`
+
+```moonbit
+pub fn Tensor::new(
+  shape : Array[Int],
+  values : Array[Double],
+) -> Tensor raise @numeric.NumericError
+```
+
+Creates a `Tensor` of `shape` copied from flat row-major `values`.
+
+- **Raises:** `@numeric.InvalidDimension` if any axis length is negative or `values.length() != product(shape)`.
+
+```moonbit
+let t = @tensor.Tensor::new([2, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+```
+
+#### `Tensor::from_fixed`
+
+```moonbit
+pub fn Tensor::from_fixed(
+  shape : Array[Int],
+  data : FixedArray[Double],
+) -> Tensor raise @numeric.NumericError
+```
+
+Creates a `Tensor` of `shape` by defensively copying `data : FixedArray[Double]`.
+
+- **Raises:** `@numeric.InvalidDimension` if any axis length is negative or `data.length() != product(shape)`.
+
+#### `Tensor::zeros` / `Tensor::ones` / `Tensor::full`
+
+```moonbit
+pub fn Tensor::zeros(shape : Array[Int]) -> Tensor raise @numeric.NumericError
+pub fn Tensor::ones(shape : Array[Int]) -> Tensor raise @numeric.NumericError
+pub fn Tensor::full(shape : Array[Int], val : Double) -> Tensor raise @numeric.NumericError
+```
+
+Constructs tensors filled with `0.0`, `1.0`, or an arbitrary constant `val`.
+
+- **Raises:** `@numeric.InvalidDimension` if any axis length is negative.
+
+#### `Tensor::from_matrix` / `Tensor::to_matrix`
+
+```moonbit
+pub fn Tensor::from_matrix(m : @matrix.Matrix) -> Tensor
+pub fn Tensor::to_matrix(self : Tensor) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Converts between a 2D `@matrix.Matrix` and a rank-2 `Tensor` (copying backing storage).
+
+- **Raises:** `to_matrix` raises `@numeric.InvalidDimension` if `self.ndim() != 2`.
+
+```moonbit
+let m = @matrix.Matrix::identity(3)
+let t = @tensor.Tensor::from_matrix(m)
+let back = t.to_matrix()
+```
+
+---
+
+### Metadata, Element Access & Approximate Equality
+
+#### `Tensor::ndim` / `Tensor::size`
+
+```moonbit
+pub fn Tensor::ndim(self : Tensor) -> Int
+pub fn Tensor::size(self : Tensor) -> Int
+```
+
+Returns the rank (`shape.length()`) and total element count (`data.length()`).
+
+#### `Tensor::get` / `Tensor::set_in_place`
+
+```moonbit
+pub fn Tensor::get(self : Tensor, indices : Array[Int]) -> Double raise @numeric.NumericError
+pub fn Tensor::set_in_place(self : Tensor, indices : Array[Int], val : Double) -> Unit raise @numeric.NumericError
+```
+
+Reads or mutates the element at multi-index `indices`.
+
+- **Raises:** `@numeric.InvalidDimension` if `indices.length() != ndim`; `@numeric.BoundsError` if any index is out of range.
+
+#### `Tensor::approx_eq`
+
+```moonbit
+pub fn Tensor::approx_eq(
+  self : Tensor,
+  other : Tensor,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+Returns `true` iff `self` and `other` have identical shapes and every element satisfies `@numeric.approx_eq(a, b, rtol~, atol~)`.
+
+---
+
+### Shape Manipulation, Slicing, Concatenation & Stacking
+
+#### `Tensor::reshape`
+
+```moonbit
+pub fn Tensor::reshape(
+  self : Tensor,
+  new_shape : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+Returns a copied tensor with `new_shape` preserving row-major order.
+
+- **Raises:** `@numeric.InvalidDimension` if any axis is negative or `product(new_shape) != self.size()`.
+
+#### `Tensor::transpose`
+
+```moonbit
+pub fn Tensor::transpose(
+  self : Tensor,
+  axes? : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+Permutes axes according to `axes` (reverses all axes when omitted). Fast-paths identity, 2D, and batched trailing-2D permutations with 32×32 cache tiling.
+
+- **Raises:** `@numeric.InvalidDimension` if `axes.length() != ndim`; `@numeric.InvalidInput` if `axes` is not a valid permutation of `0 .. ndim - 1`.
+
+#### `Tensor::squeeze` / `Tensor::unsqueeze`
+
+```moonbit
+pub fn Tensor::squeeze(self : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::unsqueeze(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+```
+
+`squeeze` removes all axes of length `1`; `unsqueeze` inserts a size-`1` axis at `axis` in `[0, ndim]`.
+
+- **Raises:** `unsqueeze` raises `@numeric.OutOfRange` if `axis < 0 || axis > ndim`.
+
+#### `Tensor::slice_axis`
+
+```moonbit
+pub fn Tensor::slice_axis(
+  self : Tensor,
+  axis : Int,
+  start : Int,
+  stop : Int,
+) -> Tensor raise @numeric.NumericError
+```
+
+Extracts the contiguous sub-tensor `[start, stop)` along `axis`.
+
+- **Raises:** `@numeric.OutOfRange` for invalid `axis`; `@numeric.BoundsError` if `start < 0 || stop > shape[axis] || start > stop`.
+
+#### `concat` / `stack`
+
+```moonbit
+pub fn concat(tensors : Array[Tensor], axis : Int) -> Tensor raise @numeric.NumericError
+pub fn stack(tensors : Array[Tensor], axis : Int) -> Tensor raise @numeric.NumericError
+```
+
+- `concat`: Joins tensors along an existing `axis` (all other axes must match).
+- `stack`: Stacks equal-shaped tensors along a newly inserted `axis` in `[0, ndim]`.
+
+```moonbit
+let a = @tensor.Tensor::ones([2, 3])
+let b = @tensor.Tensor::zeros([2, 3])
+let cat = @tensor.concat([a, b], 0)   // shape [4, 3]
+let stk = @tensor.stack([a, b], 0)    // shape [2, 2, 3]
+```
+
+---
+
+### Broadcasting, Elementwise Arithmetic, Masking & Indexing
+
+#### `broadcast_shape`
+
+```moonbit
+pub fn broadcast_shape(
+  a : Array[Int],
+  b : Array[Int],
+) -> Array[Int] raise @numeric.NumericError
+```
+
+Computes the NumPy-compatible right-aligned broadcast shape of shapes `a` and `b`.
+
+- **Raises:** `@numeric.InvalidDimension` if any aligned axes differ and neither is `1`.
+
+#### `Tensor::broadcast_zip`
+
+```moonbit
+pub fn Tensor::broadcast_zip(
+  self : Tensor,
+  other : Tensor,
+  op : (Double, Double) -> Double,
+) -> Tensor raise @numeric.NumericError
+```
+
+Applies an arbitrary binary function `op` element-wise across `self` and `other` with full NumPy broadcasting.
+
+#### `Tensor::add` / `Tensor::sub` / `Tensor::mul` / `Tensor::div`
+
+```moonbit
+pub fn Tensor::add(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::sub(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::mul(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+pub fn Tensor::div(self : Tensor, other : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+Element-wise `+`, `-`, `*`, `/` with fast same-shape inner loops and automatic NumPy broadcasting fallback.
+
+#### `Tensor::map`
+
+```moonbit
+pub fn Tensor::map(self : Tensor, f : (Double) -> Double) -> Tensor
+```
+
+Applies unary function `f` to every element and returns a new tensor of identical shape.
+
+#### `Tensor::clip`
+
+```moonbit
+pub fn Tensor::clip(
+  self : Tensor,
+  min_val : Double,
+  max_val : Double,
+) -> Tensor raise @numeric.NumericError
+```
+
+Clamps all elements to `[min_val, max_val]`.
+
+- **Raises:** `@numeric.InvalidInput` if `min_val > max_val` or either bound is `NaN`.
+
+#### `where_select`
+
+```moonbit
+pub fn where_select(
+  mask : Array[Bool],
+  a : Tensor,
+  b : Tensor,
+) -> Tensor raise @numeric.NumericError
+```
+
+Element-wise conditional selection returning `a[i]` where `mask[i]` is `true` and `b[i]` otherwise. Supports NumPy broadcasting between `a` and `b` provided `mask.length()` equals the broadcast total size.
+
+- **Raises:** `@numeric.InvalidDimension` if `a` and `b` are not broadcast-compatible or `mask.length()` does not match the output size.
+
+#### `Tensor::gather`
+
+```moonbit
+pub fn Tensor::gather(
+  self : Tensor,
+  axis : Int,
+  indices : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+Selects slices along `axis` at positions given by `indices`, returning a tensor whose `axis` dimension has length `indices.length()`.
+
+- **Raises:** `@numeric.OutOfRange` for invalid `axis`; `@numeric.BoundsError` if any index is outside `[0, shape[axis])`.
+
+#### `Tensor::scatter_add`
+
+```moonbit
+pub fn Tensor::scatter_add(
+  self : Tensor,
+  axis : Int,
+  indices : Array[Int],
+  updates : Tensor,
+) -> Tensor raise @numeric.NumericError
+```
+
+Returns a copy of `self` with slices of `updates` accumulated additively into positions `indices` along `axis`. Duplicate indices sum cleanly.
+
+- **Raises:** `@numeric.OutOfRange` for invalid `axis`; `@numeric.InvalidDimension` if `updates` shape does not match `self` (except `updates.shape[axis] == indices.length()`); `@numeric.BoundsError` if any index is out of range.
+
+```moonbit
+let base = @tensor.Tensor::zeros([4, 2])
+let upd = @tensor.Tensor::ones([3, 2])
+let out = base.scatter_add(0, [1, 3, 1], upd) // row 1 becomes [2.0, 2.0], row 3 becomes [1.0, 1.0]
+```
+
+---
+
+### Reductions
+
+#### `Tensor::sum` / `Tensor::mean`
+
+```moonbit
+pub fn Tensor::sum(self : Tensor) -> Double
+pub fn Tensor::mean(self : Tensor) -> Double raise @numeric.NumericError
+```
+
+All-element Neumaier compensated sum and arithmetic mean (`mean` raises `@numeric.InvalidInput` on empty tensors).
+
+#### `Tensor::sum_axis` / `Tensor::mean_axis`
+
+```moonbit
+pub fn Tensor::sum_axis(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+
+pub fn Tensor::mean_axis(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+```
+
+Reduces along `axis` via a unit-stride 3-loop kernel (`mean_axis` fuses scaling in place).
+
+- **Raises:** `@numeric.OutOfRange` if `axis < 0 || axis >= ndim`.
+
+#### `Tensor::max_argmin_axis`
+
+```moonbit
+pub fn Tensor::max_argmin_axis(
+  self : Tensor,
+  axis : Int,
+  find_min? : Bool = false,
+) -> (Tensor, Array[Int]) raise @numeric.NumericError
+```
+
+Returns `(values, indices)` containing the maximum and argmax along `axis` (or minimum and argmin when `find_min=true`).
+
+- **Raises:** `@numeric.OutOfRange` if `axis` is out of range or `shape[axis] == 0`.
+
+#### `Tensor::logsumexp`
+
+```moonbit
+pub fn Tensor::logsumexp(
+  self : Tensor,
+  axis : Int,
+  keepdims? : Bool = false,
+) -> Tensor raise @numeric.NumericError
+```
+
+Numerically stable max-shifted $\ln \sum_k \exp(x_k)$ reduction along `axis`.
+
+- **Raises:** `@numeric.OutOfRange` for invalid `axis`; `@numeric.InvalidDimension` if `shape[axis] == 0`.
+
+---
+
+### Tensor Contractions & Einstein Summation
+
+#### `matmul`
+
+```moonbit
+pub fn matmul(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+Batched N-D matrix multiplication `[..., M, K] @ [..., K, N] -> [..., M, N]` with NumPy broadcasting across leading batch axes, plus 1D inner product `[K] @ [K] -> []` (scalar tensor). Routes through `@matrix.dgemm_raw` / `@accel.dgemm_fast`.
+
+- **Raises:** `@numeric.InvalidDimension` on rank/inner-dimension or batch-broadcast mismatch.
+
+#### `tensordot`
+
+```moonbit
+pub fn tensordot(
+  a : Tensor,
+  b : Tensor,
+  axes_a : Array[Int],
+  axes_b : Array[Int],
+) -> Tensor raise @numeric.NumericError
+```
+
+Contracts paired axes `axes_a[i]` of `a` with `axes_b[i]` of `b` using minimal transposes and zero-copy GEMM.
+
+- **Raises:** `@numeric.InvalidDimension` if `axes_a.length() != axes_b.length()` or contracted axis sizes differ.
+
+#### `outer`
+
+```moonbit
+pub fn outer(a : Tensor, b : Tensor) -> Tensor raise @numeric.NumericError
+```
+
+Generalized tensor outer product (`tensordot(a, b, [], [])`), producing shape `a.shape + b.shape`.
+
+#### `einsum`
+
+```moonbit
+pub fn einsum(
+  subscripts : String,
+  operands : Array[Tensor],
+) -> Tensor raise @numeric.NumericError
+```
+
+Explicit-output Einstein summation (requires `'->'`) supporting arbitrary 1-, 2-, and multi-operand index expressions including transposes (`"ij->ji"`), traces (`"ii->"`), diagonals (`"ii->i"`), inner/outer/Hadamard products (`"ij,ij->"`, `"i,j->ij"`, `"ij,ij->ij"`), batched matrix multiplies (`"bij,bjk->bik"`), and chained multi-tensor contractions (`"ij,jk,kl->il"`). Automatically dispatches 2-operand contractions to batched GEMM, greedily optimizes pairwise contraction order for $\ge 3$ operands, and uses a division-free odometer loop for diagonal/trace patterns.
+
+- **Raises:** `@numeric.InvalidInput` if `'->'` is absent, operand count mismatches, or an output label does not appear in inputs; `@numeric.InvalidDimension` on rank or shared-label dimension mismatch.
+
+```moonbit
+let tr = @tensor.einsum("ii->", [mat])
+let chain = @tensor.einsum("ij,jk,kl->il", [a, b, c])
+```
+
+---
+
+### Neural-Network Activations & Normalizations
+
+```moonbit
+pub fn Tensor::relu(self : Tensor) -> Tensor
+pub fn Tensor::leaky_relu(self : Tensor, alpha? : Double = 0.01) -> Tensor
+pub fn Tensor::sigmoid(self : Tensor) -> Tensor
+pub fn Tensor::softplus(self : Tensor, beta? : Double = 1.0) -> Tensor raise @numeric.NumericError
+pub fn Tensor::gelu(self : Tensor) -> Tensor
+pub fn Tensor::silu(self : Tensor) -> Tensor
+pub fn Tensor::tanh(self : Tensor) -> Tensor
+pub fn Tensor::softmax(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+pub fn Tensor::log_softmax(self : Tensor, axis : Int) -> Tensor raise @numeric.NumericError
+pub fn Tensor::layer_norm(self : Tensor, axis : Int, eps? : Double = 1.0e-5) -> Tensor raise @numeric.NumericError
+```
+
+- `relu`: $\max(0, x)$.
+- `leaky_relu`: $x$ if $x > 0$ else $\alpha x$.
+- `sigmoid`: overflow-safe $1 / (1 + e^{-x})$.
+- `softplus`: overflow-safe $\frac{1}{\beta}\ln(1 + e^{\beta x})$.
+- `gelu`: exact $\frac{1}{2} x \bigl(1 + \operatorname{erf}(x/\sqrt{2})\bigr)$.
+- `silu`: Swish $x \cdot \sigma(x)$.
+- `tanh`: $\tanh(x)$.
+- `softmax` / `log_softmax`: max-shifted probability / log-probability normalization along `axis`. Raises `@numeric.OutOfRange` (invalid `axis`) or `@numeric.InvalidDimension` (empty `axis`).
+- `layer_norm`: $(x - \mu) / \sqrt{\sigma^2 + \varepsilon}$ along `axis`. Raises `@numeric.OutOfRange`, `@numeric.InvalidDimension`, or `@numeric.InvalidInput` (`eps < 0` or `NaN`).
+
+---
+
+### Loss Functions & Divergences
+
+#### `mse_loss`
+
+```moonbit
+pub fn mse_loss(pred : Tensor, target : Tensor) -> Double raise @numeric.NumericError
+```
+
+Mean squared error $\frac{1}{N}\sum_{i=1}^N (p_i - t_i)^2$. Raises `@numeric.InvalidDimension` on shape mismatch or `@numeric.InvalidInput` on empty tensors.
+
+#### `huber_loss`
+
+```moonbit
+pub fn huber_loss(
+  pred : Tensor,
+  target : Tensor,
+  delta? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+Mean Huber (smooth L1) loss using $\frac{1}{2}d^2$ for $\lvert d \rvert \le \delta$ and $\delta(\lvert d \rvert - \frac{1}{2}\delta)$ otherwise. Raises `@numeric.InvalidDimension` on shape mismatch or `@numeric.InvalidInput` if `delta <= 0`, `NaN`, or empty tensor.
+
+#### `cross_entropy_loss`
+
+```moonbit
+pub fn cross_entropy_loss(
+  logits : Tensor,
+  targets : Array[Int],
+) -> Double raise @numeric.NumericError
+```
+
+Mean negative log-likelihood from 2D `logits` (`[batch, num_classes]`) and integer class labels `targets` (`length == batch`), computed via `log_softmax(1)`. Raises `@numeric.InvalidDimension` or `@numeric.BoundsError`.
+
+#### `kl_divergence`
+
+```moonbit
+pub fn kl_divergence(
+  log_p : Tensor,
+  log_q : Tensor,
+) -> Double raise @numeric.NumericError
+```
+
+Computes Kullback–Leibler divergence $D_{\text{KL}}(P \parallel Q) = \sum_i e^{\ln p_i} (\ln p_i - \ln q_i)$ from equal-shaped log-probability tensors (zero-probability entries are safely skipped). Raises `@numeric.InvalidDimension` on shape mismatch.
+
+---
+
+### Convolutions & Spatial Pooling
+
+#### `conv1d`
+
+```moonbit
+pub fn conv1d(
+  input : Tensor,
+  weight : Tensor,
+  bias? : Tensor,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> Tensor raise @numeric.NumericError
+```
+
+1D cross-correlation via `im2col` + `@matrix.dgemm_raw`:
+- `input`: `[N, C_in, L]`
+- `weight`: `[C_out, C_in, K]`
+- `bias` (optional): `[C_out]`
+- **Returns:** `[N, C_out, L_out]` with $L_{\text{out}} = \lfloor (L + 2\cdot\text{padding} - K) / \text{stride} \rfloor + 1$.
+
+#### `conv2d`
+
+```moonbit
+pub fn conv2d(
+  input : Tensor,
+  weight : Tensor,
+  bias? : Tensor,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> Tensor raise @numeric.NumericError
+```
+
+2D cross-correlation via `im2col` + `@matrix.dgemm_raw`:
+- `input`: `[N, C_in, H, W]`
+- `weight`: `[C_out, C_in, KH, KW]`
+- `bias` (optional): `[C_out]`
+- **Returns:** `[N, C_out, H_out, W_out]`.
+
+#### `max_pool2d` / `avg_pool2d`
+
+```moonbit
+pub fn max_pool2d(
+  input : Tensor,
+  kernel_size : Int,
+  stride? : Int,
+) -> Tensor raise @numeric.NumericError
+
+pub fn avg_pool2d(
+  input : Tensor,
+  kernel_size : Int,
+  stride? : Int,
+) -> Tensor raise @numeric.NumericError
+```
+
+2D max / average pooling over `[N, C, H, W]` with square window `kernel_size` and `stride` (defaults to `kernel_size` when omitted). Returns `[N, C, H_out, W_out]` where $H_{\text{out}} = \lfloor(H - K)/S\rfloor + 1$.
+
+- **Raises:** `@numeric.InvalidDimension` if `input` is not 4D or spatial dimensions are smaller than `kernel_size`; `@numeric.InvalidInput` if `kernel_size <= 0` or `stride <= 0`.

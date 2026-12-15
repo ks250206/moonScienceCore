@@ -1,88 +1,791 @@
 ---
-title: linalg — LU・Cholesky・QR・SVD・固有値・帯行列ソルバ
-description: ks250206/moonScienceCore/linalg の API リファレンス。部分ピボット LU、Cholesky、Householder QR、Hestenes-Jacobi SVD、対称・一般化固有値、Francis 二重シフト複素固有値、擬似逆行列、最小二乗、行列指数、O(N) 帯行列ソルバ。
+title: linalg — 実・複素行列分解・固有値/Schur・行列関数・行列方程式
+description: ks250206/moonScienceCore/linalg パッケージの完全 API リファレンス。ブロック LU・Cholesky・Householder QR・Golub-Kahan SVD、対称/エルミートおよび一般化 eigh、実 Schur 分解と一般 eig、pinv/lstsq/rank/cond/null_space、O(N) 帯行列ソルバ、expm/sqrtm/logm、実・複素極分解、Sylvester/Lyapunov/CARE/DARE 行列方程式、複素線形代数全般。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/linalg`
 
-`linalg` パッケージは密行列および帯行列の数値線形代数アルゴリズムを Pure MoonBit で実装しています。部分ピボット付き LU 分解、Cholesky 分解、Householder QR 分解、片側 Hestenes–Jacobi SVD、巡回 Jacobi 対称固有値分解・一般化固有値分解、Francis 二重シフト QR による一般実正方行列の複素固有値、Moore–Penrose 擬似逆行列、SVD 最小ノルム最小二乗法、数値ランク・条件数・零空間、行列指数 `expm`、および $O(N)$ 三重対角・対称五重対角ソルバを提供します。
+`ks250206/moonScienceCore/linalg` は、BLAS/LAPACK 等の外部 C FFI を一切使わずに、実数・複素数の密行列線形代数、$O(N)$ 帯行列ソルバ、超越行列関数、極分解、および制御・電子状態計算向けの行列方程式ソルバを純粋 MoonBit で実装したパッケージです。Level-3 ブロック LU・Cholesky、Householder QR、Golub–Kahan 二重対角 SVD、Householder 三重対角化＋陰的シフト QL 対称/エルミート固有値分解（`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`）、正準実 Schur 分解（`schur`）と一般非対称固有値・固有ベクトル（`eig_values`, `eig`）、擬似逆行列・最小二乗・ランク・条件数・零空間、Higham 適応 Padé `expm`、Björck–Hammarling `sqrtm`、逆スケーリング平方根 `logm`、実・複素極分解（`polar`, `polar_complex`）、Bartels–Stewart `solve_sylvester`、連続・離散 Lyapunov（`solve_lyapunov`, `solve_discrete_lyapunov`）、および連続・離散代数 Riccati 方程式（`solve_care`, `solve_dare`）を網羅します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・LAPACK / BLAS FFI 不要 |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **Level-3 ブロック LU / Cholesky:** `lu`（$n \ge 128$）および `cholesky`（$n \ge 64$）は `@matrix.dgemm_raw` を用いるブロック幅 $n_b = 32$ の右向きブロック分解へ自動切替し、`solve_matrix` と `inv` は行優先マルチ右辺三角ソルブで高速化しています。
+- **三重対角 QL・二重対角 Golub–Kahan QR:** 実数（`eigh`, `svd`）および複素数（`eigh_complex`, `svd_complex`）いずれも Householder 変換＋後退直交/ユニタリ蓄積で実三重対角・実上二重対角へ帰着し、連続転置行へ直接実 Givens 回転を適用します。
+- **正準実 Schur 分解と一般非対称 `eig`:** `schur` は上 Hessenberg 化と Francis 陰的二重シフト QR、`dlanv2` 型 $2\times 2$ 正準化（$t_{11} = t_{22}, t_{12}t_{21} < 0$）を行います。`eig` は準上三角後退代入を非ボックス複素演算で行い、単一のバッチ GEMM $V = Z Y$ で右固有ベクトルを構成します。
+- **行列関数と極分解:**
+  - `expm`: Higham (2005) 適応スケーリング＆2 乗法＋対角 Padé(3/5/7/9/13) 近似。
+  - `sqrtm`: 対称高速パス、または実 Schur 形上の Björck–Hammarling 法。
+  - `logm`: 対称 SPD 高速パス、または実 Schur 形での逆スケーリング平方根（$\|T - I\|_\infty < 0.25$）＋8 点 Gauss–Legendre / Padé$[8/8]$ 積分。
+  - `polar` / `polar_complex`: SVD に基づく右極分解 $A = U P$（Löwdin 対称直交化・Kabsch 分子重合せに必須）。
+- **行列方程式:** `solve_sylvester`（$AX + XB = Q$）は Bartels–Stewart 法、`solve_lyapunov`（$AX + XA^T = Q$）はその特殊化、`solve_discrete_lyapunov`（$A X A^T - X + Q = 0$）は $O(n^3)$ Schur ブロック後退代入（Barraud/Kitagawa）、`solve_care` は $2n \times 2n$ ハミルトン行列の順序付き実 Schur 分解＋Kleinman–Newton 研磨、`solve_dare` は二次収束の構造保存倍加アルゴリズム（SDA）＋離散 Kleinman–Newton 研磨を用います。
 
 ## クイックスタート
 
 ```moonbit
-fn linalg_example() -> Unit raise @numeric.NumericError {
-  let a = @matrix.Matrix::from_rows([
-    [1.0, 1.0],
-    [1.0, 2.0],
-    [1.0, 3.0],
-    [1.0, 4.0],
-  ])
+fn linalg_demo() -> Unit raise @numeric.NumericError {
+  // 1. SVD による過剰決定最小二乗・条件数・ランク
+  let a = @matrix.Matrix::from_rows([[1.0, 1.0], [1.0, 2.0], [1.0, 3.0], [1.0, 4.0]])
   let b = [3.0, 5.0, 7.0, 9.0]
-
-  // SVD による優決定最小二乗法
   let ls = @linalg.lstsq(a, b) // x ~= [1.0, 2.0], rank = 2
   let kappa = @linalg.cond(a)
 
-  // 実対称固有値分解 A = V * diag(w) * V^T
-  let sym = @matrix.Matrix::from_rows([
-    [3.0, 1.0, 0.0],
-    [1.0, 3.0, 1.0],
-    [0.0, 1.0, 3.0],
-  ])
-  let eig = @linalg.eigh(sym) // [3 - sqrt(2), 3, 3 + sqrt(2)]
-  println("slope = \{ls.x[1]}, cond = \{kappa}, min eig = \{eig.eigenvalues[0]}")
+  // 2. 行列指数と主行列対数の往復
+  let m = @matrix.Matrix::from_rows([[0.2, 0.5], [-0.3, 0.4]])
+  let em = @linalg.expm(m)
+  let log_em = @linalg.logm(em) // ~= m
+
+  // 3. 極分解 A = U * P（直交 U, 半正定値対称 P）
+  let (u_pol, p_pol) = @linalg.polar(m)
+
+  // 4. LQR 用連続時間代数 Riccati 方程式（CARE）
+  let a_sys = @matrix.Matrix::from_rows([[0.0, 1.0], [0.0, 0.0]])
+  let b_sys = @matrix.Matrix::from_rows([[0.0], [1.0]])
+  let p_care = @linalg.solve_care(
+    a_sys, b_sys,
+    @matrix.Matrix::identity(2),
+    @matrix.Matrix::from_rows([[1.0]]),
+  )
+
+  println("slope=\{ls.x[1]}, cond=\{kappa}, log00=\{log_em.get(0, 0)}, u00=\{u_pol.get(0, 0)}, p00=\{p_pol.get(0, 0)}, care00=\{p_care.get(0, 0)}")
 }
 ```
 
 ---
 
-## 行列分解・連立方程式・固有値
+## 定数・エラー型
 
-| 関数 | 分解 / 問題 | 戻り値型 |
-| --- | --- | --- |
-| `lu(a)` | 部分ピボット付き $P A = L U$ | `LuResult { l, u, perm, sign }` |
-| `lu_solve(fac, b)` / `solve(a, b)` / `solve_vector(a, b)` | 正方連立一次方程式 $A x = b$ | `Array[Double]` / `@vector.Vector` |
-| `solve_matrix(a, b)` | 単一 LU 分解による多右辺 $A X = B$ | `Matrix` |
-| `det(a)` / `inv(a)` | LU による行列式・逆行列 | `Double` / `Matrix` |
-| `cholesky(a)` / `cholesky_solve(fac, b)` | 対称正定値行列の $A = L L^T$ 分解・求解 | `CholeskyResult { l }` / `Array[Double]` |
-| `qr(a)` / `qr_solve(fac, b)` | 縮小 Householder QR 分解 $A = Q R$ | `QrResult { q, r }` / `Array[Double]` |
-| `svd(a, max_sweeps?)` | 縮小 SVD $A = U \operatorname{diag}(s) V^T$（降順 $s_0 \ge s_1 \ge \dots \ge 0$） | `SvdResult { u, s, vt }` |
-| `eigh(a, max_sweeps?)` | 対称固有値 $A = V \operatorname{diag}(\lambda) V^T$（昇順） | `EighResult { eigenvalues, eigenvectors }` |
-| `eigh_generalized(a, b)` | 一般化対称固有値問題 $A v = \lambda B v$（$B$ は SPD、$V$ は $B$ 正規直交） | `EighResult` |
-| `eig_values(a, max_iter?)` | 一般実行列の複素固有値（Hessenberg 化 + Francis 二重シフト QR） | `Array[@complex.Complex]` |
-| `schur(a, max_iter?)` | 標準実 Schur 分解 $A = Z T Z^T$（直交行列 `Z`・準上三角 `T`） | `SchurResult { t, z, eigenvalues }` |
-| `eig(a, max_iter?)` | 一般非対称行列の複素固有値・正規化右固有ベクトル $A v_k = \lambda_k v_k$（実 Schur 後退代入） | `EigResult { eigenvalues, eigenvectors }` |
-| `pinv(a, rcond?)` | Moore–Penrose 擬似逆行列 $A^+ = V \Sigma^+ U^T$ | `Matrix` |
-| `lstsq(a, b, rcond?)` | SVD 最小ノルム最小二乗 $\min_x \lVert Ax - b \rVert_2$ | `LstsqResult { x, residual_norm, rank, singular_values }` |
-| `rank(a, rcond?)` / `cond(a)` | 数値ランク・2 ノルム条件数 $\kappa_2(A) = \sigma_{\max}/\sigma_{\min}$ | `Int` / `Double` |
-| `null_space(a, rcond?)` | 右零空間 $\{x : Ax=0\}$ の正規直交基底 | `Matrix` |
-| `expm(a)` | Higham スケーリング＆二乗 Padé(6,6) 行列指数 $e^A$ | `Matrix` |
-| `sqrtm(a, max_iter?)` | 実 Schur 分解上の Björck–Hammarling 法による主実行列平方根 $X^2 = A$ | `Matrix` |
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
 
-## $O(N)$ 帯行列ソルバ
-
-| 関数 | アルゴリズム・計算量 |
-| --- | --- |
-| `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas 法（時間 $O(N)$、メモリ $O(N)$）。3 次スプラインや 1 次元陰解法 PDE で利用。 |
-| `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | 帯対称 $L D L^T$ 分解（時間 $O(N)$）。`signal` の Whittaker 平滑化および ALS / arPLS / airPLS ベースライン補正の基盤。 |
+| バリアント | `linalg` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 正方行列必須の関数へ非正方行列を渡した場合、右辺長・形状不一致、劣決定の `qr_solve`、帯行列ソルバの対角長不一致。 |
+| `@numeric.SingularMatrix(String)` | `lu`/`solve`/`inv`/`lu_solve`/`qr_solve`/`solve_complex`/`inv_complex`/`solve_tridiagonal` の零ピボット、または `sqrtm`/`solve_sylvester`/`solve_discrete_lyapunov` の特異ブロック。 |
+| `@numeric.NotPositiveDefinite(String)` | `cholesky`/`cholesky_complex`/`eigh_generalized`/`eigh_complex_generalized`/`solve_symmetric_pentadiagonal` の非正ピボット。 |
+| `@numeric.InvalidInput(String)` | `logm` の非正実固有値、`sqrtm` の負実固有値、縮退 $2\times 2$ Schur ブロック。 |
+| `@numeric.NonConvergence(String)` | `eigh`/`svd`/`eigh_complex`/`svd_complex`/`eig_values`/`schur`/`eig` の反復上限超過、または `solve_dare` の SDA 60 回未収束。 |
+| `@numeric.NumericalInstability(String)` | `solve_care` のハミルトン行列が $n$ 次元安定不変部分空間（$\operatorname{Re}\lambda < 0$）を持たない場合。 |
 
 ---
 
-## 複素線形代数（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | 分解・問題 | 戻り値 |
-| --- | --- | --- |
-| `solve_complex(a, b)` / `solve_complex_matrix(a, b)` | 複素 LU 求解 $A x = b$, $A X = B$ | `Array[@complex.Complex]` / `ComplexMatrix` |
-| `inv_complex(a)` / `det_complex(a)` | 複素逆行列・行列式 | `ComplexMatrix` / `@complex.Complex` |
-| `cholesky_complex(a)` | エルミート正定値 $A = L L^H$ | `ComplexMatrix` |
-| `qr_complex(a)` | 複素 Householder 縮小 QR 分解 $A = Q R$ | `ComplexQrResult { q, r }` |
-| `eigh_complex(a)` | エルミート固有値分解 $A V = V \operatorname{diag}(\lambda)$ | `ComplexEighResult { values, vectors }` |
-| `eigh_complex_generalized(a, b)` | 一般化エルミート固有値問題 $A V = B V \operatorname{diag}(\lambda)$ | `ComplexEighResult` |
-| `svd_complex(a)` | 複素縮小特異値分解 $A = U \operatorname{diag}(s) V^H$ | `ComplexSvdResult { u, s, vh }` |
-| `pinv_complex(a, rcond?)` / `lstsq_complex(a, b, rcond?)` | 複素擬似逆行列・最小ノルム最小二乗解 | `ComplexMatrix` / `Array[@complex.Complex]` |
+### `LuResult`
+
+部分ピボット付き LU 分解（$P A = L U$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LuResult {
+  l : @matrix.Matrix
+  u : @matrix.Matrix
+  perm : Array[Int]
+  sign : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `l` | `@matrix.Matrix` | 単位下三角行列 $L$（$n \times n$）。 |
+| `u` | `@matrix.Matrix` | 上三角行列 $U$（$n \times n$）。 |
+| `perm` | `Array[Int]` | 行置換ベクトル（`(P * A)[i, :] = A[perm[i], :]`）。 |
+| `sign` | `Double` | 置換の符号（偶置換 `+1.0`、奇置換 `-1.0`）。 |
+
+### `CholeskyResult`
+
+実 Cholesky 分解（$A = L L^T$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CholeskyResult {
+  l : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `l` | `@matrix.Matrix` | 正の対角成分を持つ下三角因子 $L$。 |
+
+### `QrResult`
+
+薄型実 Householder QR 分解（$A = Q R$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QrResult {
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `q` | `@matrix.Matrix` | 正規直交列を持つ $m \times k$ 行列（$k = \min(m, n)$）。 |
+| `r` | `@matrix.Matrix` | $k \times n$ 上三角行列 $R$。 |
+
+### `SvdResult`
+
+薄型実特異値分解（$A = U \operatorname{diag}(s) V^T$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `u` | `@matrix.Matrix` | $m \times k$ 左特異ベクトル行列（$U^T U = I_k$）。 |
+| `s` | `Array[Double]` | 降順にソートされた $k$ 個の非負特異値。 |
+| `vt` | `@matrix.Matrix` | $k \times n$ 転置右特異ベクトル行列（$V^T V = I_k$）。 |
+
+### `EighResult`
+
+実対称（標準・一般化）固有値分解の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct EighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.Matrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[Double]` | 昇順ソートされた実固有値。 |
+| `eigenvectors` | `@matrix.Matrix` | 列が正規直交（`eigh_generalized` では $B$ 正規直交）固有ベクトルとなる $n \times n$ 行列。 |
+
+### `LstsqResult`
+
+SVD 最小ノルム線形最小二乗 $\min_x \|Ax - b\|_2$ の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LstsqResult {
+  x : Array[Double]
+  residual_norm : Double
+  rank : Int
+  singular_values : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 最小ノルム最小二乗解ベクトル（長さ $n$）。 |
+| `residual_norm` | `Double` | 残差ノルム $\|Ax - b\|_2$。 |
+| `rank` | `Int` | `rcond` に基づく有効数値ランク。 |
+| `singular_values` | `Array[Double]` | $A$ の全特異値（降順）。 |
+
+### `SchurResult`
+
+正準実 Schur 分解（$A = Z T Z^T$）の結果です。
+
+```moonbit
+pub struct SchurResult {
+  t : @matrix.Matrix
+  z : @matrix.Matrix
+  eigenvalues : Array[@complex.Complex]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `t` | `@matrix.Matrix` | 正準準上三角行列（$1\times 1$ 実ブロックと $2\times 2$ 共役複素ブロック）。 |
+| `z` | `@matrix.Matrix` | 直交行列 $Z$（$Z^T Z = I$）。 |
+| `eigenvalues` | `Array[@complex.Complex]` | ブロック順に抽出された複素固有値。 |
+
+### `EigResult`
+
+一般非対称固有値分解（$A v_k = \lambda_k v_k$）の結果です。
+
+```moonbit
+pub struct EigResult {
+  eigenvalues : Array[@complex.Complex]
+  eigenvectors : Array[Array[@complex.Complex]]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[@complex.Complex]` | 一般複素固有値 $\lambda_k$。 |
+| `eigenvectors` | `Array[Array[@complex.Complex]]` | `eigenvalues[k]` に対応する単位ノルム複素右固有ベクトル配列。 |
+
+### `ComplexQrResult`
+
+薄型複素 Householder QR 分解（$A = Q R$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexQrResult {
+  q : @matrix.ComplexMatrix
+  r : @matrix.ComplexMatrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `q` | `@matrix.ComplexMatrix` | ユニタリ列を持つ $m \times k$ 行列（$Q^H Q = I_k$）。 |
+| `r` | `@matrix.ComplexMatrix` | 非負実対角を持つ $k \times n$ 上三角行列。 |
+
+### `ComplexEighResult`
+
+複素エルミート（標準・一般化）固有値分解の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexEighResult {
+  values : Array[Double]
+  vectors : @matrix.ComplexMatrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `values` | `Array[Double]` | 昇順ソートされた実固有値。 |
+| `vectors` | `@matrix.ComplexMatrix` | 列がユニタリ（または $B$ 正規直交）複素固有ベクトルとなる $n \times n$ 行列。 |
+
+### `ComplexSvdResult`
+
+薄型複素特異値分解（$A = U \operatorname{diag}(s) V^H$）の結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexSvdResult {
+  u : @matrix.ComplexMatrix
+  s : Array[Double]
+  vh : @matrix.ComplexMatrix
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `u` | `@matrix.ComplexMatrix` | $m \times k$ ユニタリ左特異ベクトル行列。 |
+| `s` | `Array[Double]` | 降順の非負実特異値配列。 |
+| `vh` | `@matrix.ComplexMatrix` | $k \times n$ 共役転置右特異ベクトル行列。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 結果型コンストラクタ
+
+#### `CholeskyResult::new` / `QrResult::new` / `EighResult::new` / `SvdResult::new`
+
+```moonbit
+pub fn CholeskyResult::new(l : @matrix.Matrix) -> CholeskyResult
+pub fn QrResult::new(q : @matrix.Matrix, r : @matrix.Matrix) -> QrResult
+pub fn EighResult::new(eigenvalues : Array[Double], eigenvectors : @matrix.Matrix) -> EighResult
+pub fn SvdResult::new(u : @matrix.Matrix, s : Array[Double], vt : @matrix.Matrix) -> SvdResult
+```
+
+既存因子から各結果構造体を直接構築します。
+
+---
+
+### 実線形ソルバ・基本分解・$O(N)$ 帯行列ソルバ
+
+#### `lu`
+
+```moonbit
+pub fn lu(a : @matrix.Matrix) -> LuResult raise @numeric.NumericError
+```
+
+正方行列 `a` の部分ピボット付き LU 分解 $P A = L U$ を計算します。非正方で `@numeric.InvalidDimension`、特異行列で `@numeric.SingularMatrix` を送出します。
+
+#### `lu_solve`
+
+```moonbit
+pub fn lu_solve(
+  fac : LuResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+事前計算済み `LuResult` を用いて $Ax = b$ を解きます。
+
+#### `solve`
+
+```moonbit
+pub fn solve(
+  a : @matrix.Matrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+正方連立一次方程式 $Ax = b$ を解きます（$n \ge 128$ では Level-3 ブロック LU）。
+
+#### `solve_vector`
+
+```moonbit
+pub fn solve_vector(
+  a : @matrix.Matrix,
+  b : @vector.Vector,
+) -> @vector.Vector raise @numeric.NumericError
+```
+
+`@vector.Vector` 版の `solve` ラッパーです。
+
+#### `solve_matrix`
+
+```moonbit
+pub fn solve_matrix(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+単一の LU 分解で行優先マルチ右辺方程式 $A X = B$ を一括求解します。
+
+#### `det`
+
+```moonbit
+pub fn det(a : @matrix.Matrix) -> Double raise @numeric.NumericError
+```
+
+LU 分解により行列式 $\det(A)$ を計算します（特異行列では `0.0`）。
+
+#### `inv`
+
+```moonbit
+pub fn inv(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+正則正方行列の逆行列 $A^{-1}$ を計算します。
+
+#### `cholesky`
+
+```moonbit
+pub fn cholesky(a : @matrix.Matrix) -> CholeskyResult raise @numeric.NumericError
+```
+
+対称正定値行列の Cholesky 分解 $A = L L^T$（$n \ge 64$ で Level-3 ブロック化）。非正定値で `@numeric.NotPositiveDefinite` を送出します。
+
+#### `cholesky_solve`
+
+```moonbit
+pub fn cholesky_solve(
+  fac : CholeskyResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+事前計算済み `CholeskyResult` を用いて行優先前進・後退代入で $Ax = b$ を解きます。
+
+#### `qr`
+
+```moonbit
+pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError
+```
+
+任意の $m \times n$ 行列に対する薄型 Householder QR 分解 $A = Q R$ を $O(m \cdot \min(m, n))$ メモリで計算します。
+
+#### `qr_solve`
+
+```moonbit
+pub fn qr_solve(
+  fac : QrResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+正方または過剰決定系（$m \ge n$）を $R x = Q^T b$ で解きます。劣決定では `@numeric.InvalidDimension`、ランク落ちでは `@numeric.SingularMatrix` を送出します。
+
+#### `solve_tridiagonal`
+
+```moonbit
+pub fn solve_tridiagonal(
+  lower : Array[Double],
+  diag : Array[Double],
+  upper : Array[Double],
+  rhs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$O(N)$ の Thomas 法で三重対角連立方程式を解きます。
+
+```moonbit
+let x = @linalg.solve_tridiagonal([-1.0, -1.0], [2.0, 2.0, 2.0], [-1.0, -1.0], [1.0, 0.0, 1.0])
+```
+
+#### `solve_symmetric_pentadiagonal`
+
+```moonbit
+pub fn solve_symmetric_pentadiagonal(
+  d0 : Array[Double],
+  d1 : Array[Double],
+  d2 : Array[Double],
+  rhs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$O(N)$ 帯 $L D L^T$ 分解により対称正定値五重対角方程式（主対角 `d0`、第 1 副対角 `d1`、第 2 副対角 `d2`）を解きます。Whittaker 平滑化や ALS/arPLS ベースライン補正を $O(N)$ で高速化します。
+
+---
+
+### 実 SVD・ランク・条件数・最小二乗・零空間
+
+#### `svd`
+
+```moonbit
+pub fn svd(
+  a : @matrix.Matrix,
+  max_sweeps? : Int = 100,
+) -> SvdResult raise @numeric.NumericError
+```
+
+任意の $m \times n$ 行列に対する薄型 SVD $A = U \operatorname{diag}(s) V^T$（Chan R-SVD / Householder 二重対角化＋Golub–Kahan QR）。
+
+#### `pinv`
+
+```moonbit
+pub fn pinv(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+`rcond * s[0]` より大きい特異値を反転して Moore–Penrose 擬似逆行列 $A^+ = V \Sigma^+ U^T$ を計算します。
+
+#### `lstsq`
+
+```moonbit
+pub fn lstsq(
+  a : @matrix.Matrix,
+  b : Array[Double],
+  rcond? : Double = 1.0e-12,
+) -> LstsqResult raise @numeric.NumericError
+```
+
+SVD による最小ノルム線形最小二乗解 $\min_x \|Ax - b\|_2$（過剰・劣決定・ランク落ちに対応）。
+
+#### `rank`
+
+```moonbit
+pub fn rank(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> Int raise @numeric.NumericError
+```
+
+特異値のみ SVD により数値ランク（$\sigma_i > \text{rcond} \cdot \sigma_{\max}$ の個数）を返します。
+
+#### `cond`
+
+```moonbit
+pub fn cond(a : @matrix.Matrix) -> Double raise @numeric.NumericError
+```
+
+2 ノルム条件数 $\kappa_2(A) = \sigma_{\max} / \sigma_{\min}$ を返します（$\sigma_{\min} = 0$ で `+inf`）。
+
+#### `null_space`
+
+```moonbit
+pub fn null_space(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+右零空間 $\{x : Ax = 0\}$ の正規直交基底を列とする行列を返します。
+
+---
+
+### 実固有値・Schur 分解
+
+#### `eigh`
+
+```moonbit
+pub fn eigh(
+  a : @matrix.Matrix,
+  max_sweeps? : Int = 100,
+) -> EighResult raise @numeric.NumericError
+```
+
+実対称固有値分解 $A = V \operatorname{diag}(\lambda) V^T$（昇順固有値・正規直交固有ベクトル）。
+
+#### `eigh_generalized`
+
+```moonbit
+pub fn eigh_generalized(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> EighResult raise @numeric.NumericError
+```
+
+実対称 `a` と SPD `b` に対する一般化固有値問題 $Av = \lambda Bv$ を Cholesky 変換で解き、昇順固有値と $B$ 正規直交固有ベクトル（$V^T B V = I$）を返します。
+
+#### `eig_values`
+
+```moonbit
+pub fn eig_values(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+一般実正方行列の全複素固有値を Hessenberg 化＋Francis 二重シフト QR で計算します。
+
+#### `schur`
+
+```moonbit
+pub fn schur(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> SchurResult raise @numeric.NumericError
+```
+
+正準実 Schur 分解 $A = Z T Z^T$ を計算します。
+
+#### `eig`
+
+```moonbit
+pub fn eig(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> EigResult raise @numeric.NumericError
+```
+
+一般非対称行列の複素固有値および単位ノルム複素右固有ベクトル $Av_k = \lambda_k v_k$ を実 Schur 後退代入で計算します。
+
+---
+
+### 行列関数・極分解・行列方程式
+
+#### `expm`
+
+```moonbit
+pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Higham (2005) 適応スケーリング＆2 乗法（Padé 3/5/7/9/13）による行列指数 $e^A$。
+
+#### `sqrtm`
+
+```moonbit
+pub fn sqrtm(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+$X^2 = A$ を満たす主実行列平方根（対称高速パス＋実 Schur Björck–Hammarling 法）。負の実固有値で `@numeric.InvalidInput` を送出します。
+
+#### `logm`
+
+```moonbit
+pub fn logm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+`expm(L) = A` を満たす主実行列対数 $L = \ln(A)$（対称 SPD 高速パス＋実 Schur 逆スケーリング平方根＆8 点 Gauss–Legendre / Padé$[8/8]$）。非正実固有値で `@numeric.InvalidInput` を送出します。
+
+#### `polar`
+
+```moonbit
+pub fn polar(
+  a : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+SVD による実右極分解 $A = U P$（$U$ は直交列または直交行、$P$ は $n \times n$ 対称半正定値）。
+
+#### `polar_complex`
+
+```moonbit
+pub fn polar_complex(
+  a : @matrix.ComplexMatrix,
+) -> (@matrix.ComplexMatrix, @matrix.ComplexMatrix) raise @numeric.NumericError
+```
+
+`svd_complex` による複素右極分解 $A = U P$（$U$ は等長/余等長、$P$ は $n \times n$ エルミート半正定値）。
+
+#### `solve_sylvester`
+
+```moonbit
+pub fn solve_sylvester(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Bartels–Stewart 実 Schur 法により Sylvester 方程式 $AX + XB = Q$ を解きます。
+
+#### `solve_lyapunov`
+
+```moonbit
+pub fn solve_lyapunov(
+  a : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+連続時間 Lyapunov 方程式 $AX + XA^T = Q$ を `solve_sylvester(a, a.transpose(), q)` で解きます。
+
+#### `solve_discrete_lyapunov`
+
+```moonbit
+pub fn solve_discrete_lyapunov(
+  a : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+離散時間 Lyapunov（Stein）方程式 $A X A^T - X + Q = 0$ を実 Schur 化と $O(n^3)$ ブロック後退代入で解きます。
+
+#### `solve_care`
+
+```moonbit
+pub fn solve_care(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+連続代数 Riccati 方程式（CARE）$A^T P + P A - P B R^{-1} B^T P + Q = 0$ の一意な対称安定化解 $P$ を、順序付きハミルトン実 Schur 分解＋Kleinman–Newton 研磨で計算します。
+
+#### `solve_dare`
+
+```moonbit
+pub fn solve_dare(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+離散代数 Riccati 方程式（DARE）$A^T P A - P - A^T P B (R + B^T P B)^{-1} B^T P A + Q = 0$ の対称安定化解 $P$ を構造保存倍加アルゴリズム（SDA）＋離散 Kleinman–Newton 研磨で計算します。
+
+---
+
+### 複素線形代数
+
+#### `solve_complex`
+
+```moonbit
+pub fn solve_complex(
+  a : @matrix.ComplexMatrix,
+  b : Array[@complex.Complex],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+部分ピボット複素 LU 分解で複素連立一次方程式 $Ax = b$ を解きます。
+
+#### `solve_complex_matrix`
+
+```moonbit
+pub fn solve_complex_matrix(
+  a : @matrix.ComplexMatrix,
+  b : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+単一複素 LU 分解でマルチ右辺複素行列方程式 $AX = B$ を解きます。
+
+#### `inv_complex`
+
+```moonbit
+pub fn inv_complex(
+  a : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+正則正方複素行列の逆行列 $A^{-1}$ を計算します。
+
+#### `det_complex`
+
+```moonbit
+pub fn det_complex(
+  a : @matrix.ComplexMatrix,
+) -> @complex.Complex raise @numeric.NumericError
+```
+
+複素 LU 分解により複素行列式 $\det(A)$ を計算します（特異行列で `0 + 0i`）。
+
+#### `cholesky_complex`
+
+```moonbit
+pub fn cholesky_complex(
+  a : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+エルミート正定値行列の複素 Cholesky 分解 $A = L L^H$（正の実対角を持つ下三角 $L$）を計算します。
+
+#### `qr_complex`
+
+```moonbit
+pub fn qr_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexQrResult raise @numeric.NumericError
+```
+
+薄型複素 Householder QR 分解 $A = Q R$（$Q^H Q = I_k$、$R$ の対角は非負実数）。
+
+#### `eigh_complex`
+
+```moonbit
+pub fn eigh_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexEighResult raise @numeric.NumericError
+```
+
+エルミート固有値分解 $A V = V \operatorname{diag}(\lambda)$（昇順実固有値・ユニタリ固有ベクトル）。
+
+#### `eigh_complex_generalized`
+
+```moonbit
+pub fn eigh_complex_generalized(
+  a : @matrix.ComplexMatrix,
+  b : @matrix.ComplexMatrix,
+) -> ComplexEighResult raise @numeric.NumericError
+```
+
+エルミート `a` とエルミート正定値 `b` に対する一般化エルミート固有値問題 $A V = B V \operatorname{diag}(\lambda)$（非直交基底 DFT / LCAO 等）。昇順実固有値と $B$ 正規直交固有ベクトル（$V^H B V = I$）を返します。
+
+#### `svd_complex`
+
+```moonbit
+pub fn svd_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexSvdResult raise @numeric.NumericError
+```
+
+任意の $m \times n$ 複素行列に対する薄型複素 SVD $A = U \operatorname{diag}(s) V^H$（縦長・横長両対応）。
+
+#### `pinv_complex`
+
+```moonbit
+pub fn pinv_complex(
+  a : @matrix.ComplexMatrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+`svd_complex` による複素 Moore–Penrose 擬似逆行列 $A^+ = V \Sigma^+ U^H$。
+
+#### `lstsq_complex`
+
+```moonbit
+pub fn lstsq_complex(
+  a : @matrix.ComplexMatrix,
+  b : Array[@complex.Complex],
+  rcond? : Double = 1.0e-12,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+`svd_complex` による複素最小ノルム最小二乗解 $\min_x \|Ax - b\|_2$。

@@ -2,6 +2,7 @@
 package "ks250206/moonScienceCore/sparse"
 
 import {
+  "ks250206/moonScienceCore/complex",
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
   "moonbitlang/core/debug",
@@ -18,6 +19,8 @@ pub fn cg_ic0(CsrMatrix, Array[Double], x0? : Array[Double], tol? : Double, max_
 
 pub fn cg_with_ic0(CsrMatrix, Ic0Preconditioner, Array[Double], x0? : Array[Double], tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
 
+pub fn davidson_complex((Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError, Array[Double], Int32, Int32, b_matvec? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError, max_subspace? : Int32, tol? : Double, max_iter? : Int32) -> ComplexSparseEighResult raise @numeric.NumericError
+
 pub fn eigsh(CsrMatrix, Int32, which? : EigenWhich, sigma? : Double, ncv? : Int32, tol? : Double, max_iter? : Int32) -> SparseEighResult raise @numeric.NumericError
 
 pub fn gmres(CsrMatrix, Array[Double], x0? : Array[Double], restart? : Int32, tol? : Double, max_iter? : Int32) -> IterativeResult raise @numeric.NumericError
@@ -31,6 +34,10 @@ pub fn ic0_apply_into(Ic0Preconditioner, FixedArray[Double], FixedArray[Double],
 pub fn ilu0(CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError
 
 pub fn ilu0_apply_into(Ilu0Preconditioner, FixedArray[Double], FixedArray[Double], FixedArray[Double]) -> Unit raise @numeric.NumericError
+
+pub fn lobpcg((Array[Double]) -> Array[Double] raise @numeric.NumericError, Int32, Int32, precond? : (Array[Double]) -> Array[Double] raise @numeric.NumericError, x0? : @matrix.Matrix, tol? : Double, max_iter? : Int32) -> SparseEighResult raise @numeric.NumericError
+
+pub fn lobpcg_complex((Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError, Int32, Int32, precond? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError, tol? : Double, max_iter? : Int32) -> ComplexSparseEighResult raise @numeric.NumericError
 
 pub fn rcm_ordering(CsrMatrix) -> Array[Int32]
 
@@ -47,6 +54,14 @@ pub fn svds(CsrMatrix, Int32, ncv? : Int32, tol? : Double, max_iter? : Int32) ->
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct ComplexSparseEighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.ComplexMatrix
+  iterations : Int32
+  converged : Bool
+}
+
 #derive(@debug.Debug)
 pub struct CooMatrix {
   rows : Int32

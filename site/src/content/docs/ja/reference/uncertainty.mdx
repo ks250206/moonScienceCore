@@ -1,44 +1,341 @@
 ---
-title: uncertainty — 誤差伝播・モンテカルロ・Bootstrap・Sobol 感度解析
-description: ks250206/moonScienceCore/uncertainty の API リファレンス。UFloat 解析的誤差伝播、相関共分散伝播、モンテカルロ法、ノンパラメトリック Bootstrap、Sobol 大域感度解析。
+title: uncertainty — 誤差伝播・モンテカルロ・ブートストラップ・Sobol 感度解析
+description: ks250206/moonScienceCore/uncertainty パッケージの完全 API リファレンス。1 次解析誤差伝播（UFloat）、共分散付き多変量誤差伝播、モンテカルロ不確かさ伝播、ノンパラメトリック・ブートストラップ、Sobol 分散分解大域感度解析。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/uncertainty`
 
-`uncertainty` パッケージは測定値・物理モデルの不確かさを多角的に定量化します。1 次解析的誤差伝播（`UFloat` および相関共分散伝播 $\sigma_f^2 = \nabla f^T \Sigma \nabla f$）、モンテカルロ伝播、ノンパラメトリック Bootstrap、および分散ベース **Sobol 大域感度解析**（1 次指標 $S_i$・全効果指標 $S_{T_i}$）を提供します。
+`ks250206/moonScienceCore/uncertainty` は、科学モデリングおよび実験データ解析のための包括的な **不確かさ定量化（UQ）** と **大域感度解析（GSA）** を提供するパッケージです。演算子オーバーロード（`+`, `-`, `*`, `/`, 単項 `-`）による独立変数の 1 次解析誤差伝播型 `UFloat`、共分散行列を考慮した多変量誤差伝播（$\nabla f^\top \Sigma \nabla f$）、非線形モンテカルロ伝播、任意の統計量に対するノンパラメトリック・ブートストラップ信頼区間、および Saltelli / Jansen 推定量による分散分解型 **Sobol 感度指標**（$S_i$, $S_{Ti}$）を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit・シード指定で再現可能） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム仕様
+
+- **独立変数の 1 次解析誤差伝播（`UFloat`）**: 互いに独立な測定値 $x \pm \sigma_x$, $y \pm \sigma_y$ に対し、オーバーフロー・アンダーフロー耐性のある `@math.hypot` を用いて二乗和平方根で伝播します。
+  $$\sigma_{x \pm y} = \sqrt{\sigma_x^2 + \sigma_y^2}, \qquad \sigma_{xy} = \sqrt{(y\sigma_x)^2 + (x\sigma_y)^2}, \qquad \sigma_{x/y} = \sqrt{\left(\frac{\sigma_x}{y}\right)^2 + \left(\frac{x\sigma_y}{y^2}\right)^2}$$
+  単項滑らか関数は $\sigma_{g(x)} = \lvert g'(x) \rvert \sigma_x$ により伝播します。
+- **相関あり多変量伝播（`propagate_correlated`）**: `@numeric.numerical_gradient` で数値勾配 $\mathbf{g} = \nabla f(\boldsymbol{\mu})$ を評価し、次式を計算します。
+  $$\operatorname{Var}(f(\mathbf{X})) \approx \mathbf{g}^\top \Sigma \mathbf{g}, \qquad \sigma_f = \sqrt{\max(0, \mathbf{g}^\top \Sigma \mathbf{g})}$$
+- **モンテカルロ・ブートストラップ（`UncertaintySummary`）**: 経験分布サンプルを `@stats.mean`, `@stats.std_dev`, `@stats.median`, および `@stats.quantile` による 95% 信頼区間（2.5% 点〜97.5% 点）で要約します。
+- **Sobol 大域感度解析（`sobol_sensitivity`）**: 2 つの独立なラテン超方格計画行列 $A, B \in [0, 1)^{N \times d}$ を `[lower, upper]` へスケール変換し、列 $j$ のみ $B$ に置換した混合行列 $A_B^{(j)}$ を構成して、$N(d+2)$ 回の関数評価から Saltelli 1 次指標 $S_j$ および Jansen 全効果指標 $S_{Tj}$ を推定します。
+  $$S_j = \frac{\frac{1}{N}\sum_{i=1}^{N} f(B_i)\bigl(f(A_{B,i}^{(j)}) - f(A_i)\bigr)}{\operatorname{Var}(Y)}, \qquad S_{Tj} = \frac{\frac{1}{2N}\sum_{i=1}^{N} \bigl(f(A_i) - f(A_{B,i}^{(j)})\bigr)^2}{\operatorname{Var}(Y)}$$
 
 ## クイックスタート
 
 ```moonbit
-fn uncertainty_example() -> Unit raise @numeric.NumericError {
-  let r = @uncertainty.UFloat::new(10.0, 0.1) / @uncertainty.UFloat::new(2.0, 0.05)
+fn uncertainty_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. 独立変数の 1 次解析誤差伝播
+  let voltage = @uncertainty.UFloat::new(12.0, 0.1)
+  let resistance = @uncertainty.UFloat::new(4.0, 0.05)
+  let power = voltage.pow(2.0) / resistance
+  println("Power = \{power.nominal} +/- \{power.std_dev} W")
+
+  // 2. 共分散付き多変量誤差伝播
+  let cov = @matrix.Matrix::from_rows([[0.04, 0.015], [0.015, 0.09]])
+  let corr = @uncertainty.propagate_correlated(
+    fn(x) { x[0] * x[1] },
+    [2.0, 3.0],
+    cov,
+  )
+  println("Correlated product = \{corr.nominal} +/- \{corr.std_dev}")
+
+  // 3. 非線形モンテカルロ不確かさ伝播
   let mc = @uncertainty.monte_carlo_propagate(
-    fn(p) { p[0] / p[1] },
-    [10.0, 2.0],
+    fn(x) { @math.exp(x[0]) / (1.0 + x[1] * x[1]) },
+    [1.0, 0.5],
     [0.1, 0.05],
-    n_samples=3000,
+    n_samples=4000,
   )
-  let sob = @uncertainty.sobol_sensitivity(
-    fn(p) { 3.0 * p[0] + p[1] },
-    [0.0, 0.0],
-    [1.0, 1.0],
+  println("MC mean = \{mc.mean}, 95% CI = [\{mc.ci_low}, \{mc.ci_high}]")
+
+  // 4. Sobol 大域感度指標（Ishigami 型モデル）
+  let sens = @uncertainty.sobol_sensitivity(
+    fn(x) { @math.sin(x[0]) + 7.0 * @math.sin(x[1]) * @math.sin(x[1]) + 0.1 * x[2] * x[2] * x[2] * x[2] * @math.sin(x[0]) },
+    [-@numeric.PI, -@numeric.PI, -@numeric.PI],
+    [@numeric.PI, @numeric.PI, @numeric.PI],
+    n_base=512,
   )
-  println("R = \{r.nominal} +/- \{r.std_dev} (MC std = \{mc.std_dev}), S_0 = \{sob.first_order[0]}")
+  println("S1 = \{sens.first_order}, ST = \{sens.total_order}")
 }
 ```
 
-## リファレンス
+---
 
-| シンボル | 説明 |
-| --- | --- |
-| `UFloat { nominal, std_dev }` | 独立ガウス誤差伝播型（`Add`/`Sub`/`Mul`/`Div`/`Neg`, `pow`, `sqrt`, `exp`, `ln` 対応）。 |
-| `propagate_correlated(f, means, cov)` | 相関のある多変数線形誤差伝播 $\operatorname{Var}(f) = \nabla f^T \Sigma \nabla f$。 |
-| `monte_carlo_propagate(f, means, stds, n_samples?, seed?)` | モンテカルロ伝播（`UncertaintySummary { mean, std_dev, median, ci_low, ci_high }`）。 |
-| `bootstrap_statistic(data, stat_fn, n_resamples?, seed?)` | 任意のスカラー統計量に対するノンパラメトリック Bootstrap 分布。 |
-| `sobol_sensitivity(f, lower, upper, n_base?, seed?)` | Saltelli / Jansen 推定量による Sobol 1 次感度指標（`first_order`）および全効果指標（`total_order`）。 |
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を持たず、失敗し得る関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `uncertainty` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `propagate_correlated` の共分散行列 `cov` が $n \times n$（$n = \text{means.length()}$）でない場合。 |
+| `@numeric.InvalidInput(String)` | 配列長不一致（`means` と `stds`、または `lower` と `upper`）、次元 `d == 0`、`n_samples < 10`、`n_resamples < 10`、`data.length() < 2`、`n_base < 16`。 |
+
+---
+
+## トレイト
+
+`UFloat` は独立ガウス変数の 1 次解析誤差伝播のための算術演算子トレイトを実装しています。
+
+| トレイト | 演算子 | 公称値 | 伝播後の 1-$\sigma$ 不確かさ |
+| :--- | :---: | :--- | :--- |
+| `Add` | `a + b` | $a + b$ | $\sqrt{\sigma_a^2 + \sigma_b^2}$ |
+| `Sub` | `a - b` | $a - b$ | $\sqrt{\sigma_a^2 + \sigma_b^2}$ |
+| `Neg` | `-a` | $-a$ | $\sigma_a$ |
+| `Mul` | `a * b` | $ab$ | $\sqrt{(b\sigma_a)^2 + (a\sigma_b)^2}$ |
+| `Div` | `a / b` | $a / b$ | $\sqrt{(\sigma_a / b)^2 + (a\sigma_b / b^2)^2}$ |
+
+<Aside type="caution">
+`UFloat` の二項演算子トレイトはオペランド間の **統計的独立性** を仮定します。同一変数が式中に複数回現れる場合（例: `x.pow(2.0)` ではなく `x * x` と書く場合）は相関が反映されないため、単項メソッド（`pow`, `sqrt`, `exp`, `ln`）、`propagate_correlated`、または `monte_carlo_propagate` を使用してください。
+</Aside>
+
+---
+
+## 型リファレンス
+
+### `UFloat`
+
+1-$\sigma$ 標準不確かさ付きのスカラ測定値（$\text{nominal} \pm \text{std\_dev}$）を表します。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct UFloat {
+  nominal : Double
+  std_dev : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `nominal` | `Double` | 中心値（公称推定値）$\hat{x}$。 |
+| `std_dev` | `Double` | 1-$\sigma$ 標準不確かさ $\sigma_x \ge 0$。 |
+
+### `UncertaintySummary`
+
+モンテカルロ不確かさ伝播およびノンパラメトリック・ブートストラップが返す経験分布の要約統計量です。
+
+```moonbit
+#derive(Debug)
+pub struct UncertaintySummary {
+  mean : Double
+  std_dev : Double
+  median : Double
+  ci_low : Double
+  ci_high : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `mean` | `Double` | 経験分布の標本平均。 |
+| `std_dev` | `Double` | 標本標準偏差（1-$\sigma$）。 |
+| `median` | `Double` | 経験中央値（50% 分位点）。 |
+| `ci_low` | `Double` | 経験 95% 信頼区間の下限（2.5% 分位点）。 |
+| `ci_high` | `Double` | 経験 95% 信頼区間の上限（97.5% 分位点）。 |
+
+### `SobolIndices`
+
+`sobol_sensitivity` が返す分散分解型の 1 次および全効果大域感度指標です。
+
+```moonbit
+#derive(Debug)
+pub struct SobolIndices {
+  first_order : Array[Double]
+  total_order : Array[Double]
+  output_variance : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `first_order` | `Array[Double]` | 入力 $i$ 単独で説明される出力分散割合を表す 1 次（主効果）Sobol 指標 $S_i$。 |
+| `total_order` | `Array[Double]` | すべての高次交互作用を含む入力 $i$ の寄与を表す全効果 Sobol 指標 $S_{Ti}$。 |
+| `output_variance` | `Double` | 結合ベースサンプル $A \cup B$ から推定された出力の総分散 $\operatorname{Var}(Y)$。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### `UFloat` コンストラクタ・初等関数
+
+#### `UFloat::new`
+
+```moonbit
+pub fn UFloat::new(nominal : Double, std_dev : Double) -> UFloat
+```
+
+不確かさを `std_dev.abs()` に正規化して `UFloat` を構築します。
+
+```moonbit
+let mass = @uncertainty.UFloat::new(1.25, 0.02)
+```
+
+#### `UFloat::exact`
+
+```moonbit
+pub fn UFloat::exact(nominal : Double) -> UFloat
+```
+
+不確かさゼロ（`std_dev = 0.0`）の厳密定数として `UFloat` を構築します。
+
+```moonbit
+let half = @uncertainty.UFloat::exact(0.5)
+```
+
+#### `UFloat::pow`
+
+```moonbit
+pub fn UFloat::pow(self : UFloat, p : Double) -> UFloat
+```
+
+べき乗 $x^p$ を計算し、1 次伝播不確かさ $\lvert p \, x^{p-1} \sigma_x \rvert$ を求めます。
+
+```moonbit
+let area = @uncertainty.UFloat::new(3.0, 0.1).pow(2.0) // 9.0 +/- 0.6
+```
+
+#### `UFloat::sqrt`
+
+```moonbit
+pub fn UFloat::sqrt(self : UFloat) -> UFloat
+```
+
+平方根 $\sqrt{x}$ と伝播不確かさ $\sigma_x / (2\sqrt{x})$ を計算します。
+
+```moonbit
+let root = @uncertainty.UFloat::new(16.0, 0.4).sqrt() // 4.0 +/- 0.05
+```
+
+#### `UFloat::exp`
+
+```moonbit
+pub fn UFloat::exp(self : UFloat) -> UFloat
+```
+
+指数関数 $e^x$ と伝播不確かさ $\lvert e^x \sigma_x \rvert$ を計算します。
+
+```moonbit
+let growth = @uncertainty.UFloat::new(1.0, 0.05).exp()
+```
+
+#### `UFloat::ln`
+
+```moonbit
+pub fn UFloat::ln(self : UFloat) -> UFloat
+```
+
+自然対数 $\ln(x)$ と伝播不確かさ $\lvert \sigma_x / x \rvert$ を計算します。
+
+```moonbit
+let log_val = @uncertainty.UFloat::new(10.0, 0.2).ln()
+```
+
+---
+
+### 多変量伝播・リサンプリング・大域感度解析
+
+#### `propagate_correlated`
+
+```moonbit
+pub fn propagate_correlated(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  cov : @matrix.Matrix,
+) -> UFloat raise @numeric.NumericError
+```
+
+平均ベクトル `means` と共分散行列 `cov`（$n \times n$）を持つ入力に対するスカラ関数 `f` の 1 次相関誤差伝播を行い、数値勾配を用いて $\text{nominal} = f(\boldsymbol{\mu})$ と $\sigma_f = \sqrt{\max(0, \nabla f^\top \Sigma \nabla f)}$ を返します。
+
+- **送出エラー:** `cov` が $n \times n$ でない場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let cov = @matrix.Matrix::from_rows([[0.1, -0.04], [-0.04, 0.2]])
+let res = @uncertainty.propagate_correlated(fn(x) { x[0] + 2.0 * x[1] }, [5.0, 3.0], cov)
+```
+
+#### `monte_carlo_propagate`
+
+```moonbit
+pub fn monte_carlo_propagate(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  stds : Array[Double],
+  n_samples? : Int = 2000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError
+```
+
+独立な正規分布入力 $X_i \sim \mathcal{N}(\text{means}[i], \text{stds}[i]^2)$ を決定論的シード `seed` で `n_samples` 回サンプリングして強非線形な関数 `f` に通し、出力分布の要約統計量を返します。
+
+- **送出エラー:** `means.length() != stds.length()` または `n_samples < 10` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let summary = @uncertainty.monte_carlo_propagate(
+  fn(x) { x[0] * x[0] + @math.sin(x[1]) },
+  [2.0, 0.5],
+  [0.2, 0.1],
+  n_samples=5000,
+  seed=7UL,
+)
+```
+
+#### `bootstrap_statistic`
+
+```moonbit
+pub fn bootstrap_statistic(
+  data : Array[Double],
+  stat_fn : (Array[Double]) -> Double,
+  n_resamples? : Int = 1000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError
+```
+
+標本 `data` から復元抽出を `n_resamples` 回繰り返し、任意のスカラ統計量 `stat_fn` の標本分布とパーセンタイル法による 95% 信頼区間を推定します。
+
+- **送出エラー:** `data.length() < 2` または `n_resamples < 10` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let boot = @uncertainty.bootstrap_statistic(
+  [1.2, 1.5, 1.4, 1.9, 1.3, 1.7],
+  fn(xs) {
+    let mut s = 0.0
+    for v in xs { s += v }
+    s / xs.length().to_double()
+  },
+  n_resamples=2000,
+)
+```
+
+#### `sobol_sensitivity`
+
+```moonbit
+pub fn sobol_sensitivity(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_base? : Int = 512,
+  seed? : UInt64 = 42UL,
+) -> SobolIndices raise @numeric.NumericError
+```
+
+超直方体 $\prod_j [\text{lower}[j], \text{upper}[j]]$ 上で `n_base` 点のラテン超方格ベース設計と Saltelli / Jansen 推定量（総評価回数 $n_{\text{base}}(d+2)$）を用いて、関数 `f` の 1 次 Sobol 指標 $S_i$ と全効果指標 $S_{Ti}$ を算出します。出力分散が $\le 10^{-30}$ の場合は零ベクトルと `output_variance = 0.0` を返します。
+
+- **送出エラー:** `lower` が空、`lower.length() != upper.length()`、または `n_base < 16` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let indices = @uncertainty.sobol_sensitivity(
+  fn(x) { 3.0 * x[0] + 0.5 * x[1] + 2.0 * x[0] * x[1] },
+  [0.0, 0.0],
+  [1.0, 1.0],
+  n_base=512,
+  seed=99UL,
+)
+```

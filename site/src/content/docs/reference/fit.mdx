@@ -1,125 +1,721 @@
 ---
-title: fit — Unified lmfit-Style Composable Fitting Engine
-description: API reference for ks250206/moonScienceCore/fit covering composable Model algebra (+ / *), Parameters with bounds/fixing/expr constraints, multi-dataset and complex EIS fitting, covariance, AIC/BIC, Student-t CIs, and residual bootstrap.
+title: fit — Composable Curve Fitting, Constraints, Bootstrap, MCMC, HMC & NUTS
+description: Complete API reference for ks250206/moonScienceCore/fit covering lmfit-style Parameter/Parameters with algebraic expr constraints, composable Model algebra (+ and *), 11 built-in spectroscopic/scientific models with analytic Jacobians, real/complex/multi-dataset/array/autodiff fitting, Student-t & profile-likelihood confidence intervals, residual bootstrap, Metropolis-Hastings, Goodman-Weare ensemble MCMC, HMC, and NUTS.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/fit`
 
-The `fit` package is a unified, `lmfit`-inspired curve fitting engine designed to serve XPS peak deconvolution, XRR multilayer refinement, EIS complex impedance fitting, and XRD profile/Rietveld analysis with a single consistent API.
+The `fit` package is a unified, `lmfit`-inspired nonlinear curve-fitting and Bayesian posterior inference engine. It combines named **parameter management** (`Parameter`, `Parameters`) supporting bounds, characteristic scales, fixing, sharing, and compiled algebraic **constraint expressions (`expr`)**; composable **model algebra** (`gaussian_model() + lorentzian_model() + linear_model()`) with automatic analytic / component-sparse Jacobians; **real, multi-dataset, complex-valued (EIS), positional-array, and exact `@autodiff` fitting**; full statistical diagnostics (SVD-equilibrated covariance/correlation, $\chi^2$, $\chi^2_\nu$, $R^2$, RMSE, AIC, BIC); and a complete suite of **uncertainty quantification and MCMC samplers**: Student-$t$ and asymmetric profile-likelihood confidence intervals, residual bootstrap, Cholesky-preconditioned Metropolis–Hastings, Goodman–Weare affine-invariant ensemble MCMC (`emcee`-style), **Hamiltonian Monte Carlo (`hmc_sample`)**, and the **No-U-Turn Sampler (`nuts_sample`)**.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Notes
+
+- **Column-Equilibrated SVD Covariance**: Parameter covariance $\Sigma = \chi_\nu^2 (J^\top J)^{-1}$ is computed directly from the SVD (via thin Householder QR when $n_{\text{data}} > 2 n_{\text{vary}}$) of the column-equilibrated Jacobian $J_{\text{eq}} = J \operatorname{diag}(1/\|J_{:,j}\|_2)$ without ever forming $J^\top J$, preventing condition-number squaring. Uncertainties for `expr`-constrained parameters are automatically propagated via $\operatorname{Var}(g) = \nabla g^\top \Sigma \nabla g$.
+- **Analytic & Component-Sparse Jacobians**: Built-in models (`constant`, `linear`, `polynomial`, `gaussian`, `lorentzian`, `pseudo_voigt`, `exponential`) supply exact analytic Jacobian accumulators. Additive compositions (`m1 + m2`) automatically preserve full analytic Jacobians (when all terms are analytic and no `expr` constraints exist) or fall back to hybrid component-sparse Jacobians.
+- **Bytecode-Compiled Expressions**: Parameter `expr` constraints are compiled once into RPN bytecode in topological DAG order (Kahn's algorithm) for zero-allocation evaluation inside optimizer and MCMC loops.
+- **Gradient-Based MCMC (`hmc_sample` / `nuts_sample`)**: Uses leapfrog symplectic integration over $H(q, p) = -\ln \pi(q) + \frac{1}{2}\|p\|_2^2$ with Nesterov dual-averaging step-size adaptation during warmup. `nuts_sample` implements Hoffman & Gelman (2014) Algorithm 6 with recursive binary tree doubling, slice-variable trajectory sampling, U-turn termination (`(q+ - q-) . p- >= 0 && (q+ - q-) . p+ >= 0`), and divergence tracking (`delta_max = 1000.0`).
 
 ## Quick Start
 
 ```moonbit
-fn fit_example() -> Unit raise @numeric.NumericError {
-  let x = @numeric.linspace(0.0, 20.0, 121)
-  let y = x.map(fn(t) {
-    @signal.gaussian(t, 40.0, 8.0, 1.0) +
-    @signal.lorentzian(t, 20.0, 11.0, 0.8) +
-    0.2 * t + 1.5
-  })
-
-  // Algebraic model composition
-  let model = @fit.gaussian_model(prefix="g_") +
-    @fit.lorentzian_model(prefix="l_") +
+fn fit_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. Compose two Gaussian peaks + linear background with a parameter constraint
+  let model = @fit.gaussian_model(prefix="p1_") +
+    @fit.gaussian_model(prefix="p2_") +
     @fit.linear_model(prefix="bg_")
 
-  // Parameters with bounds and algebraic tying (`expr`)
   let params = @fit.Parameters::new()
-  params.add("g_amplitude", 30.0, min=0.0)
-  params.add("g_center", 7.6, min=5.0, max=10.0)
-  params.add("g_sigma", 1.3, min=0.1)
-  params.add("l_amplitude", 15.0, expr="0.5 * g_amplitude")
-  params.add("l_center", 10.6, expr="g_center + 3.0")
-  params.add("l_gamma", 1.0, min=0.1)
+  params.add("p1_amplitude", 8.0, min=0.0)
+  params.add("p1_center", 2.0, min=0.0, max=5.0)
+  params.add("p1_sigma", 0.5, min=0.05)
+  params.add("p2_amplitude", 4.0, min=0.0)
+  params.add("p2_center", 5.0, expr="p1_center + 3.0") // tied peak separation!
+  params.add("p2_sigma", 0.6, min=0.05)
   params.add("bg_slope", 0.0)
-  params.add("bg_intercept", 1.0)
+  params.add("bg_intercept", 0.5)
 
-  let res = @fit.fit(model, x, y, params, solver=@fit.FitMethod::LevenbergMarquardt)
+  let x = @numeric.linspace(-2.0, 10.0, 121)
+  let truth = params.resolve(params.free_names(), [10.0, 2.2, 0.45, 5.5, 0.7, 0.05, 0.8])
+  let y = model.eval(x, truth)
+
+  let res = @fit.fit(model, x, y, params)
+  let ci = @fit.confidence_intervals(res, level=0.95)
   let comps = model.eval_components(x, res.best_values)
-  let ci95 = @fit.confidence_intervals(res, level=0.95)
-  println("chi^2 = \{res.chi_sq}, AIC = \{res.aic}, BIC = \{res.bic}, comps = \{comps.length()}, ci = \{ci95.length()}")
+
+  // 2. Gradient-based NUTS sampling of a 2D correlated Gaussian posterior
+  let nuts = @fit.nuts_sample(
+    fn(q) {
+      let lp = -0.5 * (q[0] * q[0] + 4.0 * (q[1] - 0.5 * q[0]) * (q[1] - 0.5 * q[0]))
+      let g0 = -q[0] + 2.0 * (q[1] - 0.5 * q[0])
+      let g1 = -4.0 * (q[1] - 0.5 * q[0])
+      (lp, [g0, g1])
+    },
+    [0.0, 0.0],
+    n_samples=300,
+    n_warmup=150,
+  )
+
+  println(
+    "converged=\{res.converged}, R^2=\{res.r_squared}, p1_center CI=\{ci.get(\"p1_center\")}, comps=\{comps.length()}, NUTS accept=\{nuts.accept_rate}",
+  )
 }
 ```
 
 ---
 
-## Parameter System (`Parameter`, `Parameters`)
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Cause in `fit` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Length mismatch between `x`, `y`, `weights`, or `out` (`Model::eval_into`); empty `x`/`y` or `init` in `hmc_sample`/`nuts_sample`. |
+| `@numeric.InvalidInput(String)` | Missing parameter in `Model::eval`, invalid syntax / unknown function / unknown parameter in `eval_expr`, empty dataset list in `fit_multi`, empty residual vector or non-finite weights in `fit_array`, no free parameters in `fit_with_autodiff`, `n_samples < 5` in `bootstrap_uncertainty`, `n_steps <= burn_in` in MCMC, or non-finite initial log-prob/gradient in `hmc_sample`/`nuts_sample`. |
+| `@numeric.OutOfRange(String)` | Confidence `level` outside `(0, 1)`, `sigma_obs <= 0.0` in `mcmc_uncertainty`, or invalid `n_samples`/`n_warmup`/`step_size`/`n_leapfrog`/`max_tree_depth`/`target_accept` in `hmc_sample`/`nuts_sample`. |
+
+---
+
+## Traits
+
+`Model` implements MoonBit's `Add` and `Mul` traits for algebraic model composition:
+
+| Trait | Operator | Behavior |
+| :--- | :---: | :--- |
+| `Add` | `m1 + m2` | Additive composition preserving separate component evaluators in `eval_components`, in-place accumulation via `eval_into`, and automatic analytic or component-sparse Jacobians. |
+| `Mul` | `m1 * m2` | Multiplicative modulation `(m1(x) * m2(x))` merging unique parameter names. |
+
+---
+
+## Complete Types Reference
+
+### `Parameter`
+
+Single named parameter with optional box bounds, characteristic scale, fixed flag, and algebraic constraint expression.
 
 ```moonbit
-params.add(
-  name,
-  value,
-  min?=...,    // Optional lower bound
-  max?=...,    // Optional upper bound
-  scale?=...,  // Optional characteristic parameter scale for FD step & Jacobian scaling
-  vary=true,   // Set false to fix parameter
-  expr?=...,   // Algebraic constraint expression, e.g. "0.5 * p1_amplitude"
+#derive(Debug)
+pub struct Parameter {
+  name : String
+  value : Double
+  min : Double?
+  max : Double?
+  scale : Double?
+  vary : Bool
+  expr : String?
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `name` | `String` | Unique parameter identifier. |
+| `value` | `Double` | Initial (or fixed) value. |
+| `min` | `Double?` | Optional lower bound (enforced during optimization and clamped on `expr` evaluation). |
+| `max` | `Double?` | Optional upper bound. |
+| `scale` | `Double?` | Optional characteristic scale for parameter equilibration and finite-difference step sizing. |
+| `vary` | `Bool` | `true` if freely varied; automatically forced to `false` when `expr` is `Some(_)`. |
+| `expr` | `String?` | Optional algebraic expression (e.g. `"2.0 * a + sqrt(b)"`) tying this parameter to others. |
+
+### `Parameters`
+
+Insertion-ordered collection of named `Parameter` objects.
+
+```moonbit
+#derive(Debug)
+pub struct Parameters {
+  order : Array[String]
+  items : Map[String, Parameter]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `order` | `Array[String]` | Parameter names in insertion order. |
+| `items` | `Map[String, Parameter]` | Lookup map from parameter name to `Parameter`. |
+
+### `Model`
+
+Composable parametric 1D model supporting `+` / `*`, zero-allocation `eval_into`, component separation, and internal analytic/sparse Jacobians.
+
+```moonbit
+pub struct Model {
+  name : String
+  param_names : Array[String]
+  eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+  eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError
+  components : Array[(String, (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError)]
+  // private fields
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `name` | `String` | Model label (e.g. `"p1_gaussian + bg_linear"`). |
+| `param_names` | `Array[String]` | Deduplicated list of required parameter names. |
+| `eval_fn` | `(Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError` | Allocating model evaluator. |
+| `eval_into_fn` | `(Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError` | Buffer-reusing evaluator (`accumulate` flag as 4th argument). |
+| `components` | `Array[(String, ...)]` | Named additive sub-model evaluators exposed by `eval_components`. |
+
+### `FitMethod`
+
+Optimizer backend selection for fitting drivers.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum FitMethod {
+  LevenbergMarquardt
+  TrustRegion
+  NelderMead
+  Bfgs
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `LevenbergMarquardt` | Bounded damped Gauss–Newton (`@optimize.levenberg_marquardt`, default). Best general-purpose choice for nonlinear least squares. |
+| `TrustRegion` | Trust-Region Reflective (`@optimize.trust_region_reflective`), ideal for tightly box-constrained problems. |
+| `NelderMead` | Derivative-free simplex minimization of the scalar robust cost (`@optimize.nelder_mead`), useful for noisy/non-smooth residuals. |
+| `Bfgs` | Bound-constrained quasi-Newton L-BFGS-B (`@optimize.l_bfgs_b`) on the scalar robust cost. |
+
+### `Dataset`
+
+Single `(model, x, y, weights)` entry for simultaneous multi-dataset fitting with `fit_multi`.
+
+```moonbit
+pub struct Dataset {
+  model : Model
+  x : Array[Double]
+  y : Array[Double]
+  weights : Array[Double]?
+}
+```
+
+### `FitResult`
+
+Comprehensive fit output with optimal parameters, propagated uncertainties, covariance/correlation, residuals, and information criteria.
+
+```moonbit
+#derive(Debug)
+pub struct FitResult {
+  best_values : Map[String, Double]
+  std_errors : Map[String, Double]
+  free_names : Array[String]
+  covariance : @matrix.Matrix?
+  correlation : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  r_squared : Double
+  rmse : Double
+  aic : Double
+  bic : Double
+  n_data : Int
+  n_vary : Int
+  dof : Int
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `best_values` | `Map[String, Double]` | Optimal values for all parameters (free, fixed, and `expr`-derived). |
+| `std_errors` | `Map[String, Double]` | 1-$\sigma$ standard errors for free and `expr`-derived parameters (`0.0` for fixed). |
+| `free_names` | `Array[String]` | Ordered names of free parameters matching rows/columns of `covariance` and `correlation`. |
+| `covariance` | `@matrix.Matrix?` | $k \times k$ parameter covariance $\chi_\nu^2 (J^\top J)^{-1}$, or `None` if unconverged / underdetermined / rank-deficient. |
+| `correlation` | `@matrix.Matrix?` | $k \times k$ parameter correlation matrix with entries in $[-1, 1]$. |
+| `residuals` | `Array[Double]` | Final (weighted, if weights supplied) residual vector. |
+| `chi_sq` / `reduced_chi_sq` | `Double` | Sum of squared residuals $\chi^2 = \sum r_i^2$ and $\chi_\nu^2 = \chi^2 / \text{dof}$. |
+| `r_squared` / `rmse` | `Double` | Unweighted coefficient of determination $R^2$ (when reference `y` is available) and root-mean-square error. |
+| `aic` / `bic` | `Double` | Akaike and Bayesian information criteria ($N \ln(\chi^2 / N) + 2k$ and $N \ln(\chi^2 / N) + k \ln N$). |
+| `n_data` / `n_vary` / `dof` | `Int` | Residual count, varied parameter count, and degrees of freedom $\max(1, n_{\text{data}} - n_{\text{vary}})$. |
+| `n_iter` / `n_fev` / `converged` | `Int`, `Int`, `Bool` | Iteration count, function evaluations, and convergence flag. |
+
+### `ArrayFitResult`
+
+Zero-`Map`-overhead result returned by `fit_array`, expanded back to the full parameter array length (fixed entries have `0.0` standard error and covariance).
+
+```moonbit
+#derive(Debug)
+pub struct ArrayFitResult {
+  values : Array[Double]
+  std_errors : Array[Double]
+  covariance : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+}
+```
+
+### `BootstrapStats`
+
+Empirical posterior or bootstrap summary for a single parameter.
+
+```moonbit
+#derive(Debug)
+pub struct BootstrapStats {
+  mean : Double
+  std_dev : Double
+  ci_low : Double
+  ci_high : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `mean` | `Double` | Sample mean. |
+| `std_dev` | `Double` | Unbiased sample standard deviation. |
+| `ci_low` / `ci_high` | `Double` | Empirical 2.5% and 97.5% percentiles (95% credible / confidence interval). |
+
+### `McmcResult`
+
+Result returned by `mcmc_uncertainty` and `ensemble_mcmc`.
+
+```moonbit
+#derive(Debug)
+pub struct McmcResult {
+  stats : Map[String, BootstrapStats]
+  acceptance_rate : Double
+  n_samples : Int
+}
+```
+
+### `HmcResult`
+
+Full chain output returned by `hmc_sample` and `nuts_sample`.
+
+```moonbit
+#derive(Debug)
+pub struct HmcResult {
+  samples : Array[Array[Double]]
+  log_probs : Array[Double]
+  accept_rate : Double
+  step_size : Double
+  n_divergences : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `samples` | `Array[Array[Double]]` | Post-warmup posterior draws (length `n_samples`, each vector length `d`). |
+| `log_probs` | `Array[Double]` | Target log-density $\ln \pi(q)$ evaluated at each post-warmup draw. |
+| `accept_rate` | `Double` | Mean Metropolis acceptance rate (HMC) or mean tree acceptance statistic $\bar{\alpha}$ (NUTS) over post-warmup iterations. |
+| `step_size` | `Double` | Final leapfrog step size $\varepsilon$ used during post-warmup sampling (adapted if dual averaging was active). |
+| `n_divergences` | `Int` | Number of post-warmup iterations exhibiting numerical Hamiltonian divergence ($\Delta H > 1000$ or non-finite state). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Parameters & Algebraic Constraint Expressions
+
+#### `Parameter::new`
+
+```moonbit
+pub fn Parameter::new(
+  name : String,
+  value : Double,
+  min? : Double,
+  max? : Double,
+  scale? : Double,
+  vary? : Bool = true,
+  expr? : String,
+) -> Parameter
+```
+
+Creates a `Parameter`. Whenever `expr` is `Some(_)`, `vary` is forced to `false` since the parameter is derived from others.
+
+#### `Parameters::new` / `Parameters::add` / `Parameters::get` / `Parameters::free_names` / `Parameters::resolve`
+
+```moonbit
+pub fn Parameters::new() -> Parameters
+pub fn Parameters::add(
+  self : Parameters,
+  name : String,
+  value : Double,
+  min? : Double,
+  max? : Double,
+  scale? : Double,
+  vary? : Bool = true,
+  expr? : String,
+) -> Unit
+pub fn Parameters::get(self : Parameters, name : String) -> Parameter?
+pub fn Parameters::free_names(self : Parameters) -> Array[String]
+pub fn Parameters::resolve(
+  self : Parameters,
+  free_names : Array[String],
+  x : Array[Double],
+) -> Map[String, Double] raise @numeric.NumericError
+```
+
+- `add`: Inserts or updates a named parameter while preserving insertion order.
+- `free_names`: Returns ordered names of parameters with `vary == true && expr is None`.
+- `resolve`: Maps free vector `x` to a complete parameter `Map`, iteratively evaluating all `expr` constraints and clamping each derived parameter to its `[min, max]` bounds if set.
+
+#### `eval_expr`
+
+```moonbit
+pub fn eval_expr(
+  expr : String,
+  env : Map[String, Double],
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates an arithmetic constraint expression against `env`. Supports `+`, `-`, `*`, `/`, right-associative `^`, parentheses, unary `+/-`, constants `pi`/`PI`/`e`/`E`, and functions `sqrt`, `exp`, `ln`, `log`, `abs`, `sin`, `cos`, `tan`.
+
+```moonbit
+let v = @fit.eval_expr("sqrt(a^2 + b^2) * 0.5", Map([("a", 3.0), ("b", 4.0)])) // 2.5
+```
+
+---
+
+### Models & Model Evaluation
+
+#### `Model::eval` / `Model::eval_into` / `Model::eval_components`
+
+```moonbit
+pub fn Model::eval(self : Model, x : Array[Double], values : Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Model::eval_into(self : Model, x : Array[Double], values : Map[String, Double], out : Array[Double], accumulate? : Bool = false) -> Unit raise @numeric.NumericError
+pub fn Model::eval_components(self : Model, x : Array[Double], values : Map[String, Double]) -> Map[String, Array[Double]] raise @numeric.NumericError
+```
+
+- `eval`: Allocates and returns model predictions at `x`.
+- `eval_into`: Writes (or adds when `accumulate=true`) predictions directly into pre-allocated buffer `out` (`out.length() == x.length()`).
+- `eval_components`: Evaluates each additive sub-model individually (ideal for plotting deconvolved peaks and backgrounds).
+
+#### `custom_model`
+
+```moonbit
+pub fn custom_model(
+  name : String,
+  param_names : Array[String],
+  eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError,
+) -> Model
+```
+
+Wraps any user-defined evaluator as a composable `Model`.
+
+#### Built-in Scientific & Spectroscopic Models
+
+All built-in models accept an optional `prefix? : String = ""` so multiple instances can be summed without parameter name collisions (e.g., `gaussian_model(prefix="p1_") + gaussian_model(prefix="p2_")`).
+
+```moonbit
+pub fn constant_model(prefix? : String = "") -> Model
+pub fn linear_model(prefix? : String = "") -> Model
+pub fn polynomial_model(degree : Int, prefix? : String = "") -> Model
+pub fn gaussian_model(prefix? : String = "") -> Model
+pub fn lorentzian_model(prefix? : String = "") -> Model
+pub fn voigt_model(prefix? : String = "") -> Model
+pub fn pseudo_voigt_model(prefix? : String = "") -> Model
+pub fn exponential_model(prefix? : String = "") -> Model
+pub fn doniach_sunjic_model(prefix? : String = "") -> Model
+pub fn power_law_model(prefix? : String = "") -> Model
+pub fn step_model(prefix? : String = "") -> Model
+```
+
+| Model | Parameters (with `prefix`) | Formula | Analytic Jacobian |
+| :--- | :--- | :--- | :---: |
+| `constant_model` | `c` | $f(x) = c$ | ✅ |
+| `linear_model` | `slope`, `intercept` | $f(x) = \text{slope}\cdot x + \text{intercept}$ | ✅ |
+| `polynomial_model(d)` | `c0`, ..., `c{d}` | $f(x) = \sum_{k=0}^d c_k x^k$ (Horner) | ✅ |
+| `gaussian_model` | `amplitude`, `center`, `sigma` | $\frac{A}{\sigma\sqrt{2\pi}} \exp\!\bigl(-\frac{(x-c)^2}{2\sigma^2}\bigr)$ | ✅ |
+| `lorentzian_model` | `amplitude`, `center`, `gamma` | $\frac{A\gamma}{\pi((x-c)^2 + \gamma^2)}$ | ✅ |
+| `voigt_model` | `amplitude`, `center`, `sigma`, `gamma` | Exact Voigt via `@signal.voigt` | FD / hybrid |
+| `pseudo_voigt_model` | `amplitude`, `center`, `sigma`, `fraction` | $(1-f)G(x; \sigma/\sqrt{2\ln 2}) + f L(x; \sigma)$ | ✅ |
+| `exponential_model` | `amplitude`, `decay` | $A \exp(-x / \text{decay})$ | ✅ |
+| `doniach_sunjic_model` | `amplitude`, `center`, `gamma`, `alpha` | Asymmetric metallic XPS line via `@signal.doniach_sunjic` | FD / hybrid |
+| `power_law_model` | `amplitude`, `exponent` | $A x^{\text{exponent}}$ | FD / hybrid |
+| `step_model` | `amplitude`, `center`, `sigma` | $\frac{A}{2}\bigl(1 + \operatorname{erf}(\frac{x - c}{\sigma\sqrt{2}})\bigr)$ | FD / hybrid |
+
+---
+
+### Fitting Engines
+
+#### `fit`
+
+```moonbit
+pub fn fit(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+Fits a composable `Model` to `(x, y)` minimizing $\sum_i \rho\bigl((w_i (m(x_i) - y_i))^2\bigr)$. Automatically uses exact analytic Jacobians when all additive components support them (and no `expr` constraints are active), hybrid component-sparse Jacobians for mixed additive models, or pre-compiled RPN bytecode FD Jacobians.
+
+#### `fit_residuals`
+
+```moonbit
+pub fn fit_residuals(
+  residual_fn : (Map[String, Double]) -> Array[Double] raise @numeric.NumericError,
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+  y_ref? : Array[Double],
+) -> FitResult raise @numeric.NumericError
+```
+
+Generic residual-based fitter for arbitrary forward models (multi-dataset, Rietveld, reflectometry, ODE inverse problems). Supply `y_ref` to also compute $R^2$.
+
+#### `Dataset::new` / `fit_multi`
+
+```moonbit
+pub fn Dataset::new(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  weights? : Array[Double],
+) -> Dataset
+
+pub fn fit_multi(
+  datasets : Array[Dataset],
+  params : Parameters,
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+Simultaneously fits multiple datasets sharing one `Parameters` object (enabling global shared parameters and cross-dataset `expr` ties).
+
+#### `fit_complex`
+
+```moonbit
+pub fn fit_complex(
+  model_fn : (Array[Double], Map[String, Double]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  x : Array[Double],
+  y : Array[@complex.Complex],
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+Fits complex-valued spectra (such as Electrochemical Impedance Spectroscopy $Z(\omega) = Z' + i Z''$) by stacking real and imaginary residuals (`2 * n` residuals), minimizing $\sum_i w_i^2 \lvert m(x_i) - y_i \rvert^2$.
+
+#### `fit_array`
+
+```moonbit
+pub fn fit_array(
+  params : Array[Parameter],
+  residual_fn : (Array[Double]) -> Array[Double],
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> ArrayFitResult raise @numeric.NumericError
+```
+
+High-throughput positional-parameter fitting engine with zero `Map` lookup overhead, automatic elimination of fixed (`vary=false`) parameters during optimization, and full-size covariance/standard-error expansion.
+
+#### `fit_with_autodiff`
+
+```moonbit
+pub fn fit_with_autodiff(
+  dual_model : (Array[Double], Array[@autodiff.Dual]) -> Array[@autodiff.Dual],
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+Fits a custom model written with `@autodiff.Dual` using exact forward-mode `@autodiff.forward_jacobian` derivatives (zero finite-difference truncation error). Free parameters are passed to `dual_model` in `params.free_names()` order.
+
+```moonbit
+let params = @fit.Parameters::new()
+params.add("a", 1.0)
+params.add("k", 0.5, min=0.0)
+let res = @fit.fit_with_autodiff(
+  fn(xs, p) { xs.map(fn(xi) { p[0] * (p[1].scale(-xi)).exp() }) },
+  x,
+  y,
+  params,
 )
 ```
 
-The built-in recursive-descent expression evaluator (`eval_expr`) supports `+`, `-`, `*`, `/`, `^`, parentheses, unary signs, parameter references, constants (`pi`, `e`), and functions (`sqrt`, `exp`, `ln`/`log`, `abs`, `sin`, `cos`, `tan`). Uncertainties for `expr`-derived parameters are automatically propagated from the free-parameter covariance matrix via $\operatorname{Var}(g) = \nabla g^T \Sigma \nabla g$.
-
 ---
 
-## Composable Model Library (`Model`)
+### Confidence Intervals, Bootstrap, MCMC, HMC & NUTS
 
-Models compose via `m1 + m2` (additive, preserving individual components for `model.eval_components(x, best_values)`) and `m1 * m2` (multiplicative):
+#### `confidence_intervals`
 
-| Constructor | Parameters (with `prefix`) | Formula |
-| --- | --- | --- |
-| `constant_model(prefix?)` | `c` | $c$ |
-| `linear_model(prefix?)` | `slope`, `intercept` | $m x + b$ |
-| `polynomial_model(degree, prefix?)` | `c0` .. `c{d}` | $\sum_{k=0}^d c_k x^k$ |
-| `gaussian_model(prefix?)` | `amplitude`, `center`, `sigma` | Area-normalized Gaussian |
-| `lorentzian_model(prefix?)` | `amplitude`, `center`, `gamma` | Area-normalized Lorentzian |
-| `voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `gamma` | Exact Voigt via Faddeeva $w(z)$ |
-| `pseudo_voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `fraction` | $(1-\eta)G + \eta L$ |
-| `exponential_model(prefix?)` | `amplitude`, `decay` | $A e^{-x/\tau}$ |
-| `doniach_sunjic_model(prefix?)` | `amplitude`, `center`, `gamma`, `alpha` | Asymmetric XPS metallic lineshape |
-| `power_law_model(prefix?)` | `amplitude`, `exponent` | $A x^p$ |
-| `step_model(prefix?)` | `amplitude`, `center`, `sigma` | Smooth erf step function |
-| `custom_model(name, param_names, eval_fn)` | User-defined | Arbitrary custom physics model |
+```moonbit
+pub fn confidence_intervals(
+  result : FitResult,
+  level? : Double = 0.95,
+) -> Map[String, (Double, Double)] raise @numeric.NumericError
+```
 
----
+Computes symmetric two-sided asymptotic Student-$t$ confidence intervals $\hat{\theta}_j \pm t_{\alpha/2, \text{dof}} \cdot \text{SE}_j$ for all parameters in `result.best_values`. Raises `@numeric.OutOfRange` if `level` is not in `(0, 1)`.
 
-## Fitting Entry Points & Uncertainty Quantification
+#### `profile_confidence_intervals`
 
-| Function | Use Case |
-| --- | --- |
-| `fit(model, x, y, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | Single 1D dataset with optional point weights and robust loss (`Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan`). |
-| `fit_with_autodiff(dual_model, x, y, params, loss?, max_iter?)` | Exact forward-mode `@autodiff` Jacobian Levenberg–Marquardt fitting. |
-| `fit_multi(datasets, params, solver?, loss?, max_iter?)` | Simultaneous fitting of multiple `Dataset`s with shared or tied parameters. |
-| `fit_complex(model_fn, x, y_complex, params, weights?, solver?, loss?, max_iter?)` | Complex-valued residual minimization for EIS impedance spectroscopy. |
-| `fit_residuals(residual_fn, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | Generic map-keyed residual engine for custom forward models. |
-| `fit_array(params, residual_fn, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | High-throughput positional-array nonlinear least-squares solver (`ArrayFitResult`) with no parameter-count limit, bounds, fixed-parameter elimination, and covariance/ESD propagation (ideal for XRD Rietveld/Le Bail, XRR, XPS, Raman, XAFS, EIS). |
-| `confidence_intervals(result, level?)` | Two-sided Student-$t$ confidence intervals using exact `@special.betainc` quantiles. |
-| `profile_confidence_intervals(model, x, y, params, level?, weights?)` | Asymmetric profile-likelihood F-test confidence intervals (`lmfit.conf_interval` style). |
-| `bootstrap_uncertainty(model, x, y, params, n_samples?, seed?, weights?)` | Deterministic residual bootstrap returning `BootstrapStats { mean, std_dev, ci_low, ci_high }`. |
-| `mcmc_uncertainty(model, x, y, params, n_steps?, burn_in?, sigma_obs?, seed?)` | Cholesky-preconditioned Metropolis–Hastings MCMC posterior sampling. |
-| `ensemble_mcmc(model, x, y, params, n_walkers?, n_steps?, burn_in?, seed?)` | Goodman–Weare Affine-Invariant Ensemble MCMC (`emcee`-style) for strongly correlated posteriors. |
+```moonbit
+pub fn profile_confidence_intervals(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  level? : Double = 0.95,
+  weights? : Array[Double],
+) -> Map[String, (Double, Double)] raise @numeric.NumericError
+```
 
-## Statistical Diagnostics (`FitResult`)
+Computes exact **asymmetric** profile-likelihood confidence intervals (`lmfit` F-test algorithm) by scanning each free parameter in both directions while re-optimizing all remaining nuisance parameters until $\chi^2(p) = \chi^2_{\min}(1 + t_{\text{crit}}^2 / \text{dof})$.
 
-Every fit reports:
+#### `bootstrap_uncertainty`
 
-- `best_values`, `std_errors` (all parameters including `expr`-constrained)
-- `covariance` ($\hat{\sigma}^2 (J^T J)^+$ via SVD pseudoinverse) and `correlation` ($\rho_{ij} = \Sigma_{ij}/\sqrt{\Sigma_{ii}\Sigma_{jj}}$)
-- $\chi^2 = \sum r_i^2$, reduced $\chi_\nu^2 = \chi^2 / \nu$, $R^2$, $\text{RMSE}$
-- $\text{AIC} = N \ln(\chi^2 / N) + 2 k$ and $\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
-- `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`
+```moonbit
+pub fn bootstrap_uncertainty(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_samples? : Int = 100,
+  seed? : UInt64 = 42UL,
+  weights? : Array[Double],
+) -> Map[String, BootstrapStats] raise @numeric.NumericError
+```
 
----
+Deterministic residual bootstrap resampling residuals around the initial fit `n_samples` times and warm-starting each refit to compute empirical means, standard deviations, and 95% confidence intervals for every parameter (including `expr`-derived ones). Raises `@numeric.InvalidInput` if `n_samples < 5`.
 
-## v0.2.0 Enhancements
+#### `mcmc_uncertainty`
 
-- `fit_array` now dispatches all four `FitMethod` variants (`LevenbergMarquardt`, `TrustRegion`, `NelderMead`, `Bfgs`) with bounds enforcement.
-- `fit_multi` and `fit_complex` expose `ftol?`, `xtol?`, and `gtol?` convergence tolerances.
+```moonbit
+pub fn mcmc_uncertainty(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_steps? : Int = 2000,
+  burn_in? : Int = 500,
+  sigma_obs? : Double,
+  proposal_scale? : Double = 1.0,
+  seed? : UInt64 = 42UL,
+) -> McmcResult raise @numeric.NumericError
+```
+
+Cholesky-preconditioned random-walk Metropolis–Hastings posterior sampler initialized at the LM optimum under a Gaussian likelihood $\mathcal{N}(m(x), \sigma_{\text{obs}}^2)$ (defaults `sigma_obs` to $\sqrt{\chi_\nu^2}$) and uniform box priors defined by `Parameter.min` / `max`. Uses Roberts–Gelman optimal scaling $2.38 / \sqrt{k} \cdot \text{proposal\_scale}$.
+
+#### `ensemble_mcmc`
+
+```moonbit
+pub fn ensemble_mcmc(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_walkers? : Int,
+  n_steps? : Int = 400,
+  burn_in? : Int = 100,
+  sigma_obs? : Double,
+  stretch_a? : Double = 2.0,
+  seed? : UInt64 = 42UL,
+) -> McmcResult raise @numeric.NumericError
+```
+
+Goodman–Weare affine-invariant ensemble MCMC (`emcee`-style stretch-move sampler) with default walker count $\max(2k + 4, 12)$ and stretch parameter `stretch_a = 2.0`. Excels on curved or strongly correlated posteriors (such as Voigt $\sigma$–$\gamma$ coupling).
+
+#### `hmc_sample`
+
+```moonbit
+pub fn hmc_sample(
+  log_prob_and_grad : (Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError,
+  init : Array[Double],
+  n_samples? : Int = 500,
+  n_warmup? : Int = 250,
+  step_size? : Double = 0.1,
+  n_leapfrog? : Int = 10,
+  adapt_step_size? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> HmcResult raise @numeric.NumericError
+```
+
+Standard **Hamiltonian Monte Carlo (HMC)** sampler for any differentiable unnormalized target log-density `log_prob_and_grad(q) -> (log_p, grad_log_p)` (easily paired with `@autodiff.reverse_gradient`). Runs `n_leapfrog` leapfrog steps per proposal and optionally adapts `step_size` toward target acceptance `0.65` via Nesterov dual averaging during `n_warmup`.
+
+- **Raises:** `@numeric.InvalidDimension` if `init` is empty; `@numeric.OutOfRange` for invalid counts or non-positive/non-finite `step_size`; `@numeric.InvalidInput` if initial log-prob or gradient is non-finite or mismatched.
+
+```moonbit
+let hmc = @fit.hmc_sample(
+  fn(q) { (-0.5 * (q[0] * q[0] + q[1] * q[1]), [-q[0], -q[1]]) },
+  [0.5, -0.5],
+  n_samples=400,
+  n_warmup=200,
+  step_size=0.2,
+  n_leapfrog=12,
+)
+```
+
+#### `nuts_sample`
+
+```moonbit
+pub fn nuts_sample(
+  log_prob_and_grad : (Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError,
+  init : Array[Double],
+  n_samples? : Int = 500,
+  n_warmup? : Int = 250,
+  init_step_size? : Double = 0.1,
+  max_tree_depth? : Int = 8,
+  target_accept? : Double = 0.8,
+  seed? : UInt64 = 42UL,
+) -> HmcResult raise @numeric.NumericError
+```
+
+**No-U-Turn Sampler (NUTS)** implementing Hoffman & Gelman (2014) Algorithm 6 with recursive binary leapfrog tree doubling (up to `max_tree_depth`, at most $2^{\text{max\_tree\_depth}}$ leapfrog steps per draw), automatic U-turn termination, slice-variable trajectory sampling, divergence counting, and Nesterov dual-averaging warmup targeting `target_accept` in `(0, 1)`.
+
+- **Raises:** `@numeric.InvalidDimension` if `init` is empty; `@numeric.OutOfRange` for invalid counts, `init_step_size <= 0`, or `target_accept` outside `(0, 1)`; `@numeric.InvalidInput` if initial log-prob or gradient is non-finite or mismatched.
+
+```moonbit
+let res = @fit.nuts_sample(
+  fn(q) {
+    // Combine seamlessly with @autodiff.reverse_gradient!
+    @autodiff.reverse_gradient(
+      fn(t, v) { t.scale(t.add(t.mul(v[0], v[0]), t.mul(v[1], v[1])), -0.5) },
+      q,
+    )
+  },
+  [1.0, -1.0],
+  n_samples=500,
+  n_warmup=250,
+  target_accept=0.8,
+)
+```

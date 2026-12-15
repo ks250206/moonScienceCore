@@ -1,77 +1,739 @@
 ---
-title: special — 誤差関数・Faddeeva/Voigt・Gamma・Beta・Bessel・直交多項式
-description: ks250206/moonScienceCore/special の API リファレンス。Cody erf/erfc/erfcx/erfinv、Weideman Faddeeva wofz と厳密 Voigt 関数、Lanczos Gamma/Beta、不完全 Gamma/Beta、各種 Bessel 関数、直交多項式。
+title: special — 誤差・Voigt/Faddeeva・ガンマ/ベータ・Bessel・物理・量子特殊関数
+description: ks250206/moonScienceCore/special パッケージの完全 API リファレンス。Cody 誤差関数群、Weideman Faddeeva wofz・Voigt プロファイル、Lanczos ガンマ/ベータ/ディガンマと不完全ガンマ/ベータ、高精度円筒・球 Bessel 関数、直交多項式、複素・実球面調和関数、Debye・Fermi-Dirac・Lambert W・Boys 関数・Wigner 3-j・Clebsch-Gordan・Gaunt 係数。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/special`
 
-`special` パッケージは `scipy.special` および `mpmath` に対して倍精度で数値検証された特殊関数群を提供します。Cody の高精度誤差関数、厳密フォークト線型を支える Weideman $N=36$ 複素 Faddeeva 関数 $w(z)$、統計分布・信頼区間を支える正則化不完全 Gamma / Beta 関数、第 1 種・第 2 種・変形 Bessel 関数、直交多項式、階乗・二項係数を含みます。
+`ks250206/moonScienceCore/special` は、統計・分光・固体物理・半導体・量子化学 / DFT 分野の 50 種類の特殊関数を IEEE-754 倍精度相当で純粋 MoonBit 実装したパッケージです。Cody 有理 Chebyshev 誤差関数群、Weideman $N=36$ 複素 Faddeeva 関数 `wofz` とバッチ Voigt プロファイル、Lanczos ガンマ/ベータ/ディガンマおよび Lentz 連分数不完全ガンマ/ベータ関数、Chebyshev minimax 円筒 Bessel 関数（$J, Y, I, K$）と Miller 下向漸化式による球 Bessel 関数（$j_n, y_n$）、直交多項式（$P_n, P_l^m, T_n, H_n, L_n^{(\alpha)}$）、オーバーフローしない複素・実球面調和関数、Debye 関数、完全 Fermi–Dirac 積分、Lambert $W_0 / W_{-1}$、ガウス基底向け Boys 関数 $F_m(T)$、および対数階乗 Racah 和による Wigner 3-j・Clebsch–Gordan・Gaunt 係数を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **誤差関数・Faddeeva・Voigt:** `erf`, `erfc`, `erfcx` は Cody の有理 Chebyshev 近似、`erfinv`/`erfcinv` は初期近似に Halley 反復を適用します。`wofz(z)` は $|z| \le 7$ で Weideman $N=36$ 有理展開（2 ステップ Goertzel/Knuth Horner）、$|z| > 7$ で段階的 Laplace 連分数、$\operatorname{Im} z < 0$ で鏡映対称 $w(z) = 2 e^{-z^2} - w(-z)$ を用います。
+- **ガンマ・ベータ・不完全積分:** `gamma`/`lgamma` は Lanczos（$g=7$）＋鏡映公式、`digamma` は $z \ge 16$ へのシフト＋Bernoulli 漸近展開、`gammainc`/`gammaincc` は $x = a + 1$ 切替の級数＋Lentz 連分数、`betainc` は $x = (a+1)/(a+b+2)$ 切替の Lentz 連分数で計算します。
+- **Bessel 関数:** 0 次・1 次（$J_0, J_1, Y_0, Y_1, I_0, I_1, K_0, K_1$）は 15〜16 桁検証済み Chebyshev minimax テーブルを用い、高次整数次数は安定方向への漸化（$Y_n, K_n$、および $|x| > n$ の $J_n, j_n$ は上向、$I_n$ と $|x| \le n$ の $J_n, j_n$ は Miller 下向）で評価します。
+- **固体物理・半導体:** `debye(n, x)` は Bernoulli 級数（$x \le 2$）、厳密漸近式 $n \cdot n! \zeta(n+1)/x^n$（$x > 38 + 2n$）、中間域 16 点 Gauss–Legendre 分割を組み合わせます。`fermi_dirac(j, eta)` は $j=0$ 閉形式、Boltzmann 極限（$\eta < -36$）、Sommerfeld 展開（$\eta > 25$）、およびフェルミ端分割の事前計算二重指数型求積テーブルを統合しています。
+- **量子力学・GTO 積分:** `spherical_harmonic` / `real_spherical_harmonic` は完全正規直交化 $\bar{P}_l^{|m|}(\cos\theta)$ の漸化式により高次（$l > 150$）でもオーバーフローしません。`boys_fn` は正項 Kummer 級数・$F_0(T)$ からの上向漸化・対数空間 `gammainc` を使い分け、`wigner_3j` / `clebsch_gordan` / `gaunt_coeff` は全選択則を検証した上で対数階乗 Racah 和を評価します。
 
 ## クイックスタート
 
 ```moonbit
-fn special_example() -> Unit raise @numeric.NumericError {
-  let w = @special.wofz(@complex.Complex::new(1.0, 1.0))
-  let v = @special.voigt_profile(0.0, 0.5, 0.25)
-  let p = @special.gammainc(3.5, 4.2)
-  let j2 = @special.bessel_jn(2, 2.0)
-  println("w(1+i) = (\{w.re}, \{w.im}), voigt(0) = \{v}, P(3.5, 4.2) = \{p}, J_2(2) = \{j2}")
+fn special_demo() -> Unit raise @numeric.NumericError {
+  // 1. 誤差関数と Voigt 分光ピーク
+  let e1 = @special.erf(1.0)
+  let peak = @special.voigt_profile(0.0, 0.5, 0.25)
+
+  // 2. ガンマ関数と円筒 Bessel 関数
+  let g_half = @special.gamma(0.5) // sqrt(pi)
+  let j0 = @special.bessel_j0(2.4048255576957728) // ~ 0.0
+
+  // 3. 固体 Debye 関数と半導体 Fermi-Dirac 積分 F_{1/2}(eta)
+  let d3 = @special.debye(3, 1.0)
+  let f_half = @special.fermi_dirac(0.5, 2.0)
+
+  // 4. 量子化学: Boys F_2(1.5)、実球面調和関数 Y_{2,0}、Wigner 3-j、Gaunt 係数
+  let boys = @special.boys_fn(2, 1.5)
+  let y20 = @special.real_spherical_harmonic(2, 0, 0.5, 0.0)
+  let w3j = @special.wigner_3j(1.0, 1.0, 2.0, 0.0, 0.0, 0.0)
+  let gnt = @special.gaunt_coeff(1, 0, 1, 0, 2, 0)
+
+  println("erf=\{e1}, voigt=\{peak}, G(0.5)=\{g_half}, J0=\{j0}, D3=\{d3}, F1/2=\{f_half}, boys=\{boys}, y20=\{y20}, w3j=\{w3j}, gaunt=\{gnt}")
 }
 ```
 
 ---
 
-## 関数リファレンス
+## 定数・エラー型
 
-### 誤差関数・Faddeeva・Voigt 関数
+このパッケージ独自の定数・エラー型・公開構造体はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
 
-| 関数 | 数学的定義 / アルゴリズム |
-| --- | --- |
-| `erf(x)`, `erfc(x)`, `erfcx(x)`, `erf_array(xs)` | 全実数域での Cody 有理 Chebyshev 近似（精度 $\sim 10^{-15}$）。`erfcx(x) = exp(x^2) * erfc(x)` および配列一括版 `erf_array`。 |
-| `erfinv(y)`, `erfcinv(y)` | Winitzki 初期値 + Halley 反復による機械精度逆誤差関数。 |
-| `wofz(z : Complex) -> Complex` | Faddeeva 関数 $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$（Weideman $N=36$ 有理展開、$\lvert z \rvert > 15$ での Laplace 連分数、$\operatorname{Im}(z) < 0$ の反射公式）。 |
-| `voigt_profile(x, sigma, gamma)`, `voigt_profile_array(xs, sigma, gamma)` | 単位面積正規化 Voigt プロファイル $V(x; \sigma, \gamma) = \frac{\operatorname{Re}[w((x + i\gamma)/(\sigma\sqrt{2}))]}{\sigma\sqrt{2\pi}}$（単点版および定数事前巻き上げ配列一括版、`scipy.special.voigt_profile` 互換）。 |
-
-### Gamma・Beta・不完全関数・組合せ
-
-| 関数 | 定義 |
-| --- | --- |
-| `gamma(x)`, `lgamma(x)` | Lanczos ($g=7$, 9 項) 近似と $x < 0.5$ での Euler 反射公式。 |
-| `digamma(x)` | $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$（漸化式シフト + Bernoulli 漸近級数で 15 桁精度）。 |
-| `beta(a, b)`, `lbeta(a, b)` | Euler Beta 関数 $B(a, b) = \Gamma(a)\Gamma(b)/\Gamma(a+b)$。 |
-| `gammainc(a, x)`, `gammaincc(a, x)` | 正則化下側 $P(a, x)$ / 上側 $Q(a, x) = 1 - P(a, x)$ 不完全 Gamma 関数（べき級数 & Lentz 連分数）。 |
-| `betainc(a, b, x)` | 正則化不完全 Beta 関数 $I_x(a, b)$（対称反射付き Lentz 連分数）。 |
-| `factorial(n)`, `binomial(n, k)` | 階乗 $n!$ および二項係数 $\binom{n}{k}$。 |
-
-### Bessel 関数・直交多項式
-
-| 関数 | 定義 |
-| --- | --- |
-| `bessel_j0`, `bessel_j1`, `bessel_jn(n, x)` | 第 1 種 Bessel 関数 $J_n(x)$（$\lvert x \rvert \le 4$ でのべき級数、有理近似、上昇漸化式および Miller 下降漸化式）。 |
-| `bessel_y0`, `bessel_y1`, `bessel_yn(n, x)` | 第 2 種 Bessel 関数 $Y_n(x)$（$x > 0$）。 |
-| `bessel_i0`, `bessel_i1`, `bessel_k0`, `bessel_k1` | 第 1 種・第 2 種変形 Bessel 関数 $I_0, I_1, K_0, K_1$。 |
-| `legendre_p(n, x)`, `legendre_p_all(n_max, x)` | 3 項漸化式による Legendre 多項式 $P_n(x)$。 |
-| `chebyshev_t(n, x)` | 第 1 種 Chebyshev 多項式 $T_n(x)$。 |
-| `hermite_h(n, x)` | 物理学者 Hermite 多項式 $H_n(x)$。 |
+| バリアント | `special` での発生条件 |
+| :--- | :--- |
+| `@numeric.OutOfRange(String)` | 定義域外の引数：`erfinv`（`[-1, 1]` 外）、`erfcinv`（`[0, 2]` 外）、`gammainc`/`gammaincc`（`a <= 0` または `x < 0`）、`betainc`（`a <= 0`, `b <= 0`, または `x` が `[0, 1]` 外）、`bessel_y*`/`bessel_k*`/`spherical_yn`（`x <= 0`）、`factorial`/`ln_factorial`（`n < 0`）、`binomial`（`k < 0` または `k > n`）、`assoc_legendre_p`（`x` が `[-1, 1]` 外）、`debye`/`boys_fn`（`x < 0`）、`lambert_w0`（`x < -1/e`）、`lambert_wm1`（`[-1/e, 0)` 外）。 |
+| `@numeric.InvalidInput(String)` | 不正な次数・負幅・非半整数角運動量：`voigt_profile*`（負の `sigma`/`gamma` または両方 0）、負の次数 `n`/`l`、$\lvert m\rvert > l$、`debye` の `n < 1`、`fermi_dirac` の `j <= -1` や `NaN`、`wigner_3j`/`clebsch_gordan` の非有限・非半整数・負の $j_i$。 |
 
 ---
 
-## 物理特殊関数・倍精度 Bessel 拡張（`v0.2.0`）
+## 関数・メソッド完全リファレンス
 
-`bessel_y0`/`bessel_y1`（Watson–Hankel 積分）・`bessel_i0`/`bessel_i1`・`bessel_k0`/`bessel_k1` および任意整数次数の `bessel_in`/`bessel_kn` はすべて IEEE-754 倍精度（$\sim 10^{-15}$）を実現しています。
+### 誤差関数・Faddeeva・Voigt プロファイル
 
-| 関数 | 数学的定義 |
-| --- | --- |
-| `bessel_in(n, x)` / `bessel_kn(n, x)` | 任意整数次数の変形ベッセル関数 $I_n(x), K_n(x)$ |
-| `spherical_jn(n, x)` / `spherical_yn(n, x)` | 球ベッセル関数 $j_n(x), y_n(x)$ |
-| `assoc_legendre_p(l, m, x)` | ルジャンドル陪多項式 $P_l^m(x)$（Condon–Shortley 位相） |
-| `spherical_harmonic(l, m, theta, phi)` | 複素球面調和関数 $Y_l^m(\theta, \phi)$（`scipy.special.sph_harm_y` 準拠） |
-| `debye(n, x)` | 固体物理デバイ関数 $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$ |
-| `fermi_dirac(j, eta)` | 完全フェルミ・ディラック積分 $F_j(\eta) = \frac{1}{\Gamma(j+1)} \int_0^\infty \frac{t^j}{e^{t-\eta} + 1}\,dt$ |
-| `lambert_w0(x)` / `lambert_wm1(x)` | ランベルト W 関数の主枝 $W_0(x)$・下枝 $W_{-1}(x)$（Halley 法） |
+#### `erf`
+
+```moonbit
+pub fn erf(x : Double) -> Double
+```
+
+誤差関数 $\operatorname{erf}(x) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2}\,dt$ を Cody の有理 Chebyshev 近似で評価します（`±inf` で `±1.0`、`NaN` を伝播）。
+
+```moonbit
+let v = @special.erf(1.0) // ~ 0.8427007929497149
+```
+
+#### `erfc`
+
+```moonbit
+pub fn erfc(x : Double) -> Double
+```
+
+桁落ちなく裾野まで高精度な相補誤差関数 $\operatorname{erfc}(x) = 1 - \operatorname{erf}(x)$。
+
+```moonbit
+let tail = @special.erfc(5.0)
+```
+
+#### `erfcx`
+
+```moonbit
+pub fn erfcx(x : Double) -> Double
+```
+
+大きな正の $x$ でもアンダーフローしないスケーリング相補誤差関数 $\operatorname{erfcx}(x) = e^{x^2}\operatorname{erfc}(x)$。
+
+```moonbit
+let s = @special.erfcx(20.0)
+```
+
+#### `erfinv`
+
+```moonbit
+pub fn erfinv(y : Double) -> Double raise @numeric.NumericError
+```
+
+$y \in [-1, 1]$ 上の逆誤差関数 $\operatorname{erf}^{-1}(y)$（`±1.0` で `±inf`）。範囲外または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let x = @special.erfinv(0.5)
+```
+
+#### `erfcinv`
+
+```moonbit
+pub fn erfcinv(y : Double) -> Double raise @numeric.NumericError
+```
+
+$y \in [0, 2]$ 上の逆相補誤差関数 $\operatorname{erfc}^{-1}(y)$。範囲外または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let x = @special.erfcinv(1.0e-4)
+```
+
+#### `erf_array`
+
+```moonbit
+pub fn erf_array(xs : Array[Double]) -> Array[Double]
+```
+
+配列全要素に対する `erf` のバッチ評価。
+
+```moonbit
+let ys = @special.erf_array([-1.0, 0.0, 1.0])
+```
+
+#### `wofz`
+
+```moonbit
+pub fn wofz(z : @complex.Complex) -> @complex.Complex
+```
+
+複素平面全体で定義された Faddeeva 関数 $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$。
+
+```moonbit
+let w = @special.wofz(@complex.Complex::new(1.0, 0.5))
+```
+
+#### `voigt_profile`
+
+```moonbit
+pub fn voigt_profile(
+  x : Double,
+  sigma : Double,
+  gamma : Double,
+) -> Double raise @numeric.NumericError
+```
+
+標準偏差 `sigma` のガウス関数と半値半幅 `gamma` のローレンツ関数の畳み込みによる面積 1 の Voigt プロファイル（`scipy.special.voigt_profile` 互換）。`sigma < 0`, `gamma < 0`, または両方 `0.0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let v = @special.voigt_profile(0.2, 0.5, 0.3)
+```
+
+#### `voigt_profile_array`
+
+```moonbit
+pub fn voigt_profile_array(
+  xs : Array[Double],
+  sigma : Double,
+  gamma : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+検証と定数係数をループ外へ巻き上げた高速バッチ版 `voigt_profile` です。
+
+```moonbit
+let spectrum = @special.voigt_profile_array(grid, 0.4, 0.2)
+```
+
+---
+
+### ガンマ・ベータ・ディガンマ・組合せ
+
+#### `gamma`
+
+```moonbit
+pub fn gamma(x : Double) -> Double
+```
+
+オイラーのガンマ関数 $\Gamma(x)$（Lanczos $g=7$ ＋鏡映公式、非正整数極では `NaN`）。
+
+```moonbit
+let g5 = @special.gamma(5.0) // 24.0
+```
+
+#### `lgamma`
+
+```moonbit
+pub fn lgamma(x : Double) -> Double
+```
+
+対数ガンマ関数 $\ln|\Gamma(x)|$（非正整数極では `+inf`）。
+
+```moonbit
+let lg = @special.lgamma(100.0)
+```
+
+#### `digamma`
+
+```moonbit
+pub fn digamma(x : Double) -> Double
+```
+
+ディガンマ関数 $\psi(x) = \frac{d}{dx}\ln\Gamma(x)$（非正整数極では `NaN`）。
+
+```moonbit
+let psi1 = @special.digamma(1.0)
+```
+
+#### `beta`
+
+```moonbit
+pub fn beta(a : Double, b : Double) -> Double
+```
+
+オイラーのベータ関数 $B(a, b) = \Gamma(a)\Gamma(b)/\Gamma(a + b)$。
+
+```moonbit
+let b = @special.beta(2.0, 3.0)
+```
+
+#### `lbeta`
+
+```moonbit
+pub fn lbeta(a : Double, b : Double) -> Double
+```
+
+対数ベータ関数 $\ln B(a, b)$。
+
+```moonbit
+let lb = @special.lbeta(10.0, 20.0)
+```
+
+#### `gammainc`
+
+```moonbit
+pub fn gammainc(a : Double, x : Double) -> Double raise @numeric.NumericError
+```
+
+正則化下側不完全ガンマ関数 $P(a, x)$（$a > 0, x \ge 0$）。範囲外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let p = @special.gammainc(2.5, 3.0)
+```
+
+#### `gammaincc`
+
+```moonbit
+pub fn gammaincc(a : Double, x : Double) -> Double raise @numeric.NumericError
+```
+
+正則化上側不完全ガンマ関数 $Q(a, x) = 1 - P(a, x)$（$a > 0, x \ge 0$）。範囲外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let q = @special.gammaincc(2.5, 3.0)
+```
+
+#### `betainc`
+
+```moonbit
+pub fn betainc(
+  a : Double,
+  b : Double,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+正則化不完全ベータ関数 $I_x(a, b)$（$a > 0, b > 0, 0 \le x \le 1$）。範囲外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let ib = @special.betainc(2.0, 3.0, 0.4)
+```
+
+#### `factorial`
+
+```moonbit
+pub fn factorial(n : Int) -> Double raise @numeric.NumericError
+```
+
+浮動小数点階乗 $n!$（$n \le 20$ は厳密ループ）。`n < 0` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let f10 = @special.factorial(10) // 3628800.0
+```
+
+#### `ln_factorial`
+
+```moonbit
+pub fn ln_factorial(n : Int) -> Double raise @numeric.NumericError
+```
+
+対数階乗 $\ln(n!) = \ln\Gamma(n + 1)$。`n < 0` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let lf = @special.ln_factorial(1000)
+```
+
+#### `binomial`
+
+```moonbit
+pub fn binomial(n : Int, k : Int) -> Double raise @numeric.NumericError
+```
+
+二項係数 $\binom{n}{k}$（$0 \le k \le n$）。範囲外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let c = @special.binomial(10, 3) // 120.0
+```
+
+---
+
+### 円筒・球 Bessel 関数
+
+#### `bessel_j0`
+
+```moonbit
+pub fn bessel_j0(x : Double) -> Double
+```
+
+第 1 種 0 次 Bessel 関数 $J_0(x)$。
+
+```moonbit
+let v = @special.bessel_j0(1.0)
+```
+
+#### `bessel_j1`
+
+```moonbit
+pub fn bessel_j1(x : Double) -> Double
+```
+
+第 1 種 1 次 Bessel 関数 $J_1(x)$。
+
+```moonbit
+let v = @special.bessel_j1(1.0)
+```
+
+#### `bessel_jn`
+
+```moonbit
+pub fn bessel_jn(n : Int, x : Double) -> Double
+```
+
+第 1 種整数次 Bessel 関数 $J_n(x)$（負の次数 $J_{-n}(x) = (-1)^n J_n(x)$ 対応、$|x| \le |n|$ では Miller 下向漸化）。
+
+```moonbit
+let v = @special.bessel_jn(4, 2.5)
+```
+
+#### `bessel_y0`
+
+```moonbit
+pub fn bessel_y0(x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種 0 次 Bessel 関数 $Y_0(x)$（$x > 0$）。`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_y0(1.0)
+```
+
+#### `bessel_y1`
+
+```moonbit
+pub fn bessel_y1(x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種 1 次 Bessel 関数 $Y_1(x)$（$x > 0$）。`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_y1(1.0)
+```
+
+#### `bessel_yn`
+
+```moonbit
+pub fn bessel_yn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種整数次 Bessel 関数 $Y_n(x)$（$x > 0$、負の次数対応）。`x <= 0` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_yn(3, 2.0)
+```
+
+#### `bessel_i0`
+
+```moonbit
+pub fn bessel_i0(x : Double) -> Double
+```
+
+第 1 種 0 次変形 Bessel 関数 $I_0(x)$。
+
+```moonbit
+let v = @special.bessel_i0(2.0)
+```
+
+#### `bessel_i1`
+
+```moonbit
+pub fn bessel_i1(x : Double) -> Double
+```
+
+第 1 種 1 次変形 Bessel 関数 $I_1(x)$。
+
+```moonbit
+let v = @special.bessel_i1(2.0)
+```
+
+#### `bessel_in`
+
+```moonbit
+pub fn bessel_in(n : Int, x : Double) -> Double
+```
+
+第 1 種整数次変形 Bessel 関数 $I_n(x)$（$I_{-n}(x) = I_n(x)$、Miller 下向漸化式）。
+
+```moonbit
+let v = @special.bessel_in(5, 3.0)
+```
+
+#### `bessel_k0`
+
+```moonbit
+pub fn bessel_k0(x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種 0 次変形 Bessel 関数 $K_0(x)$（$x > 0$）。`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_k0(1.5)
+```
+
+#### `bessel_k1`
+
+```moonbit
+pub fn bessel_k1(x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種 1 次変形 Bessel 関数 $K_1(x)$（$x > 0$）。`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_k1(1.5)
+```
+
+#### `bessel_kn`
+
+```moonbit
+pub fn bessel_kn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種整数次変形 Bessel 関数 $K_n(x)$（$x > 0$, $K_{-n}(x) = K_n(x)$）。`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.bessel_kn(3, 1.5)
+```
+
+#### `spherical_jn`
+
+```moonbit
+pub fn spherical_jn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+第 1 種球 Bessel 関数 $j_n(x) = \sqrt{\frac{\pi}{2x}} J_{n+1/2}(x)$（$n \ge 0$、$|x| < n+1$ で Miller 下向漸化）。`n < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let v = @special.spherical_jn(2, 1.5)
+```
+
+#### `spherical_yn`
+
+```moonbit
+pub fn spherical_yn(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+第 2 種球 Bessel 関数 $y_n(x) = \sqrt{\frac{\pi}{2x}} Y_{n+1/2}(x)$（$n \ge 0, x > 0$）。`n < 0` で `@numeric.InvalidInput`、`x <= 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let v = @special.spherical_yn(2, 1.5)
+```
+
+---
+
+### 直交多項式・球面調和関数
+
+#### `legendre_p`
+
+```moonbit
+pub fn legendre_p(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Legendre 多項式 $P_n(x)$（$n \ge 0$）。`n < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let p3 = @special.legendre_p(3, 0.5)
+```
+
+#### `legendre_p_all`
+
+```moonbit
+pub fn legendre_p_all(
+  n_max : Int,
+  x : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`[P_0(x), P_1(x), ..., P_{n_max}(x)]` を 1 パスで評価します。`n_max < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let ps = @special.legendre_p_all(5, 0.25)
+```
+
+#### `assoc_legendre_p`
+
+```moonbit
+pub fn assoc_legendre_p(
+  l : Int,
+  m : Int,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Condon–Shortley 位相 $(-1)^m$ を含む陪 Legendre 関数 $P_l^m(x)$（$0 \le m \le l$, $x \in [-1, 1]$）。次数不正で `@numeric.InvalidInput`、$x$ 範囲外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let p21 = @special.assoc_legendre_p(2, 1, 0.5)
+```
+
+#### `chebyshev_t`
+
+```moonbit
+pub fn chebyshev_t(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+第 1 種 Chebyshev 多項式 $T_n(x)$（$n \ge 0$）。`n < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let t4 = @special.chebyshev_t(4, 0.5)
+```
+
+#### `hermite_h`
+
+```moonbit
+pub fn hermite_h(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+物理学者用 Hermite 多項式 $H_n(x)$（$n \ge 0$）。`n < 0` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let h3 = @special.hermite_h(3, 1.0) // -4.0
+```
+
+#### `assoc_laguerre_l`
+
+```moonbit
+pub fn assoc_laguerre_l(
+  n : Int,
+  alpha : Double,
+  x : Double,
+) -> Double raise @numeric.NumericError
+```
+
+一般化（陪）Laguerre 多項式 $L_n^{(\alpha)}(x)$（$n \ge 0$）。水素様原子の動径波動関数等に必須です。`n < 0` または `NaN` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let l2 = @special.assoc_laguerre_l(2, 1.0, 0.5)
+```
+
+#### `spherical_harmonic`
+
+```moonbit
+pub fn spherical_harmonic(
+  l : Int,
+  m : Int,
+  theta : Double,
+  phi : Double,
+) -> @complex.Complex raise @numeric.NumericError
+```
+
+Condon–Shortley 位相付き複素球面調和関数 $Y_l^m(\theta, \phi)$（極角 `theta` $\in [0, \pi]$、方位角 `phi`、`scipy.special.sph_harm_y` 互換）。高次数でもオーバーフローしません。`l < 0` または $\lvert m\rvert > l$ で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let y = @special.spherical_harmonic(2, 1, @numeric.PI / 3.0, @numeric.PI / 4.0)
+```
+
+#### `real_spherical_harmonic`
+
+```moonbit
+pub fn real_spherical_harmonic(
+  l : Int,
+  m : Int,
+  theta : Double,
+  phi : Double,
+) -> Double raise @numeric.NumericError
+```
+
+実数正規直交（Tesseral / 量子化学標準）球面調和関数 $Y_{l,m}^{\text{real}}(\theta, \phi)$（$l \ge 0, |m| \le l$、$Y_{1,1} \propto x/r, Y_{1,-1} \propto y/r, Y_{1,0} \propto z/r$）。`l < 0` または $\lvert m\rvert > l$ で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let px = @special.real_spherical_harmonic(1, 1, @numeric.PI / 2.0, 0.0)
+```
+
+---
+
+### 固体物理・統計物理・量子化学特殊関数
+
+#### `debye`
+
+```moonbit
+pub fn debye(n : Int, x : Double) -> Double raise @numeric.NumericError
+```
+
+Debye 関数 $D_n(x) = \frac{n}{x^n} \int_0^x \frac{t^n}{e^t - 1}\,dt$（$n \ge 1, x \ge 0$, $D_n(0) = 1.0$）。`n < 1` で `@numeric.InvalidInput`、`x < 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let d3 = @special.debye(3, 2.5)
+```
+
+#### `fermi_dirac`
+
+```moonbit
+pub fn fermi_dirac(j : Double, eta : Double) -> Double raise @numeric.NumericError
+```
+
+次数 $j > -1$ の完全 Fermi–Dirac 積分 $F_j(\eta) = \frac{1}{\Gamma(j + 1)} \int_0^\infty \frac{t^j}{e^{t - \eta} + 1}\,dt$。非縮退から強縮退領域まで高精度です。`j <= -1.0` または `NaN` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let f_half = @special.fermi_dirac(0.5, 0.0)
+```
+
+#### `lambert_w0`
+
+```moonbit
+pub fn lambert_w0(x : Double) -> Double raise @numeric.NumericError
+```
+
+$W_0(x) e^{W_0(x)} = x$ を満たす Lambert $W$ 関数の主枝 $W_0(x)$（$x \ge -1/e$）。定義域外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let w = @special.lambert_w0(1.0) // ~ 0.5671432904097838
+```
+
+#### `lambert_wm1`
+
+```moonbit
+pub fn lambert_wm1(x : Double) -> Double raise @numeric.NumericError
+```
+
+$W_{-1}(x) e^{W_{-1}(x)} = x$ を満たす Lambert $W$ 関数の下側実枝 $W_{-1}(x)$（$-1/e \le x < 0$）。定義域外で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let wm1 = @special.lambert_wm1(-0.1)
+```
+
+#### `boys_fn`
+
+```moonbit
+pub fn boys_fn(m : Int, t : Double) -> Double raise @numeric.NumericError
+```
+
+ガウス基底量子化学（核引力積分・二電子反発積分）の基本核となる Boys 関数 $F_m(T) = \int_0^1 u^{2m} e^{-T u^2}\,du$（$m \ge 0, T \ge 0$）。`m < 0` で `@numeric.InvalidInput`、`t < 0` または `NaN` で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let f0 = @special.boys_fn(0, 1.0)
+let f3 = @special.boys_fn(3, 2.5)
+```
+
+#### `wigner_3j`
+
+```moonbit
+pub fn wigner_3j(
+  j1 : Double,
+  j2 : Double,
+  j3 : Double,
+  m1 : Double,
+  m2 : Double,
+  m3 : Double,
+) -> Double raise @numeric.NumericError
+```
+
+整数および半整数角運動量に対応する Wigner 3-j 記号 $\begin{pmatrix} j_1 & j_2 & j_3 \\ m_1 & m_2 & m_3 \end{pmatrix}$。三角不等式・パリティ・射影条件・$m_1+m_2+m_3=0$ の選択則を満たさない場合は `0.0` を返します。非有限・非半整数・負の $j_i$ で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let w = @special.wigner_3j(0.5, 0.5, 1.0, 0.5, -0.5, 0.0)
+```
+
+#### `clebsch_gordan`
+
+```moonbit
+pub fn clebsch_gordan(
+  j1 : Double,
+  m1 : Double,
+  j2 : Double,
+  m2 : Double,
+  j : Double,
+  m : Double,
+) -> Double raise @numeric.NumericError
+```
+
+整数・半整数対応の Clebsch–Gordan 結合係数 $\langle j_1 m_1 j_2 m_2 \mid j m \rangle$。不正引数で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let cg = @special.clebsch_gordan(0.5, 0.5, 0.5, -0.5, 1.0, 0.0)
+```
+
+#### `gaunt_coeff`
+
+```moonbit
+pub fn gaunt_coeff(
+  l1 : Int,
+  m1 : Int,
+  l2 : Int,
+  m2 : Int,
+  l3 : Int,
+  m3 : Int,
+) -> Double raise @numeric.NumericError
+```
+
+Condon–Shortley 位相の複素球面調和関数 3 重積の単位球面積分 $G(l_1, m_1; l_2, m_2; l_3, m_3) = \int_{S^2} Y_{l_1}^{m_1} Y_{l_2}^{m_2} Y_{l_3}^{m_3}\,d\Omega$。いずれかの $l_i < 0$ で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let g = @special.gaunt_coeff(1, 0, 1, 0, 2, 0)
+```

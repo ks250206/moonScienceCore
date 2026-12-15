@@ -1,92 +1,843 @@
 ---
-title: optimize — LM・TRF・BFGS・L-BFGS-B・LP・QP・SQP・DE
-description: ks250206/moonScienceCore/optimize の API リファレンス。ロバスト損失付き Levenberg-Marquardt / Trust-Region Reflective、BFGS、L-BFGS-B、Nelder-Mead、Brent 1D、二段階単体法 LP、有効制約法 QP、SQP、差分進化。
+title: optimize — 局所最適化・最小二乗・制約付き・進化的・確率的最適化
+description: ks250206/moonScienceCore/optimize パッケージの完全 API リファレンス。1次元 Brent、Nelder-Mead、BFGS、L-BFGS-B、ロバスト損失付き Levenberg-Marquardt・Trust-Region Reflective、Lawson-Hanson NNLS、二段階シンプレックス LP、有効制約法 QP、SQP、Differential Evolution、CMA-ES、NSGA-II、および v0.3.0 SGD/Adam/AdamW/RMSprop・学習率スケジューラ・勾配クリッピング。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/optimize`
 
-`optimize` パッケージは 1 次元最小化、非線形最小二乗法、ボックス制約付き最適化、線形計画（LP）、二次計画（QP）、一般非線形制約付き最適化（SQP）、および大域的進化計算（差分進化）を構造化された数値診断（`OptimizeResult`、`LeastSquaresResult`、`TerminationReason`）付きで提供します。
+`ks250206/moonScienceCore/optimize` は、5 つの最適化領域を網羅する純粋 MoonBit 数値最適化パッケージです。
+1. **無制約・ボックス制約付き局所最小化**: 1 次元 Brent 法（`brent_minimize`）、微分不要 Nelder–Mead 単体法（`nelder_mead`）、準ニュートン `bfgs`、省メモリボックス制約付き `l_bfgs_b`。
+2. **非線形・非負最小二乗法**: Marquardt 対角スケーリング＋Nielsen 減衰の `levenberg_marquardt` およびドッグレッグ信頼領域 `trust_region_reflective`（ロバスト M 推定損失 `Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan` 対応）、さらに自由変数 `free_cols` 指定可能なスケール不変 Lawson–Hanson `nnls`。
+3. **制約付き数理計画**: 二段階シンプレックス LP（`linprog`, 任意上下界・自由変数対応の `linprog_bounded`）、Schur 補行列高速化を備えた主有効制約凸 QP（`quadprog`）、および Powell 減衰 BFGS 逐次二次計画法（`sqp`）。
+4. **大域的・多目的進化的最適化**: `differential_evolution`、遅延固有値分解付き Hansen $(\mu/\mu_w, \lambda)$-`cma_es`、および 2 目的 $O(N \log N)$ 非優越ソートを備えた `nsga2`。
+5. **確率的・深層学習最適化（v0.3.0）**: 状態付き `SgdOptimizer`（モメンタム / Nesterov）、`AdamOptimizer`（従来 Adam および分離重み減衰 AdamW）、`RmspropOptimizer`、学習率スケジューラ（`LrSchedule`, `lr_at_step`）、インプレース勾配クリッピング（`clip_grad_norm`, `clip_grad_value`）、およびドライバ `minimize_adam`。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部依存なし） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数学モデル・アルゴリズム概要
+
+- **ロバスト非線形最小二乗**: `levenberg_marquardt` と `trust_region_reflective` は M 推定目的関数
+  $$
+  F(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)
+  $$
+  を IRLS 重み $w_i = \rho'(r_i^2)$ で最小化します。境界外に踏み出さない有限差分ヤコビアン、外向き活性境界の凍結、および MINPACK スケール不変コサイン最適性判定 $\max_k \lvert g_k^{\text{proj}} \rvert / (\|\sqrt{W} J_{:,k}\|_2 \|\sqrt{W} r\|_2) \le \text{gtol}$ を備えています。
+- **分離重み減衰（AdamW）**: `AdamOptimizer` で `decoupled_wd=true` とするとパラメータを直接 $p \leftarrow p - \alpha \lambda p$ 減衰させてからバイアス補正モーメント更新を適用します（`false` では勾配に $\lambda p$ を加算する標準 L2 正則化 Adam）。
+- **スケール不変 NNLS**: `nnls` は反復前に $A$ の各非ゼロ列と右辺 $b$ を単位 $\ell_2$ ノルムへ正規化し、悪条件な受動部分問題ではインプレース Cholesky から SVD `@linalg.lstsq` へ自動フォールバックします。
 
 ## クイックスタート
 
 ```moonbit
 fn optimize_example() -> Unit raise @numeric.NumericError {
-  // 外れ値に強い Cauchy ロバスト損失による非線形最小二乗
-  let ts = @numeric.linspace(0.0, 4.0, 25)
-  let ys = ts.map(fn(t) { 2.5 * @math.exp(-1.3 * t) + 0.5 })
-  let res = @optimize.levenberg_marquardt(
-    fn(p) {
-      Array::makei(ts.length(), fn(i) {
-        p[0] * @math.exp(-p[1] * ts[i]) + p[2] - ys[i]
-      })
-    },
-    [1.0, 0.5, 0.0],
-    loss=@optimize.LossFunction::Cauchy(0.5),
+  // 1. ボックス制約＋SoftL1 ロバスト損失付き Levenberg-Marquardt
+  let xs = [0.0, 1.0, 2.0, 3.0]
+  let ys = [2.0, 0.7358, 0.2707, 0.0996]
+  let bnd = @optimize.Bounds::new([Some(0.0), Some(0.0)], [None, None])
+  let ls = @optimize.levenberg_marquardt(
+    fn(p) { Array::makei(xs.length(), fn(i) { p[0] * @math.exp(-p[1] * xs[i]) - ys[i] }) },
+    [1.0, 0.5],
+    bounds=bnd,
+    loss=@optimize.LossFunction::SoftL1(0.1),
   )
-  println("converged = \{res.converged}, x = \{res.x}, cost = \{res.cost}")
+
+  // 2. WarmupCosine スケジュール・勾配クリッピング付き AdamW
+  let adam_res = @optimize.minimize_adam(
+    fn(x, _step) {
+      let f = (x[0] - 3.0) * (x[0] - 3.0) + (x[1] + 2.0) * (x[1] + 2.0)
+      let g = [2.0 * (x[0] - 3.0), 2.0 * (x[1] + 2.0)]
+      (f, g)
+    },
+    [0.0, 0.0],
+    lr=0.1,
+    max_steps=500,
+    decoupled_wd=true,
+    clip_norm=5.0,
+    schedule=@optimize.LrSchedule::WarmupCosine(0.1, 1.0e-4, 20, 500),
+  )
+  println("LM params=\{ls.x}, AdamW x=\{adam_res.x}")
 }
 ```
 
 ---
 
-## ロバスト損失関数
+## 定数・エラー型
 
-`levenberg_marquardt` および `trust_region_reflective` は、残差 $r_i(x)$ に対して
+`optimize` パッケージ固有の定数・エラー型はなく、失敗し得る関数はすべて `@numeric.NumericError` を送出します。
 
-$$\Phi(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)$$
-
-を重み $w_i = \rho'(r_i^2)$ の反復再重み付け最小二乗法（IRLS）で最小化します。
-
-| `LossFunction` | $z = r^2$ に対する $\rho(z)$ | 用途 |
-| --- | --- | --- |
-| `Linear` | $z$ | 通常のガウス雑音最小二乗 |
-| `SoftL1(c)` | $2 c^2 (\sqrt{1 + z/c^2} - 1)$ | 穏やかな外れ値向けの滑らかな $L_1$ 近似 |
-| `Huber(delta)` | $z$（$z \le \delta^2$）、$2\delta\sqrt{z} - \delta^2$（それ以外） | 標準的な Huber M 推定量 |
-| `Cauchy(c)` | $c^2 \ln(1 + z/c^2)$ | 宇宙線スパイク・強い外れ値の抑制 |
-| `Arctan(c)` | $c^2 \arctan(z/c^2)$ | 有界影響関数による極端な外れ値の除去 |
+| バリアント | `optimize` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 境界配列・制約行列と右辺・勾配とパラメータ配列の長さ不一致、または `cma_es` への空の初期ベクトル。 |
+| `@numeric.InvalidInput(String)` | 区間不正（`a >= b`）、空の初期推定・残差ベクトル、`x0`/残差/ヤコビアン中の `NaN`/`Inf`、不正なハイパーパラメータ（`lr < 0`, `beta1`/`beta2`/`alpha` が `[0, 1)` 外、`eps <= 0`, `max_norm < 0`）、`lower[i] >= upper[i]`、または等式/不等式制約ペアの片方欠落。 |
+| `@numeric.OutOfRange(String)` | `cma_es` で `sigma0 <= 0.0` を指定した場合。 |
+| `@numeric.SingularMatrix(String)` / `@numeric.NonConvergence(String)` | 内部の `@linalg` フォールバック求解が失敗した場合。 |
 
 ---
 
-## ソルバ一覧
+## 型リファレンス
 
-### 非線形最小二乗法
+### `LossFunction`
 
-| 関数 | 説明 |
-| --- | --- |
-| `levenberg_marquardt(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Marquardt 対角スケーリング、境界安全有限差分、アクティブ境界凍結、変数スケール `x_scale`、IRLS ロバスト損失を備えた LM 法。最終ヤコビアンを含む `LeastSquaresResult` を返します。 |
-| `trust_region_reflective(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Powell ドッグレッグ / SVD Gauss–Newton による適応信頼領域半径 $\Delta$・境界安全有限差分・アクティブ境界凍結・`x_scale` 対応 TRF 法。 |
-| `nnls(a, b, free_cols?, tol?, max_iter?)` | Lawson–Hanson 有効制約法による非負最小二乗 $\min \|Ax - b\|_2^2$ s.t. $x_j \ge 0$（EIS DRT / XANES LCF 向けの自由変数列 `free_cols` 対応）。 |
+`levenberg_marquardt` および `trust_region_reflective` で用いるロバスト M 推定損失 $\rho(z)$（$z = r_i^2$）です。
 
-### スカラー・無制約・ボックス制約最適化
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum LossFunction {
+  Linear
+  SoftL1(Double)
+  Huber(Double)
+  Cauchy(Double)
+  Arctan(Double)
+}
+```
 
-| 関数 | 説明 |
-| --- | --- |
-| `brent_minimize(f, a, b, tol?, max_iter?)` | 黄金分割と放物線補間を組み合わせた 1 次元 Brent 最小化。 |
-| `nelder_mead(f, x0, tol?, max_iter?)` | 勾配不要の Nelder–Mead 単体探索。 |
-| `bfgs(f, x0, grad?, gtol?, max_iter?)` | Armijo バックトラッキングと曲率ガードを備えた準ニュートン BFGS 法。 |
-| `l_bfgs_b(f, x0, bounds, grad?, m?, gtol?, max_iter?)` | 記憶制限 BFGS にボックス制約（`Bounds::new(lower, upper)`）と射影勾配収束判定を組み合わせた解法。 |
+| バリアント | 定義式 $\rho(z)$（$z = r^2$） | 用途 |
+| :--- | :--- | :--- |
+| `Linear` | $z$ | 標準ガウス最小二乗。 |
+| `SoftL1(Double)` | $2 c^2 \bigl(\sqrt{1 + z/c^2} - 1\bigr)$ | $\ell_1$ の滑らかな $C^\infty$ 近似（引数はスケール $c$）。 |
+| `Huber(Double)` | $z \le \delta^2$ で $z$、それ以外で $2 \delta \sqrt{z} - \delta^2$ | 小残差は二次、閾値 $\delta$ 超の外れ値は線形。 |
+| `Cauchy(Double)` | $c^2 \ln(1 + z/c^2)$ | 重度の外れ値を強く抑制するローレンツ型損失。 |
+| `Arctan(Double)` | $c^2 \arctan(z/c^2)$ | 極端な外れ値に対する有界な再下降損失。 |
 
-### 線形・二次・非線形制約付き計画・大域最適化
+### `TerminationReason`
 
-| 関数 | 最適化問題 |
-| --- | --- |
-| `linprog(c, a_ub, b_ub, a_eq?, b_eq?, max_iter?)` | Bland 規則付き二段階単体法: $\min c^T x$ s.t. $A_{\text{ub}} x \le b_{\text{ub}},\; A_{\text{eq}} x = b_{\text{eq}},\; x \ge 0$。 |
-| `linprog_bounded(c, a_ub, b_ub, bounds, a_eq?, b_eq?, max_iter?)` | 負の変数・自由変数・上下限制約に対応する一般線形計画。 |
-| `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | 主有効制約法 QP: $\min \frac{1}{2} x^T H x + c^T x$（線形等式・不等式制約付き）。 |
-| `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Powell 減衰ラグランジュ BFGS ヘッシアン、QP 部分問題、$L_1$ メリット関数直線探索による逐次二次計画法（SQP）。 |
-| `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | 多峰性の XRR / EIS / リートベルト精密化などに適した大域的差分進化法。 |
+`OptimizeResult` および `LeastSquaresResult` に格納される終了理由です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum TerminationReason {
+  GradientTolerance
+  StepTolerance
+  FunctionTolerance
+  CostTolerance
+  MaxIterations
+  MaxEvaluations
+  Optimal
+  Infeasible
+  Unbounded
+  NumericalIssue(String)
+}
+```
+
+| バリアント | 意味 |
+| :--- | :--- |
+| `GradientTolerance` | 勾配ノルム（またはコサイン最適性指標）が `gtol` 以下に収束。 |
+| `StepTolerance` | ステップ幅が `xtol` 以下、または直線探索がこれ以上改善不能。 |
+| `FunctionTolerance` | 相対目的関数変化または集団/単体の広がりが許容誤差以下。 |
+| `CostTolerance` | 最小二乗コストがゼロ（または初期値の $10^{-30}$ 倍以下）に到達。 |
+| `MaxIterations` | 最大反復回数・世代数・ステップ数に到達。 |
+| `MaxEvaluations` | 評価回数上限に到達。 |
+| `Optimal` | 最適性条件を厳密達成（LP / QP / SQP）。 |
+| `Infeasible` | 実行可能解が存在しない（LP / QP）。 |
+| `Unbounded` | 目的関数が下に非有界（LP）。 |
+| `NumericalIssue(String)` | `NaN`・`Inf`・数値破綻を検出。 |
+
+### `LrSchedule`
+
+`lr_at_step` で評価する学習率スケジュールです。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum LrSchedule {
+  Constant(Double)
+  StepDecay(Double, Int, Double)
+  ExponentialDecay(Double, Double)
+  CosineAnnealing(Double, Double, Int)
+  WarmupCosine(Double, Double, Int, Int)
+}
+```
+
+| バリアント | 引数 | 0 始まりステップ $s \ge 0$ での学習率 $\eta(s)$ |
+| :--- | :--- | :--- |
+| `Constant(Double)` | `(lr)` | $\eta(s) = \text{lr}$。 |
+| `StepDecay(Double, Int, Double)` | `(initial_lr, step_size, gamma)` | $\eta(s) = \eta_0 \cdot \gamma^{\lfloor s / \text{step\_size} \rfloor}$（`step_size <= 0` では $\eta_0$）。 |
+| `ExponentialDecay(Double, Double)` | `(initial_lr, gamma)` | $\eta(s) = \eta_0 \cdot \gamma^s$。 |
+| `CosineAnnealing(Double, Double, Int)` | `(max_lr, min_lr, t_max)` | $s < T_{\max}$ で $\eta_{\min} + \frac{1}{2}(\eta_{\max} - \eta_{\min})(1 + \cos(\pi s / T_{\max}))$、以降 $\eta_{\min}$。 |
+| `WarmupCosine(Double, Double, Int, Int)` | `(max_lr, min_lr, warmup_steps, total_steps)` | $s < W$ で線形ウォームアップ $\eta_{\max} \cdot s / W$、$[W, T]$ でコサイン減衰、以降 $\eta_{\min}$。 |
+
+### `Bounds`
+
+変数ごとのボックス上下界 $\text{lower}[i] \le x_i \le \text{upper}[i]$ です（`None` は無制限）。
+
+```moonbit
+#derive(@debug.Debug)
+pub(all) struct Bounds {
+  lower : Array[Double?]
+  upper : Array[Double?]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `lower` | `Array[Double?]` | 各変数の下界（`None` は $-\infty$）。 |
+| `upper` | `Array[Double?]` | 各変数の上界（`None` は $+\infty$）。 |
+
+### `OptimizeResult`
+
+`nelder_mead`, `bfgs`, `l_bfgs_b`, `linprog`, `linprog_bounded`, `quadprog`, `sqp`, `differential_evolution`, `cma_es`, `minimize_adam` の統一戻り値構造体です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OptimizeResult {
+  x : Array[Double]
+  fun : Double
+  grad : Array[Double]
+  grad_norm : Double
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+  status : TerminationReason
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 得られた最適解ベクトル。 |
+| `fun` | `Double` | 解における目的関数値 $f(x)$。 |
+| `grad` | `Array[Double]` | `x` における勾配ベクトル（`cma_es` では空配列）。 |
+| `grad_norm` | `Double` | 勾配ノルム（`l_bfgs_b` は射影勾配 $\ell_\infty$、`minimize_adam` は $\ell_2$）。 |
+| `n_iter` | `Int` | 反復回数・世代数・ステップ数。 |
+| `n_fev` | `Int` | 目的関数評価の総回数。 |
+| `converged` | `Bool` | 収束・最適性条件を満たした場合 `true`。 |
+| `status` | `TerminationReason` | 終了理由。 |
+
+### `LeastSquaresResult`
+
+`levenberg_marquardt` および `trust_region_reflective` の結果構造体です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LeastSquaresResult {
+  x : Array[Double]
+  residuals : Array[Double]
+  cost : Double
+  grad_norm : Double
+  jacobian : @matrix.Matrix
+  n_iter : Int
+  n_fev : Int
+  n_jev : Int
+  converged : Bool
+  status : TerminationReason
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | 最適パラメータベクトル（長さ $n$）。 |
+| `residuals` | `Array[Double]` | 最終残差ベクトル $r(x)$（長さ $m$）。 |
+| `cost` | `Double` | 最終ロバストコスト $\frac{1}{2} \sum_i \rho(r_i^2)$。 |
+| `grad_norm` | `Double` | 終了時の射影勾配 $\ell_\infty$ ノルム。 |
+| `jacobian` | `@matrix.Matrix` | 最終 $m \times n$ ヤコビアン行列 $J(x)$（共分散・標準誤差推定に利用可能）。 |
+| `n_iter` | `Int` | 外側反復回数。 |
+| `n_fev` | `Int` | 残差評価回数（有限差分ヤコビアン評価を除く）。 |
+| `n_jev` | `Int` | ヤコビアン評価回数。 |
+| `converged` | `Bool` | 収束した場合 `true`。 |
+| `status` | `TerminationReason` | 終了理由。 |
+
+### `NnlsResult`
+
+`nnls` の結果構造体です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct NnlsResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | $j \notin \text{free\_cols}$ で $x_j \ge 0$ を満たす最適解ベクトル。 |
+| `residual_norm` | `Double` | 残差ユークリッドノルム $\|A x - b\|_2$。 |
+| `n_iter` | `Int` | Lawson–Hanson 外側反復回数。 |
+| `converged` | `Bool` | 双対 KKT 最適性条件を `tol` 以内で満たした場合 `true`。 |
+
+### `MultiObjResult`
+
+`nsga2` の結果構造体です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MultiObjResult {
+  pareto_x : Array[Array[Double]]
+  pareto_f : Array[Array[Double]]
+  population_x : Array[Array[Double]]
+  population_f : Array[Array[Double]]
+  n_gen : Int
+  n_fev : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `pareto_x` | `Array[Array[Double]]` | ランク 0 非優越パレートフロント上の決定変数ベクトル集合。 |
+| `pareto_f` | `Array[Array[Double]]` | `pareto_x` に対応する目的関数ベクトル集合。 |
+| `population_x` | `Array[Array[Double]]` | 最終世代の全個体決定変数（`pop_size` 個）。 |
+| `population_f` | `Array[Array[Double]]` | 最終世代の全個体目的関数値。 |
+| `n_gen` | `Int` | 実行世代数。 |
+| `n_fev` | `Int` | 総評価回数。 |
+
+### `SgdOptimizer`, `AdamOptimizer`, `RmspropOptimizer`
+
+速度・モーメント用の事前確保 `FixedArray[Double]` バッファを内部保持する不透明な状態付き確率的最適化器です。
+
+```moonbit
+pub struct SgdOptimizer {
+  // private fields
+}
+
+pub struct AdamOptimizer {
+  // private fields
+}
+
+pub struct RmspropOptimizer {
+  // private fields
+}
+```
 
 ---
 
-## 進化的・多目的最適化（`v0.2.0`）
+## 関数・メソッド完全リファレンス
 
-| 関数 | アルゴリズム・戻り値 |
-| --- | --- |
-| `cma_es(f, x0, sigma0, bounds?, pop_size?, max_gen?, tol?, seed?)` | Hansen の $(\mu/\mu_w, \lambda)$-CMA-ES（rank-1 + rank-$\mu$ 共分散適応・CSA ステップ制御）→ `OptimizeResult` |
-| `nsga2(objectives, lower, upper, pop_size?, n_gen?, crossover_prob?, mutation_prob?, seed?)` | NSGA-II（高速非劣ソート・混雑度距離・SBX 交叉・多項式突然変異）→ `MultiObjResult` |
+### 境界の構築（`Bounds`）
+
+#### `Bounds::new`
+
+```moonbit
+pub fn Bounds::new(
+  lower : Array[Double?],
+  upper : Array[Double?],
+) -> Bounds raise @numeric.NumericError
+```
+
+検証済みのボックス境界を生成します。長さ不一致で `@numeric.InvalidDimension`、`lower[i] > upper[i]` で `@numeric.InvalidInput` を送出します。
+
+#### `Bounds::unbounded`
+
+```moonbit
+pub fn Bounds::unbounded(n : Int) -> Bounds
+```
+
+全要素 `None` の $n$ 次元無制約 `Bounds` を返します。
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(0.0), None], [Some(10.0), Some(5.0)])
+let free = @optimize.Bounds::unbounded(3)
+```
+
+---
+
+### 無制約・ボックス制約付き局所最適化
+
+#### `brent_minimize`
+
+```moonbit
+pub fn brent_minimize(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> (Double, Double, Int) raise @numeric.NumericError
+```
+
+放物線補間と黄金分割法を組み合わせた Brent 法により、区間 `[a_in, b_in]` 上の 1 次元最小値 `(x_min, f_min, n_iter)` を求めます。`a_in >= b_in` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let (xmin, fmin, iters) = @optimize.brent_minimize(fn(x) { (x - 2.5) * (x - 2.5) }, 0.0, 5.0)
+```
+
+#### `nelder_mead`
+
+```moonbit
+pub fn nelder_mead(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+$O(n)$ 差分重心更新を備えた微分不要 Nelder–Mead 単体法（$\alpha=1, \gamma=2, \rho=0.5, \sigma=0.5$）。空の `x0` で `@numeric.InvalidInput`。
+
+```moonbit
+let res = @optimize.nelder_mead(fn(x) { (x[0] - 1.0) * (x[0] - 1.0) + (x[1] + 2.0) * (x[1] + 2.0) }, [0.0, 0.0])
+```
+
+#### `bfgs`
+
+```moonbit
+pub fn bfgs(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  grad? : (Array[Double]) -> Array[Double],
+  gtol? : Double = 1.0e-7,
+  max_iter? : Int = 500,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Armijo バックトラッキング直線探索付き無制約準ニュートン BFGS 法。`grad` 省略時は `@numeric.numerical_gradient` を自動使用します。
+
+```moonbit
+let res = @optimize.bfgs(
+  fn(x) { 100.0 * (x[1] - x[0] * x[0]) * (x[1] - x[0] * x[0]) + (1.0 - x[0]) * (1.0 - x[0]) },
+  [-1.2, 1.0],
+)
+```
+
+#### `l_bfgs_b`
+
+```moonbit
+pub fn l_bfgs_b(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  bounds : Bounds,
+  grad? : (Array[Double]) -> Array[Double],
+  m? : Int = 10,
+  gtol? : Double = 1.0e-7,
+  max_iter? : Int = 500,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+履歴数 `m`（既定 `10`）のフラットリングバッファと自由部分空間上の二段階再帰、射影 Armijo バックトラッキングを用いる省メモリボックス制約付き L-BFGS-B 法。
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(0.0), Some(0.0)], [Some(2.0), Some(2.0)])
+let res = @optimize.l_bfgs_b(fn(x) { (x[0] - 3.0) * (x[0] - 3.0) + (x[1] - 1.0) * (x[1] - 1.0) }, [0.5, 0.5], bnd)
+```
+
+---
+
+### 非線形・非負最小二乗法
+
+#### `levenberg_marquardt`
+
+```moonbit
+pub fn levenberg_marquardt(
+  residual_fn : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  bounds? : Bounds,
+  x_scale? : Array[Double],
+  loss? : LossFunction = LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> LeastSquaresResult raise @numeric.NumericError
+```
+
+Marquardt 対角スケーリング、Nielsen 滑らか減衰更新、活性境界凍結、境界安全有限差分ヤコビアン、およびスケール不変収束判定を備えた Levenberg–Marquardt 非線形最小二乗ソルバです。
+
+```moonbit
+let res = @optimize.levenberg_marquardt(
+  fn(p) { [p[0] + p[1] - 3.0, p[0] - p[1] - 1.0] },
+  [0.0, 0.0],
+)
+```
+
+#### `trust_region_reflective`
+
+```moonbit
+pub fn trust_region_reflective(
+  residual_fn : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  bounds? : Bounds,
+  x_scale? : Array[Double],
+  loss? : LossFunction = LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> LeastSquaresResult raise @numeric.NumericError
+```
+
+スケール済みドッグレッグ信頼領域部分問題、高速インプレース Cholesky ガウス・ニュートン求解（ランク落ち時は SVD `@linalg.lstsq` 自動フォールバック）、ボックス境界、ロバスト M 推定損失を備えた Trust-Region Reflective ソルバです。
+
+```moonbit
+let res = @optimize.trust_region_reflective(
+  fn(p) { [p[0] * p[0] - 4.0, p[1] - 1.0] },
+  [0.5, 0.0],
+  bounds=@optimize.Bounds::new([Some(0.0), None], [None, None]),
+  loss=@optimize.LossFunction::Huber(1.0),
+)
+```
+
+#### `nnls`
+
+```moonbit
+pub fn nnls(
+  a : @matrix.Matrix,
+  b : Array[Double],
+  free_cols? : Array[Int] = [],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 0,
+) -> NnlsResult raise @numeric.NumericError
+```
+
+Lawson–Hanson 有効制約法による非負最小二乗法（$\min_x \|A x - b\|_2$、$j \notin \text{free\_cols}$ で $x_j \ge 0$）。`free_cols` に含まれる列は無制約のまま解かれます（例: EIS DRT の $R_\infty$ 用に `free_cols=[0]`）。`max_iter == 0` の既定値では `max(30, 5 * cols)` を自動採用します。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 0.0], [0.0, 1.0]])
+let res = @optimize.nnls(a, [2.0, -3.0])
+// res.x == [2.0, 0.0], res.residual_norm == 3.0
+```
+
+---
+
+### 線形・二次・非線形制約付き数理計画
+
+#### `linprog`
+
+```moonbit
+pub fn linprog(
+  c : Array[Double],
+  a_ub : @matrix.Matrix,
+  b_ub : Array[Double],
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+二段階シンプレックス法（Dantzig 選択＋連続 10 回退化ピボット後の Bland 巡回防止則）により標準形線形計画問題を解きます。
+
+$$
+\min_{x} c^T x \quad \text{s.t.} \quad A_{\text{ub}} x \le b_{\text{ub}}, \quad A_{\text{eq}} x = b_{\text{eq}}, \quad x \ge 0
+$$
+
+実行不能や非有界の場合は例外を送出せず `converged: false` と `Infeasible` / `Unbounded` を返します。
+
+```moonbit
+let res = @optimize.linprog([-1.0, -2.0], @matrix.Matrix::from_2d([[1.0, 1.0], [2.0, 1.0]]), [4.0, 6.0])
+```
+
+#### `linprog_bounded`
+
+```moonbit
+pub fn linprog_bounded(
+  c : Array[Double],
+  a_ub : @matrix.Matrix,
+  b_ub : Array[Double],
+  bounds : Bounds,
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+負の下界・片側有界・無制約自由変数を含む任意のボックス境界 `lower[i] <= x[i] <= upper[i]` に対応した線形計画ソルバ。内部で標準非負形式へ自動変換して `linprog` に委譲します。
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(-2.0), None], [Some(3.0), Some(5.0)])
+let res = @optimize.linprog_bounded([1.0, -1.0], @matrix.Matrix::from_2d([[1.0, 1.0]]), [4.0], bnd)
+```
+
+#### `quadprog`
+
+```moonbit
+pub fn quadprog(
+  h : @matrix.Matrix,
+  c : Array[Double],
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  a_ineq? : @matrix.Matrix,
+  b_ineq? : Array[Double],
+  x0? : Array[Double],
+  max_iter? : Int = 200,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+主有効制約法（$H$ が正定値の場合は事前 Cholesky 分解＋Schur 補行列高速化、不定値時は KKT フォールバック）により凸二次計画問題 $\min \frac{1}{2} x^T H x + c^T x$（s.t. $A_{\text{eq}} x = b_{\text{eq}}, A_{\text{ineq}} x \le b_{\text{ineq}}$）を解きます。`x0` 省略時は実行可能初期点を自動探索します。
+
+```moonbit
+let h = @matrix.Matrix::from_2d([[2.0, 0.0], [0.0, 2.0]])
+let res = @optimize.quadprog(h, [-2.0, -5.0], a_ineq=@matrix.Matrix::from_2d([[1.0, 1.0]]), b_ineq=[2.0])
+```
+
+#### `sqp`
+
+```moonbit
+pub fn sqp(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  eq_cons? : (Array[Double]) -> Array[Double],
+  ineq_cons? : (Array[Double]) -> Array[Double],
+  grad? : (Array[Double]) -> Array[Double],
+  tol? : Double = 1.0e-7,
+  max_iter? : Int = 100,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+一般非線形制約付き最小化（`eq_cons(x) = 0`, `ineq_cons(x) <= 0`）に対する逐次二次計画法（SQP）。Powell 減衰 BFGS ラグランジュヘッセ更新、`quadprog` 部分問題求解、および適応的 $\ell_1$ メリット関数バックトラッキング直線探索を使用します。
+
+```moonbit
+let res = @optimize.sqp(
+  fn(x) { x[0] * x[0] + x[1] * x[1] },
+  [2.0, 2.0],
+  eq_cons=fn(x) { [x[0] + x[1] - 2.0] },
+)
+```
+
+---
+
+### 大域的・多目的進化的最適化
+
+#### `differential_evolution`
+
+```moonbit
+pub fn differential_evolution(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  pop_size? : Int = 30,
+  max_gen? : Int = 200,
+  f_weight? : Double = 0.7,
+  crossover? : Double = 0.8,
+  tol? : Double = 1.0e-7,
+  seed? : UInt64 = 42UL,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+ボックス `[lower, upper]` 上での微分不要大域的最適化を行う差分進化法（Differential Evolution）。決定論的 xorshift64* 乱数・ジッタ付き突然変異重み・best/rand 混合基底ベクトルを採用しています。
+
+```moonbit
+let res = @optimize.differential_evolution(
+  fn(x) { x[0] * x[0] + x[1] * x[1] - 0.5 * @math.cos(6.28318 * x[0]) + 0.5 },
+  [-3.0, -3.0],
+  [3.0, 3.0],
+)
+```
+
+#### `cma_es`
+
+```moonbit
+pub fn cma_es(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  sigma0 : Double,
+  bounds? : Bounds,
+  pop_size? : Int,
+  max_gen? : Int = 250,
+  tol? : Double = 1.0e-8,
+  seed? : UInt64 = 42UL,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Hansen の $(\mu/\mu_w, \lambda)$-CMA-ES（共分散行列適応進化戦略）。非分離・悪条件・多峰性の連続ブラックボックス最適化に極めて有効で、遅延固有値分解により 1 世代あたりの計算量を $O(n^2)$ に抑えています。`pop_size` 省略時は既定値 $\lambda = 4 + \lfloor 3 \ln n \rfloor$ を使用します。
+
+```moonbit
+let res = @optimize.cma_es(
+  fn(x) { (x[0] - 1.5) * (x[0] - 1.5) + 10.0 * (x[1] + 0.5) * (x[1] + 0.5) },
+  [0.0, 0.0],
+  1.0,
+)
+```
+
+#### `nsga2`
+
+```moonbit
+pub fn nsga2(
+  objectives : (Array[Double]) -> Array[Double],
+  lower : Array[Double],
+  upper : Array[Double],
+  pop_size? : Int = 60,
+  n_gen? : Int = 80,
+  crossover_prob? : Double = 0.9,
+  mutation_prob? : Double,
+  seed? : UInt64 = 42UL,
+) -> MultiObjResult raise @numeric.NumericError
+```
+
+$M \ge 2$ 個の目的関数を同時に最小化する NSGA-II（Deb et al., 2002）。SBX 交叉（$\eta_c = 15$）、多項式突然変異（$\eta_m = 20$、既定 `mutation_prob = 1.0 / d`）、混雑距離保存、および 2 目的問題向けの $O(N \log N)$ スイープ非優越ソートを備えます。
+
+```moonbit
+let mo = @optimize.nsga2(
+  fn(x) { [x[0] * x[0], (x[0] - 2.0) * (x[0] - 2.0)] },
+  [-1.0],
+  [3.0],
+  pop_size=40,
+  n_gen=50,
+)
+```
+
+---
+
+### 確率的最適化・学習率スケジューラ・勾配クリッピング（v0.3.0）
+
+#### `clip_grad_norm`
+
+```moonbit
+pub fn clip_grad_norm(
+  grads : Array[Double],
+  max_norm : Double,
+) -> Double raise @numeric.NumericError
+```
+
+勾配ベクトル `grads` の $\ell_2$ ノルムが `max_norm` を超えないようインプレースでスケーリングし、**クリッピング前の元の $\ell_2$ ノルム**を返します。負値や `NaN` の `max_norm` で `@numeric.InvalidInput`。
+
+#### `clip_grad_value`
+
+```moonbit
+pub fn clip_grad_value(
+  grads : Array[Double],
+  max_val : Double,
+) -> Unit raise @numeric.NumericError
+```
+
+`grads` の全要素をインプレースで `[-max_val, max_val]` にクランプします。
+
+```moonbit
+let g = [3.0, 4.0]
+let orig_norm = @optimize.clip_grad_norm(g, 2.5) // orig_norm == 5.0, g == [1.5, 2.0]
+@optimize.clip_grad_value(g, 1.0)                // g == [1.0, 1.0]
+```
+
+#### `lr_at_step`
+
+```moonbit
+pub fn lr_at_step(schedule : LrSchedule, step : Int) -> Double
+```
+
+0 始まりのステップ `step`（負値は `0` にクランプ）における学習率を返します。
+
+```moonbit
+let sched = @optimize.LrSchedule::WarmupCosine(1.0e-2, 1.0e-4, 10, 100)
+let lr = @optimize.lr_at_step(sched, 5) // 5.0e-3
+```
+
+#### `SgdOptimizer::new`, `SgdOptimizer::step`, `SgdOptimizer::reset`
+
+```moonbit
+pub fn SgdOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-2,
+  momentum? : Double = 0.0,
+  weight_decay? : Double = 0.0,
+  nesterov? : Bool = false,
+) -> SgdOptimizer raise @numeric.NumericError
+
+pub fn SgdOptimizer::step(
+  self : SgdOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn SgdOptimizer::reset(self : SgdOptimizer) -> Unit
+```
+
+モメンタム / Nesterov 加速および L2 重み減衰を備えた状態付き SGD 最適化器です。`step` に `lr=` を渡すことで `LrSchedule` の現在学習率を上書き適用でき、`reset()` で内部速度バッファをゼロ初期化します。
+
+```moonbit
+let opt = @optimize.SgdOptimizer::new(2, lr=0.05, momentum=0.9, nesterov=true)
+let params = [1.0, -1.0]
+opt.step(params, [2.0, -2.0])
+opt.reset()
+```
+
+#### `AdamOptimizer::new`, `AdamOptimizer::step`, `AdamOptimizer::reset`, `AdamOptimizer::step_count`
+
+```moonbit
+pub fn AdamOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-3,
+  beta1? : Double = 0.9,
+  beta2? : Double = 0.999,
+  eps? : Double = 1.0e-8,
+  weight_decay? : Double = 0.0,
+  decoupled_wd? : Bool = false,
+) -> AdamOptimizer raise @numeric.NumericError
+
+pub fn AdamOptimizer::step(
+  self : AdamOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn AdamOptimizer::reset(self : AdamOptimizer) -> Unit
+
+pub fn AdamOptimizer::step_count(self : AdamOptimizer) -> Int
+```
+
+バイアス補正付き 1 次・2 次モーメント推定を行う Adam / AdamW 最適化器です。`decoupled_wd=true` で分離重み減衰（AdamW, Loshchilov & Hutter 2019）が有効になり、`step_count()` で完了ステップ数を取得できます。
+
+```moonbit
+let adamw = @optimize.AdamOptimizer::new(2, lr=1.0e-2, weight_decay=1.0e-2, decoupled_wd=true)
+let w = [2.0, -3.0]
+adamw.step(w, [4.0, -6.0])
+let t = adamw.step_count() // 1
+```
+
+#### `RmspropOptimizer::new`, `RmspropOptimizer::step`, `RmspropOptimizer::reset`
+
+```moonbit
+pub fn RmspropOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-2,
+  alpha? : Double = 0.99,
+  eps? : Double = 1.0e-8,
+  momentum? : Double = 0.0,
+  weight_decay? : Double = 0.0,
+) -> RmspropOptimizer raise @numeric.NumericError
+
+pub fn RmspropOptimizer::step(
+  self : RmspropOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn RmspropOptimizer::reset(self : RmspropOptimizer) -> Unit
+```
+
+二乗勾配の指数移動平均（平滑化係数 `alpha`）と任意のモメンタム・L2 重み減衰を備えた状態付き RMSprop 最適化器です。
+
+```moonbit
+let rms = @optimize.RmspropOptimizer::new(2, lr=1.0e-2, alpha=0.95, momentum=0.5)
+let w = [1.0, 2.0]
+rms.step(w, [0.5, -0.5])
+rms.reset()
+```
+
+#### `minimize_adam`
+
+```moonbit
+pub fn minimize_adam(
+  grad_fn : (Array[Double], Int) -> (Double, Array[Double]),
+  x0 : Array[Double],
+  lr? : Double = 1.0e-2,
+  max_steps? : Int = 1000,
+  beta1? : Double = 0.9,
+  beta2? : Double = 0.999,
+  eps? : Double = 1.0e-8,
+  weight_decay? : Double = 0.0,
+  decoupled_wd? : Bool = false,
+  gtol? : Double = 1.0e-6,
+  clip_norm? : Double,
+  schedule? : LrSchedule,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+`grad_fn(x, step) -> (value, grad)` を Adam / AdamW で最小化する高水準ドライバです。任意の勾配ノルムクリッピング（`clip_norm?`）および学習率スケジュール（`schedule?`）に対応し、$\|g\|_2 \le \text{gtol}$ で `GradientTolerance` により早期収束終了します。
+
+```moonbit
+let res = @optimize.minimize_adam(
+  fn(x, _step) { ((x[0] - 1.0) * (x[0] - 1.0), [2.0 * (x[0] - 1.0)]) },
+  [5.0],
+  lr=0.1,
+  max_steps=300,
+)
+```

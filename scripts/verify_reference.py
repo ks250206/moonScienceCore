@@ -18,7 +18,7 @@ from pathlib import Path
 
 import mpmath as mp
 import numpy as np
-from scipy import fft as sp_fft, integrate, interpolate, linalg, ndimage, optimize, signal, special, stats
+from scipy import fft as sp_fft, integrate, interpolate, linalg, ndimage, optimize, signal, spatial, special, stats
 
 mp.mp.dps = 50
 
@@ -314,6 +314,80 @@ def verify_all(data: dict) -> Verifier:
     v.check_array("io.encode_npy -> numpy.load", npy_arr, expected_arr, rtol=0.0, atol=0.0)
     cnpy_arr = np.load(io.BytesIO(bytes.fromhex(v02["cnpy_hex"])))
     v.check_array("io.encode_npy_c16 -> numpy.load", cnpy_arr, h_mat, rtol=0.0, atol=0.0)
+
+    print("\n=== 12. v0.3 additions (matrix eqs, rfft3, quad, quantum, SOS, distances, mv-stats, control) ===")
+    v03 = data["v03"]
+    v.check_array("linalg.logm(SPD)", v03["logm"], np.real(linalg.logm(sym_a)), rtol=1e-11, atol=1e-12)
+    pu_ref, pp_ref = linalg.polar(a_lin, side="right")
+    v.check_array("linalg.polar U", v03["polar_u"], pu_ref, rtol=1e-11, atol=1e-12)
+    v.check_array("linalg.polar P", v03["polar_p"], pp_ref, rtol=1e-11, atol=1e-12)
+    sylv_a = np.array([[2.0, 1.0], [0.0, 3.0]])
+    sylv_b = np.array([[1.0, 0.5], [-0.5, 2.0]])
+    sylv_q = np.array([[1.0, 2.0], [3.0, 4.0]])
+    v.check_array("linalg.solve_sylvester", v03["sylvester"], linalg.solve_sylvester(sylv_a, sylv_b, sylv_q), rtol=1e-12)
+    lyap_a = np.array([[-2.0, 1.0], [0.0, -3.0]])
+    lyap_q = np.array([[2.0, 0.5], [0.5, 3.0]])
+    v.check_array("linalg.solve_lyapunov", v03["lyapunov"], linalg.solve_continuous_lyapunov(lyap_a, lyap_q), rtol=1e-12)
+    dlyap_a = np.array([[0.5, 0.2], [-0.1, 0.4]])
+    # SciPy solves A X A^H - X = -Q (i.e., A X A^T - X + Q = 0)
+    v.check_array("linalg.solve_discrete_lyapunov", v03["discrete_lyapunov"], linalg.solve_discrete_lyapunov(dlyap_a, lyap_q), rtol=1e-12)
+    care_a = np.array([[0.0, 1.0], [0.0, 0.0]])
+    care_b = np.array([[0.0], [1.0]])
+    care_q = np.array([[2.0, 0.0], [0.0, 1.0]])
+    care_r = np.array([[0.5]])
+    v.check_array("linalg.solve_care", v03["care"], linalg.solve_continuous_are(care_a, care_b, care_q, care_r), rtol=1e-11)
+    dare_a = np.array([[1.0, 0.1], [0.0, 1.0]])
+    dare_b = np.array([[0.005], [0.1]])
+    v.check_array("linalg.solve_dare", v03["dare"], linalg.solve_discrete_are(dare_a, dare_b, care_q, care_r), rtol=1e-11)
+
+    vol3 = np.array([[[(i * 12 + j * 4 + k) * 0.25 + math.sin(i + j + k) for k in range(4)] for j in range(3)] for i in range(2)])
+    r3_ref = np.fft.rfftn(vol3).reshape(-1)
+    v.check_array("fft.rfft3 (2x3x4)", [complex(z[0], z[1]) for z in v03["rfft3"]], r3_ref, rtol=1e-11, atol=1e-12)
+    gl_x_ref, gl_w_ref = special.roots_genlaguerre(5, 1.5)
+    v.check_array("integrate.gauss_laguerre x", v03["gauss_laguerre_x"], gl_x_ref, rtol=1e-11)
+    v.check_array("integrate.gauss_laguerre w", v03["gauss_laguerre_w"], gl_w_ref, rtol=1e-11)
+    gh_x_ref, gh_w_ref = special.roots_hermite(5)
+    v.check_array("integrate.gauss_hermite x", v03["gauss_hermite_x"], gh_x_ref, rtol=1e-11)
+    v.check_array("integrate.gauss_hermite w", v03["gauss_hermite_w"], gh_w_ref, rtol=1e-11)
+
+    # Boys F_m(T) = 0.5 * T^{-(m+1/2)} * gamma(m+1/2) * gammainc(m+1/2, T)
+    boys_ref = float(0.5 * (mp.mpf("3.5") ** (-mp.mpf("2.5"))) * mp.gammainc(mp.mpf("2.5"), 0, mp.mpf("3.5")))
+    v.check_scalar("special.boys_fn(2, 3.5)", v03["boys_2_3p5"], boys_ref, rtol=1e-12)
+    v.check_scalar("special.assoc_laguerre_l(4,1.5,2.2)", v03["assoc_laguerre_4_1p5_2p2"], float(special.eval_genlaguerre(4, 1.5, 2.2)), rtol=1e-12)
+    # Exact analytical Wigner 3j(2, 3, 4; 1, -2, 1) = -sqrt(5 / 693) * ... check via exact Racah formula in mpmath
+    # (2, 3, 4; 1, -2, 1) = sqrt(1/21) * ... let's compute via mpmath exact Racah formula:
+    def exact_w3j(j1, j2, j3, m1, m2, m3):
+        t1, t2, t3 = j1 + j2 - j3, j1 - j2 + j3, -j1 + j2 + j3
+        tri = mp.factorial(t1) * mp.factorial(t2) * mp.factorial(t3) / mp.factorial(j1 + j2 + j3 + 1)
+        pref = mp.sqrt(tri * mp.factorial(j1 + m1) * mp.factorial(j1 - m1) * mp.factorial(j2 + m2) * mp.factorial(j2 - m2) * mp.factorial(j3 + m3) * mp.factorial(j3 - m3))
+        kmin = max(0, j2 - j3 - m1, j1 - j3 + m2)
+        kmax = min(j1 + j2 - j3, j1 - m1, j2 + m2)
+        s = mp.mpf(0)
+        for k in range(kmin, kmax + 1):
+            denom = mp.factorial(k) * mp.factorial(j1 + j2 - j3 - k) * mp.factorial(j1 - m1 - k) * mp.factorial(j2 + m2 - k) * mp.factorial(j3 - j2 + m1 + k) * mp.factorial(j3 - j1 - m2 + k)
+            s += ((-1) ** k) / denom
+        return float(((-1) ** (j1 - j2 - m3)) * pref * s)
+    v.check_scalar("special.wigner_3j(2,3,4;1,-2,1)", v03["wigner_3j"], exact_w3j(2, 3, 4, 1, -2, 1), rtol=1e-12)
+    v.check_scalar("special.wigner_3j(100,100,100;0,0,0)", v03["wigner_3j_100"], exact_w3j(100, 100, 100, 0, 0, 0), rtol=1e-12)
+
+    sos_ref = signal.butter(4, 0.2, btype="low", fs=2.0, output="sos")
+    sos_in = np.array([math.sin(0.3 * i) + 0.4 * math.cos(1.7 * i) for i in range(20)])
+    v.check_array("signal.butterworth_sos + sosfilt", v03["sosfilt_butter4"], signal.sosfilt(sos_ref, sos_in), rtol=1e-11, atol=1e-12)
+    sos3_ref = signal.butter(3, 0.2, btype="low", fs=2.0, output="sos")
+    v.check_array("signal.sosfiltfilt (odd order 3)", v03["sosfiltfilt_butter3"], signal.sosfiltfilt(sos3_ref, sos_in), rtol=1e-11, atol=1e-12)
+
+    pts_a = np.array([[0.0, 1.0, 2.0], [1.5, -0.5, 3.0], [-1.0, 2.0, 0.5]])
+    pts_b = np.array([[1.0, 1.0, 1.0], [-2.0, 0.5, 2.5]])
+    v.check_array("spatial.pdist (Euclidean)", v03["pdist_euc"], spatial.distance.squareform(spatial.distance.pdist(pts_a, metric="euclidean")), rtol=1e-12)
+    v.check_array("spatial.cdist (Cosine)", v03["cdist_cos"], spatial.distance.cdist(pts_a, pts_b, metric="cosine"), rtol=1e-12)
+
+    v.check_scalar("stats.mvnormal_logpdf", v03["mvnormal_logpdf"], float(stats.multivariate_normal.logpdf([1.0, -0.5, 0.8], mean=[0.2, 0.1, -0.3], cov=sym_a)), rtol=1e-12)
+    v.check_scalar("stats.dirichlet_logpdf", v03["dirichlet_logpdf"], float(stats.dirichlet.logpdf([0.2, 0.5, 0.3], [2.0, 3.5, 1.5])), rtol=1e-12)
+    v.check_scalar("stats.wishart_logpdf", v03["wishart_logpdf"], float(stats.wishart.logpdf(sym_a, df=6.0, scale=sym_b)), rtol=1e-11)
+
+    ad_ref, bd_ref, _, _, _ = signal.cont2discrete((np.array([[0.0, 1.0], [-2.0, -3.0]]), np.array([[0.0], [1.0]]), np.array([[1.0, 0.0]]), np.array([[0.0]])), 0.1, method="zoh")
+    v.check_array("control.c2d_zoh A", v03["c2d_zoh_a"], ad_ref, rtol=1e-12)
+    v.check_array("control.c2d_zoh B", v03["c2d_zoh_b"], bd_ref, rtol=1e-12)
 
     return v
 

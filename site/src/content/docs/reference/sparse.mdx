@@ -1,54 +1,928 @@
 ---
-title: sparse — COO/CSR/CSC & CG/BiCGSTAB/GMRES
-description: API reference for ks250206/moonScienceCore/sparse covering COO, CSR, CSC sparse matrix formats and Krylov iterative linear solvers (PCG, BiCGSTAB, restarted GMRES).
+title: sparse — COO/CSR/CSC, Direct LU/Cholesky, Krylov, Lanczos, LOBPCG & Davidson
+description: Complete API reference for ks250206/moonScienceCore/sparse covering COO/CSR/CSC formats, Gustavson SpGEMM, RCM & Minimum-Degree ordering, IC(0)/ILU(0) preconditioners, CG/BiCGSTAB/GMRES, Gilbert-Peierls Sparse LU, up-looking Sparse Cholesky, Wu-Simon Thick-Restart Lanczos eigsh (with shift-invert), IRLBA svds, real/complex matrix-free LOBPCG, and generalized complex Block Davidson.
 ---
 
 **Package:** `ks250206/moonScienceCore/sparse`
 
-The `sparse` package provides sparse matrix storage formats (`CooMatrix`, `CsrMatrix`, `CscMatrix`) and Krylov subspace linear solvers (`cg`, `bicgstab`, `gmres`) powering large-scale PDE, FEM, and graph simulations.
+The `sparse` package implements large-scale sparse linear algebra and matrix-free eigensolvers in pure MoonBit. It provides `CooMatrix`, `CsrMatrix`, and `CscMatrix` formats with 2-pass counting conversions and Gustavson SpGEMM; Reverse Cuthill–McKee (`rcm_ordering`) and quotient-graph Minimum-Degree fill-reducing orderings; zero-fill `IC(0)` and `ILU(0)` preconditioners with zero-allocation apply kernels; Krylov linear solvers (`cg`, `cg_ic0`, `cg_with_ic0`, `bicgstab`, `bicgstab_ilu`, `gmres`, `gmres_ilu`); exact sparse direct factorizations (`sparse_cholesky` via up-looking CSparse and `sparse_lu` via Gilbert–Peierls left-looking DFS reachability); Wu–Simon Thick-Restart Lanczos (`eigsh`, including shift-invert mode) and Baglama–Reichel Thick-Restart Golub–Kahan bidiagonalization (`svds`); and matrix-free electronic-structure / DFT eigensolvers (`lobpcg`, `lobpcg_complex`, and preconditioned standard/generalized `davidson_complex`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Sparse Formats & Arithmetic:** `CooMatrix` accumulates arbitrary `(row, col, val)` triplets and converts in $O(m + n + \text{nnz})$ via 2-pass counting scatter to sorted, duplicate-summed `CsrMatrix` or `CscMatrix`. `CsrMatrix::mat_mul` runs Gustavson's sparse accumulator (SPA) SpGEMM.
+- **Direct Solvers:** `sparse_cholesky` applies Minimum-Degree ordering (for $n > 8$ when `reorder=true`), builds the elimination tree with path compression, computes exact column counts, and performs up-looking numerical factorization $P A P^T = L L^T$ into flat CSC storage. `sparse_lu` applies column fill-reducing ordering $Q$ (for $n > 16$) and Gilbert–Peierls left-looking partial-pivoting LU $P A Q = L U$ with iterative DFS reachability.
+- **Preconditioned Krylov Solvers:** `cg` uses Jacobi diagonal scaling; `cg_ic0` / `cg_with_ic0` use zero-fill Incomplete Cholesky $M = L L^T$ (with safe diagonal damping for non-M-matrices); `bicgstab_ilu` and `gmres_ilu` use right-preconditioned zero-fill `ILU(0)`.
+- **Thick-Restart Sparse Eigensolvers & SVD:** `eigsh` runs Wu–Simon Thick-Restart Lanczos with double-MGS reorthogonalization and exact arrowhead restarts; providing `sigma` factorizes $A - \sigma I$ via `sparse_lu` for shift-invert interior eigenvalues. `svds` runs Baglama–Reichel IRLBA for the `k` largest singular triplets.
+- **Matrix-Free DFT / Quantum Eigensolvers:**
+  - `lobpcg` / `lobpcg_complex`: Ortho-LOBPCG maintaining a strictly orthonormal $[X, W, P]$ subspace via double-MGS, optional user preconditioner, soft-locking of converged eigenpairs, and periodic $A X$ refresh.
+  - `davidson_complex`: Preconditioned Block Davidson for standard $H \psi = \varepsilon \psi$ or generalized $H \psi = \varepsilon S \psi$ (`b_matvec?`), using diagonal preconditioning $t_i = -r_i / (\text{diag}_H[i] - \varepsilon_j)$ (clamped at $|\Delta| \ge 0.05$) and automatic subspace collapse at `max_subspace`.
 
 ## Quick Start
 
 ```moonbit
-fn sparse_example() -> Unit raise @numeric.NumericError {
-  let coo = @sparse.CooMatrix::new(20, 20)
-  for i = 0; i < 20; i = i + 1 {
+fn sparse_demo() -> Unit raise @numeric.NumericError {
+  // 1. Assemble a 1D Dirichlet Laplacian (SPD tridiagonal) in COO -> CSR
+  let n = 50
+  let coo = @sparse.CooMatrix::new(n, n)
+  for i = 0; i < n; i = i + 1 {
     coo.push(i, i, 2.0)
     if i > 0 { coo.push(i, i - 1, -1.0) }
-    if i < 19 { coo.push(i, i + 1, -1.0) }
+    if i + 1 < n { coo.push(i, i + 1, -1.0) }
   }
-  let csr = coo.to_csr()
-  let res = @sparse.cg(csr, Array::make(20, 1.0), tol=1.0e-10)
-  println("converged = \{res.converged}, iters = \{res.n_iter}, res = \{res.residual_norm}")
+  let a = coo.to_csr()
+  let b = Array::make(n, 1.0)
+
+  // 2. Solve with IC(0)-PCG and exact sparse Cholesky
+  let it = @sparse.cg_ic0(a, b, tol=1.0e-10)
+  let x_dir = @sparse.sparse_cholesky_solve(a, b)
+
+  // 3. Smallest 3 eigenvalues via Thick-Restart Lanczos & matrix-free LOBPCG
+  let eig_lan = @sparse.eigsh(a, 3, which=@sparse.EigenWhich::SmallestAlgebraic)
+  let eig_lob = @sparse.lobpcg(fn(v) { a.mat_vec(v) }, n, 3, tol=1.0e-8)
+
+  println("cg_ic0 iters=\{it.n_iter}, x0=\{x_dir[0]}, lam0=\{eig_lan.values[0]}, lob0=\{eig_lob.values[0]}")
 }
 ```
 
-## Reference
+---
 
-| Symbol | Description |
-| --- | --- |
-| `CooMatrix` | Incremental triplet assembly (`new`, `push`, `nnz`, `to_csr`, `to_csc`). |
-| `CsrMatrix` | Row-compressed format (`from_dense`, `nnz`, `mat_vec`, `diag`, `transpose`, `add_scaled`, `mat_mul` SpGEMM, `to_dense`). |
-| `CscMatrix` | Column-compressed format (`mat_vec`). |
-| `ilu0(a)` / `Ilu0Preconditioner::apply` | Zero-fill Incomplete LU preconditioner preserving CSR sparsity pattern. |
-| `ic0(a)` / `Ic0Preconditioner::apply` | Zero-fill Incomplete Cholesky preconditioner ($L L^T \approx A$) for symmetric positive-definite matrices. |
-| `sparse_lu` / `sparse_lu_solve` | Direct Gilbert–Peierls sparse LU ($P A = L U$) with partial pivoting and reusable `SparseLuFactor::solve`. |
-| `sparse_cholesky` / `sparse_cholesky_solve` | Direct left-looking sparse Cholesky ($P A P^T = L L^T$) with Reverse Cuthill–McKee (`rcm_ordering`) bandwidth reduction. |
-| `cg` / `cg_ic0` | Jacobi-preconditioned CG and IC(0)-preconditioned CG for SPD linear systems (e.g. 2D/3D Poisson FDM/FEM). |
-| `bicgstab` / `bicgstab_ilu` | BiCGSTAB and right-preconditioned ILU(0)-BiCGSTAB for stiff non-symmetric systems. |
-| `gmres` / `gmres_ilu` | Restarted GMRES($m$) and right-preconditioned ILU(0)-GMRES($m$) with Modified Gram–Schmidt Arnoldi and Givens rotations. |
+## Constants & Errors
+
+This package defines no package-level constants or custom error types. Fallible operations raise `@numeric.NumericError`:
+
+| Variant | Trigger Condition in `sparse` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Negative dimensions in `CooMatrix::new`, non-square or shape-mismatched matrices/vectors in solvers, preconditioners, `mat_vec`/`mat_vec_into`/`add_scaled`/`mat_mul`, invalid `n`/`k`/`x0`/`diag_h` or callback output lengths in `lobpcg`/`lobpcg_complex`/`davidson_complex`. |
+| `@numeric.BoundsError(String)` | Out-of-bounds `(r, c)` in `CooMatrix::push`. |
+| `@numeric.InvalidInput(String)` | Invalid `k`, `tol <= 0`, or `max_iter < 1` in `eigsh`, `svds`, `lobpcg`, `lobpcg_complex`, or `davidson_complex`. |
+| `@numeric.SingularMatrix(String)` | Zero or missing diagonal pivot in `ilu0` or zero pivot in `sparse_lu`. |
+| `@numeric.NotPositiveDefinite(String)` | Non-positive pivot encountered in `sparse_cholesky` (or non-SPD overlap in generalized `davidson_complex`). |
 
 ---
 
-## Sparse Eigenvalues & SVD (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Algorithm | Return Type |
-| --- | --- | --- |
-| `eigsh(a, k, which?, sigma?, ncv?, tol?, max_iter?)` | Thick-restarted Lanczos with double MGS reorthogonalization and optional shift-invert (`sigma?`) via `sparse_lu` | `SparseEighResult { values, vectors, n_iter, converged }` |
-| `svds(a, k, ncv?, tol?, max_iter?)` | Thick-restarted Golub–Kahan–Lanczos bidiagonalization for top-$k$ singular triplets | `SparseSvdResult { u, s, vt, n_iter, converged }` |
+### `CooMatrix`
+
+Coordinate-list (triplet) format for incremental sparse matrix assembly.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CooMatrix {
+  rows : Int
+  cols : Int
+  row_idx : Array[Int]
+  col_idx : Array[Int]
+  values : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `rows` | `Int` | Number of rows. |
+| `cols` | `Int` | Number of columns. |
+| `row_idx` | `Array[Int]` | Row index of each stored triplet. |
+| `col_idx` | `Array[Int]` | Column index of each stored triplet. |
+| `values` | `Array[Double]` | Numerical value of each stored triplet. |
+
+### `CsrMatrix`
+
+Compressed Sparse Row (CSR) matrix format with sorted column indices per row.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CsrMatrix {
+  rows : Int
+  cols : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  values : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `rows` | `Int` | Number of rows $m$. |
+| `cols` | `Int` | Number of columns $n$. |
+| `indptr` | `Array[Int]` | Row pointer array of length `rows + 1`; row `i` spans `indptr[i] .. indptr[i+1]`. |
+| `indices` | `Array[Int]` | Sorted column indices for each nonzero entry. |
+| `values` | `Array[Double]` | Nonzero values parallel to `indices`. |
+
+### `CscMatrix`
+
+Compressed Sparse Column (CSC) matrix format with sorted row indices per column.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CscMatrix {
+  rows : Int
+  cols : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  values : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `rows` | `Int` | Number of rows $m$. |
+| `cols` | `Int` | Number of columns $n$. |
+| `indptr` | `Array[Int]` | Column pointer array of length `cols + 1`. |
+| `indices` | `Array[Int]` | Sorted row indices for each nonzero entry. |
+| `values` | `Array[Double]` | Nonzero values parallel to `indices`. |
+
+### `IterativeResult`
+
+Diagnostic result returned by Krylov iterative solvers (`cg`, `cg_ic0`, `cg_with_ic0`, `bicgstab`, `bicgstab_ilu`, `gmres`, `gmres_ilu`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct IterativeResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Approximate solution vector. |
+| `residual_norm` | `Double` | Final residual Euclidean norm $\|b - Ax\|_2$. |
+| `n_iter` | `Int` | Number of iterations performed. |
+| `converged` | `Bool` | `true` if $\text{residual\_norm} \le \text{tol} \cdot \max(10^{-30}, \lVert b\rVert_2)$. |
+
+### `Ic0Preconditioner`
+
+Zero-fill Incomplete Cholesky `IC(0)` preconditioner ($A \approx L L^T$) storing both strictly lower $L$ and strictly upper $L^T$ in flat arrays.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Ic0Preconditioner {
+  n : Int
+  l_indptr : FixedArray[Int]
+  l_indices : FixedArray[Int]
+  l_values : FixedArray[Double]
+  l_diag : FixedArray[Double]
+  inv_diag : FixedArray[Double]
+  lt_indptr : FixedArray[Int]
+  lt_indices : FixedArray[Int]
+  lt_values : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n` | `Int` | Matrix dimension. |
+| `l_indptr`, `l_indices`, `l_values` | `FixedArray[...]` | Strictly lower-triangular CSR pattern and values of $L$. |
+| `l_diag`, `inv_diag` | `FixedArray[Double]` | Diagonal entries $L_{ii}$ and precomputed reciprocals $1/L_{ii}$. |
+| `lt_indptr`, `lt_indices`, `lt_values` | `FixedArray[...]` | Strictly upper-triangular CSR of $L^T$ for $O(\text{nnz})$ backward substitution. |
+
+### `Ilu0Preconditioner`
+
+Zero-fill Incomplete LU `ILU(0)` preconditioner preserving the sparsity pattern of $A$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Ilu0Preconditioner {
+  n : Int
+  indptr : Array[Int]
+  indices : Array[Int]
+  lu_vals : Array[Double]
+  diag_pos : Array[Int]
+  // private fields: flat FixedArray mirrors and inv_diag
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n` | `Int` | Matrix dimension. |
+| `indptr`, `indices` | `Array[Int]` | CSR structure inherited from $A$. |
+| `lu_vals` | `Array[Double]` | Combined strictly lower $L$ (unit diagonal implicit) and upper $U$ entries. |
+| `diag_pos` | `Array[Int]` | Index within `lu_vals` of each row's diagonal entry $U_{ii}$. |
+
+### `SparseCholeskyFactor`
+
+Exact sparse Cholesky factorization $P A P^T = L L^T$ returned by `sparse_cholesky`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseCholeskyFactor {
+  n : Int
+  perm : Array[Int]
+  l : CscMatrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n` | `Int` | Matrix dimension. |
+| `perm` | `Array[Int]` | Fill-reducing symmetric permutation vector ($B_{ij} = A_{\text{perm}[i], \text{perm}[j]}$). |
+| `l` | `CscMatrix` | Lower-triangular Cholesky factor $L$ in CSC format (diagonal first in each column). |
+
+### `SparseLuFactor`
+
+Exact sparse LU factorization $P A Q = L U$ returned by `sparse_lu`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseLuFactor {
+  n : Int
+  perm : Array[Int]
+  col_perm : FixedArray[Int]
+  l : CscMatrix
+  u : CscMatrix
+  u_diag : Array[Double]
+  inv_u_diag : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n` | `Int` | Matrix dimension. |
+| `perm` | `Array[Int]` | Row partial-pivoting permutation $P$. |
+| `col_perm` | `FixedArray[Int]` | Fill-reducing column permutation $Q$. |
+| `l` | `CscMatrix` | Strictly lower-triangular entries of unit-diagonal $L$ in CSC format. |
+| `u` | `CscMatrix` | Strictly upper-triangular entries of $U$ in CSC format. |
+| `u_diag`, `inv_u_diag` | `Array[Double]` / `FixedArray[Double]` | Diagonal pivots of $U$ and their precomputed reciprocals. |
+
+### `EigenWhich`
+
+Eigenvalue selection criterion for `eigsh`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum EigenWhich {
+  LargestAlgebraic
+  SmallestAlgebraic
+  LargestMagnitude
+  SmallestMagnitude
+}
+```
+
+| Variant | Selection Rule |
+| :--- | :--- |
+| `LargestAlgebraic` | `k` largest eigenvalues $\lambda$ (most positive). |
+| `SmallestAlgebraic` | `k` smallest eigenvalues $\lambda$ (most negative / lowest ground states). |
+| `LargestMagnitude` | `k` eigenvalues with largest $\lvert\lambda\rvert$. |
+| `SmallestMagnitude` | `k` eigenvalues with smallest $\lvert\lambda\rvert$. |
+
+### `SparseEighResult`
+
+Result returned by real symmetric sparse/matrix-free eigensolvers (`eigsh`, `lobpcg`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseEighResult {
+  values : Array[Double]
+  vectors : @matrix.Matrix
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `values` | `Array[Double]` | `k` computed eigenvalues sorted in ascending algebraic order. |
+| `vectors` | `@matrix.Matrix` | $n \times k$ matrix whose columns are orthonormal eigenvectors. |
+| `n_iter` | `Int` | Number of restarts (`eigsh`) or iterations (`lobpcg`) performed. |
+| `converged` | `Bool` | `true` if all `k` requested eigenpairs met `tol`. |
+
+### `ComplexSparseEighResult`
+
+Result returned by complex Hermitian matrix-free eigensolvers (`lobpcg_complex`, `davidson_complex`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexSparseEighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.ComplexMatrix
+  iterations : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[Double]` | `k` lowest real eigenvalues sorted ascending. |
+| `eigenvectors` | `@matrix.ComplexMatrix` | $n \times k$ complex matrix whose columns are eigenvectors ($S$-orthonormal in generalized Davidson). |
+| `iterations` | `Int` | Number of iterations performed. |
+| `converged` | `Bool` | `true` if all `k` eigenpairs satisfied `tol`. |
+
+### `SparseSvdResult`
+
+Result returned by sparse truncated SVD (`svds`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SparseSvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `u` | `@matrix.Matrix` | $m \times k$ left singular vectors. |
+| `s` | `Array[Double]` | `k` largest singular values in descending order. |
+| `vt` | `@matrix.Matrix` | $k \times n$ transposed right singular vectors. |
+| `n_iter` | `Int` | Number of thick-restart cycles performed. |
+| `converged` | `Bool` | `true` if all `k` singular triplets met `tol`. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Sparse Matrix Construction, Conversion & Arithmetic
+
+#### `CooMatrix::new`
+
+```moonbit
+pub fn CooMatrix::new(rows : Int, cols : Int) -> CooMatrix raise @numeric.NumericError
+```
+
+Creates an empty `rows x cols` COO matrix. Raises `@numeric.InvalidDimension` if `rows < 0` or `cols < 0`.
+
+```moonbit
+let coo = @sparse.CooMatrix::new(100, 100)
+```
+
+#### `CooMatrix::push`
+
+```moonbit
+pub fn CooMatrix::push(
+  self : CooMatrix,
+  r : Int,
+  c : Int,
+  v : Double,
+) -> Unit raise @numeric.NumericError
+```
+
+Appends triplet `(r, c, v)` (ignoring exact `0.0`). Duplicate `(r, c)` entries are summed upon conversion to CSR/CSC. Raises `@numeric.BoundsError` if `(r, c)` is out of range.
+
+```moonbit
+coo.push(0, 0, 4.0)
+```
+
+#### `CooMatrix::nnz`
+
+```moonbit
+pub fn CooMatrix::nnz(self : CooMatrix) -> Int
+```
+
+Returns the number of stored triplets (before duplicate summation).
+
+#### `CooMatrix::to_csr`
+
+```moonbit
+pub fn CooMatrix::to_csr(self : CooMatrix) -> CsrMatrix
+```
+
+Converts COO to CSR in $O(m + \text{nnz})$ via 2-pass counting sort, summing duplicates and sorting column indices per row.
+
+```moonbit
+let csr = coo.to_csr()
+```
+
+#### `CooMatrix::to_csc`
+
+```moonbit
+pub fn CooMatrix::to_csc(self : CooMatrix) -> CscMatrix
+```
+
+Converts COO to CSC in $O(n + \text{nnz})$ via 2-pass counting sort, summing duplicates and sorting row indices per column.
+
+```moonbit
+let csc = coo.to_csc()
+```
+
+#### `CsrMatrix::from_dense`
+
+```moonbit
+pub fn CsrMatrix::from_dense(
+  a : @matrix.Matrix,
+  drop_tol? : Double = 0.0,
+) -> CsrMatrix
+```
+
+Converts a dense `@matrix.Matrix` to `CsrMatrix`, keeping entries with `|a[i, j]| > drop_tol` (default `0.0`).
+
+```moonbit
+let csr = @sparse.CsrMatrix::from_dense(dense_mat, drop_tol=1.0e-15)
+```
+
+#### `CsrMatrix::nnz`
+
+```moonbit
+pub fn CsrMatrix::nnz(self : CsrMatrix) -> Int
+```
+
+Returns the number of stored nonzeros in the CSR matrix.
+
+#### `CsrMatrix::to_dense`
+
+```moonbit
+pub fn CsrMatrix::to_dense(
+  self : CsrMatrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Materializes the CSR matrix as a dense `@matrix.Matrix`.
+
+#### `CsrMatrix::to_csc`
+
+```moonbit
+pub fn CsrMatrix::to_csc(self : CsrMatrix) -> CscMatrix raise @numeric.NumericError
+```
+
+Converts CSR to CSC in $O(m + n + \text{nnz})$ via direct 2-pass counting scatter (auto-sorted).
+
+#### `CsrMatrix::transpose`
+
+```moonbit
+pub fn CsrMatrix::transpose(self : CsrMatrix) -> CsrMatrix raise @numeric.NumericError
+```
+
+Computes the sparse transpose $A^T$ as a new `CsrMatrix` in $O(m + n + \text{nnz})$.
+
+#### `CsrMatrix::diag`
+
+```moonbit
+pub fn CsrMatrix::diag(self : CsrMatrix) -> Array[Double]
+```
+
+Extracts the main diagonal entries (length `min(rows, cols)`).
+
+#### `CsrMatrix::mat_vec`
+
+```moonbit
+pub fn CsrMatrix::mat_vec(
+  self : CsrMatrix,
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes sparse matrix-vector product $y = Ax$. Raises `@numeric.InvalidDimension` if `x.length() != self.cols`.
+
+#### `CsrMatrix::mat_vec_into`
+
+```moonbit
+pub fn CsrMatrix::mat_vec_into(
+  self : CsrMatrix,
+  x : FixedArray[Double],
+  y : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Zero-allocation sparse matrix-vector product $y = Ax$ on `FixedArray[Double]` buffers. Raises `@numeric.InvalidDimension` if `x.length() < self.cols` or `y.length() < self.rows`.
+
+#### `CsrMatrix::add_scaled`
+
+```moonbit
+pub fn CsrMatrix::add_scaled(
+  self : CsrMatrix,
+  other : CsrMatrix,
+  alpha? : Double = 1.0,
+  beta? : Double = 1.0,
+) -> CsrMatrix raise @numeric.NumericError
+```
+
+Computes sparse linear combination $\alpha A + \beta B$ via single-pass 2-pointer row merge. Raises `@numeric.InvalidDimension` on shape mismatch.
+
+```moonbit
+let c = a.add_scaled(b, alpha=1.0, beta=-0.5)
+```
+
+#### `CsrMatrix::mat_mul`
+
+```moonbit
+pub fn CsrMatrix::mat_mul(
+  self : CsrMatrix,
+  other : CsrMatrix,
+) -> CsrMatrix raise @numeric.NumericError
+```
+
+Sparse matrix-matrix product (SpGEMM) $A B$ using Gustavson's sparse accumulator algorithm. Raises `@numeric.InvalidDimension` if `self.cols != other.rows`.
+
+```moonbit
+let ab = a.mat_mul(b)
+```
+
+#### `CscMatrix::mat_vec`
+
+```moonbit
+pub fn CscMatrix::mat_vec(
+  self : CscMatrix,
+  x : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Column-oriented sparse matrix-vector product $y = Ax$ on CSC format. Raises `@numeric.InvalidDimension` if `x.length() != self.cols`.
+
+---
+
+### Ordering & Preconditioners
+
+#### `rcm_ordering`
+
+```moonbit
+pub fn rcm_ordering(a : CsrMatrix) -> Array[Int]
+```
+
+Computes the Reverse Cuthill–McKee (RCM) bandwidth-reducing symmetric permutation on the undirected graph of $A + A^T$ with 2 rounds of George–Liu pseudo-peripheral node refinement.
+
+```moonbit
+let perm = @sparse.rcm_ordering(a)
+```
+
+#### `ic0`
+
+```moonbit
+pub fn ic0(a : CsrMatrix) -> Ic0Preconditioner raise @numeric.NumericError
+```
+
+Computes the zero-fill Incomplete Cholesky `IC(0)` preconditioner for a square SPD CSR matrix `a` (with safe diagonal damping fallback for non-M-matrices). Raises `@numeric.InvalidDimension` if non-square.
+
+```moonbit
+let pre = @sparse.ic0(a)
+```
+
+#### `ic0_apply_into`
+
+```moonbit
+pub fn ic0_apply_into(
+  precond : Ic0Preconditioner,
+  r : FixedArray[Double],
+  y_work : FixedArray[Double],
+  out : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Zero-allocation `IC(0)` application $\text{out} = (L L^T)^{-1} r$ using precomputed inverse diagonals (zero divisions). Raises `@numeric.InvalidDimension` if any buffer has length `< precond.n`.
+
+#### `Ic0Preconditioner::apply`
+
+```moonbit
+pub fn Ic0Preconditioner::apply(
+  self : Ic0Preconditioner,
+  r : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Applies $M^{-1} r = (L L^T)^{-1} r$ returning a newly allocated `Array[Double]`. Raises `@numeric.InvalidDimension` if `r.length() != self.n`.
+
+#### `ilu0`
+
+```moonbit
+pub fn ilu0(a : CsrMatrix) -> Ilu0Preconditioner raise @numeric.NumericError
+```
+
+Computes zero-fill `ILU(0)` factorization of a square CSR matrix `a` via IKJ elimination with $O(1)$ column lookup. Raises `@numeric.InvalidDimension` if non-square, or `@numeric.SingularMatrix` on missing or zero diagonal pivot.
+
+```moonbit
+let pre = @sparse.ilu0(a)
+```
+
+#### `ilu0_apply_into`
+
+```moonbit
+pub fn ilu0_apply_into(
+  precond : Ilu0Preconditioner,
+  r : FixedArray[Double],
+  y_work : FixedArray[Double],
+  out : FixedArray[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Zero-allocation `ILU(0)` application $\text{out} = U^{-1} L^{-1} r$ on `FixedArray[Double]` workspaces. Raises `@numeric.InvalidDimension` if any workspace is smaller than `precond.n`.
+
+#### `Ilu0Preconditioner::apply`
+
+```moonbit
+pub fn Ilu0Preconditioner::apply(
+  self : Ilu0Preconditioner,
+  r : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Applies $M^{-1} r = U^{-1} L^{-1} r$ returning an `Array[Double]`. Raises `@numeric.InvalidDimension` on length mismatch.
+
+---
+
+### Krylov Iterative Linear Solvers
+
+#### `cg`
+
+```moonbit
+pub fn cg(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Jacobi-preconditioned Conjugate Gradient (PCG) for SPD sparse systems $Ax = b$. Raises `@numeric.InvalidDimension` on shape mismatch.
+
+```moonbit
+let sol = @sparse.cg(a, b, tol=1.0e-10, max_iter=1000)
+```
+
+#### `cg_ic0`
+
+```moonbit
+pub fn cg_ic0(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Incomplete-Cholesky `IC(0)` Preconditioned Conjugate Gradient (`IC(0)-PCG`) for stiff SPD sparse systems (FEM / Poisson / Laplacian). Builds `ic0(a)` and delegates to `cg_with_ic0`.
+
+```moonbit
+let sol = @sparse.cg_ic0(a, b, tol=1.0e-10)
+```
+
+#### `cg_with_ic0`
+
+```moonbit
+pub fn cg_with_ic0(
+  a : CsrMatrix,
+  precond : Ic0Preconditioner,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+PCG reusing a precomputed `Ic0Preconditioner` across multiple right-hand sides or time steps. Raises `@numeric.InvalidDimension` on dimension mismatch.
+
+```moonbit
+let pre = @sparse.ic0(a)
+let sol1 = @sparse.cg_with_ic0(a, pre, b1)
+let sol2 = @sparse.cg_with_ic0(a, pre, b2)
+```
+
+#### `bicgstab`
+
+```moonbit
+pub fn bicgstab(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 2000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Unpreconditioned Bi-Conjugate Gradient Stabilized (BiCGSTAB) for general non-symmetric $Ax = b$. Raises `@numeric.InvalidDimension` on shape mismatch.
+
+#### `bicgstab_ilu`
+
+```moonbit
+pub fn bicgstab_ilu(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 1000,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Right-preconditioned `ILU(0)-BiCGSTAB` for ill-conditioned non-symmetric sparse systems. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix` (from `ilu0`).
+
+#### `gmres`
+
+```moonbit
+pub fn gmres(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  restart? : Int = 30,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Restarted `GMRES(restart)` with Modified Gram–Schmidt Arnoldi and Givens least-squares rotations. Raises `@numeric.InvalidDimension` on shape mismatch.
+
+#### `gmres_ilu`
+
+```moonbit
+pub fn gmres_ilu(
+  a : CsrMatrix,
+  b : Array[Double],
+  x0? : Array[Double],
+  restart? : Int = 30,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> IterativeResult raise @numeric.NumericError
+```
+
+Right-preconditioned restarted `ILU(0)-GMRES(restart)` for stiff non-symmetric systems. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+---
+
+### Sparse Direct Solvers
+
+#### `sparse_cholesky`
+
+```moonbit
+pub fn sparse_cholesky(
+  a : CsrMatrix,
+  reorder? : Bool = true,
+) -> SparseCholeskyFactor raise @numeric.NumericError
+```
+
+Computes exact sparse Cholesky factorization $P A P^T = L L^T$ via Davis's up-looking CSparse algorithm with optional Minimum-Degree fill-reducing ordering (`reorder = true`, active for $n > 8$). Raises `@numeric.InvalidDimension` if non-square, or `@numeric.NotPositiveDefinite` on non-positive pivot.
+
+```moonbit
+let fac = @sparse.sparse_cholesky(a, reorder=true)
+let x = fac.solve(b)
+```
+
+#### `SparseCholeskyFactor::solve`
+
+```moonbit
+pub fn SparseCholeskyFactor::solve(
+  self : SparseCholeskyFactor,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $Ax = b$ via forward/backward triangular solves and permutation reversal. Raises `@numeric.InvalidDimension` if `b.length() != self.n`.
+
+#### `sparse_cholesky_solve`
+
+```moonbit
+pub fn sparse_cholesky_solve(
+  a : CsrMatrix,
+  b : Array[Double],
+  reorder? : Bool = true,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Convenience wrapper calling `sparse_cholesky(a, reorder~).solve(b)`.
+
+#### `sparse_lu`
+
+```moonbit
+pub fn sparse_lu(a : CsrMatrix) -> SparseLuFactor raise @numeric.NumericError
+```
+
+Computes exact sparse LU factorization $P A Q = L U$ with partial pivoting (Gilbert–Peierls left-looking algorithm) and fill-reducing column ordering $Q$ (for $n > 16$). Raises `@numeric.InvalidDimension` if non-square, or `@numeric.SingularMatrix` on zero pivot.
+
+```moonbit
+let lu = @sparse.sparse_lu(a)
+let x = lu.solve(b)
+```
+
+#### `SparseLuFactor::solve`
+
+```moonbit
+pub fn SparseLuFactor::solve(
+  self : SparseLuFactor,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $Ax = b$ using a precomputed `SparseLuFactor`. Raises `@numeric.InvalidDimension` if `b.length() != self.n`.
+
+#### `sparse_lu_solve`
+
+```moonbit
+pub fn sparse_lu_solve(
+  a : CsrMatrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Convenience wrapper calling `sparse_lu(a).solve(b)`.
+
+---
+
+### Sparse & Matrix-Free Eigensolvers & Truncated SVD
+
+#### `eigsh`
+
+```moonbit
+pub fn eigsh(
+  a : CsrMatrix,
+  k : Int,
+  which? : EigenWhich = EigenWhich::LargestAlgebraic,
+  sigma? : Double,
+  ncv? : Int,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> SparseEighResult raise @numeric.NumericError
+```
+
+Computes `k` extreme or interior eigenpairs of a real symmetric sparse matrix `a`. Uses direct dense `@linalg.eigh` when $n \le 32$ or $k \ge n - 1$; otherwise runs Wu–Simon Thick-Restart Lanczos with Krylov subspace size `ncv` (default `min(n, max(2*k + 10, 24))`). When `sigma` is supplied, runs shift-invert Lanczos using `sparse_lu(A - sigma * I)` to accurately find the `k` eigenvalues closest to `sigma`. Returned eigenvalues are sorted ascending. Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput`, or `@numeric.SingularMatrix`.
+
+```moonbit
+// Find 4 eigenvalues closest to sigma = 1.5
+let res = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
+```
+
+#### `svds`
+
+```moonbit
+pub fn svds(
+  a : CsrMatrix,
+  k : Int,
+  ncv? : Int,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> SparseSvdResult raise @numeric.NumericError
+```
+
+Computes the `k` largest singular values and vectors ($A \approx U \operatorname{diag}(s) V^T$) of a sparse $m \times n$ matrix via Baglama–Reichel Thick-Restart Golub–Kahan bidiagonalization (IRLBA). Uses dense `@linalg.svd` when $\min(m, n) \le 32$ or $k \ge \min(m, n) - 1$. Raises `@numeric.InvalidDimension` or `@numeric.InvalidInput`.
+
+```moonbit
+let svd = @sparse.svds(a, 5, tol=1.0e-9)
+```
+
+#### `lobpcg`
+
+```moonbit
+pub fn lobpcg(
+  matvec : (Array[Double]) -> Array[Double] raise @numeric.NumericError,
+  n : Int,
+  k : Int,
+  precond? : (Array[Double]) -> Array[Double] raise @numeric.NumericError,
+  x0? : @matrix.Matrix,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> SparseEighResult raise @numeric.NumericError
+```
+
+Matrix-free real symmetric Ortho-LOBPCG computing the `k` smallest algebraic eigenpairs of linear operator `matvec` of dimension `n`. Supports optional preconditioner `precond` and $n \times k$ initial guess `x0`, soft-locks converged eigenpairs, and refreshes $AX$ every 25 iterations. Raises `@numeric.InvalidDimension` or `@numeric.InvalidInput`.
+
+```moonbit
+let res = @sparse.lobpcg(fn(v) { a.mat_vec(v) }, n, 4, tol=1.0e-8, max_iter=150)
+```
+
+#### `lobpcg_complex`
+
+```moonbit
+pub fn lobpcg_complex(
+  matvec : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  n : Int,
+  k : Int,
+  precond? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> ComplexSparseEighResult raise @numeric.NumericError
+```
+
+Matrix-free complex Hermitian Ortho-LOBPCG computing the `k` smallest real eigenvalues and orthonormal complex eigenvectors of Hermitian operator `matvec` of dimension `n`, with optional preconditioner `precond`. Raises `@numeric.InvalidDimension` or `@numeric.InvalidInput`.
+
+```moonbit
+let res = @sparse.lobpcg_complex(h_apply, n, 4, precond=kinetic_precond, tol=1.0e-8)
+```
+
+#### `davidson_complex`
+
+```moonbit
+pub fn davidson_complex(
+  matvec : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  diag_h : Array[Double],
+  n : Int,
+  k : Int,
+  b_matvec? : (Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  max_subspace? : Int = 0,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 200,
+) -> ComplexSparseEighResult raise @numeric.NumericError
+```
+
+Preconditioned complex Hermitian Block Davidson solver for standard $H \psi = \varepsilon \psi$ and generalized $H \psi = \varepsilon S \psi$ (when Hermitian positive-definite overlap operator `b_matvec` is supplied) eigenproblems. Seeds initial trial vectors on the `k` lowest entries of `diag_h`, applies clamped diagonal preconditioning `(diag_h[i] - e_j)^{-1}`, and collapses the subspace when exceeding `max_subspace` (`0` = automatic `min(n, max(4*k, k + 20))`). Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput`, or `@numeric.NotPositiveDefinite`.
+
+```moonbit
+// Generalized Hermitian eigenproblem H * psi = e * S * psi
+let res = @sparse.davidson_complex(
+  h_apply,
+  h_diag,
+  n,
+  4,
+  b_matvec=s_apply,
+  tol=1.0e-8,
+)
+```

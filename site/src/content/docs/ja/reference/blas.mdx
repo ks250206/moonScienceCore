@@ -1,23 +1,70 @@
 ---
-title: blas — オプション OpenBLAS / LAPACK & ネイティブ/LLVM 最適化
-description: ks250206/moonScienceCore/blas の API リファレンス。動的ロード OpenBLAS/LAPACK 高速化（dgemm・dgesv・dpotrf・dgeqrf・dsyevd・dgesdd）、Pure MoonBit 自動フォールバック、-O3 -march=native ビルド、--target llvm 対応。
+title: blas — オプション OpenBLAS / LAPACK・ネイティブ高速化
+description: ks250206/moonScienceCore/blas パッケージの完全 API リファレンス。実行時動的ロード OpenBLAS/LAPACK 高速化（dgemm・dgesv・dpotrf・dgeqrf・dsyevd・dgesdd）、透過的 Pure MoonBit フォールバック、-O3 -march=native ビルド、--target llvm 対応。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/blas`
 
-`blas` パッケージは、`moonScienceCore` の **全ターゲットでの Pure MoonBit ゼロ依存原則** を維持したまま、ネイティブ環境で **OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK** による AVX2・AVX-512・マルチスレッド BLAS/LAPACK 高速化を有効化できるオプトイン層です。
+`ks250206/moonScienceCore/blas` は、`moonScienceCore` の **全ターゲットでのゼロ依存 Pure MoonBit 原則** を維持したまま、密行列積および線形代数分解に対して **オプトイン方式のネイティブ BLAS / LAPACK 高速化** を提供するパッケージです。
 
-- **ビルド時の外部依存ゼロ**: `native` / `llvm` ターゲットの C スタブ（`blas_stub.c`）は `dlopen`（Windows では `LoadLibraryA`）で実行時に共有ライブラリを解決するため、外部 C ヘッダや `-lopenblas` 必須リンクなしでビルドできます。
-- **透過的な Pure MoonBit フォールバック**: `wasm-gc` / `wasm` / `js` ターゲットや、BLAS 未導入のネイティブ環境、あるいは `@blas.set_enabled(false)` 指定時は、すべて自動的に `@matrix` / `@linalg` の Pure MoonBit 実装へフォールバックします。
-- **静的リンクにも対応**: `MOONSCI_STATIC_BLAS=1` を指定して `scripts/build_native_opt.sh` を実行すると、`-DMOONSCI_STATIC_BLAS -lopenblas` で `dlopen` なしの直接リンクも可能です。
+- **ビルド時の必須外部依存ゼロ**: `native` および `llvm` ターゲットでは、内部 C スタブが `dlopen`（Windows では `LoadLibraryA`）を用いて実行時に OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK を動的ロードするため、外部 C ヘッダや `-lopenblas` リンク指定なしでビルド可能です。外部ライブラリ未導入のネイティブ環境でも、`mat_mul` / `dgemm` は内蔵 SIMD パッキング済み `dgemm_fast` カーネルを利用します。
+- **透過的な Pure MoonBit フォールバック**: `wasm-gc` / `wasm` / `js` ターゲット、BLAS 未導入のネイティブ環境、または `@blas.set_enabled(false)` 指定時は、すべての関数が Pure MoonBit BLIS GEMM（`@matrix.dgemm_pure_offset`）および `@linalg` へ自動的にフォールバックします。
+- **静的リンクにも対応**: `scripts/build_native_opt.sh` 実行時に `MOONSCI_STATIC_BLAS=1` を設定すると、`-DMOONSCI_STATIC_BLAS -lopenblas` による `dlopen` 不要の直接静的リンクも可能です。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 高速化バックエンド | フォールバック |
-| --- | --- | --- |
-| `native` | ✅ 動的 `dlopen`（OpenBLAS / MKL / Accelerate / LAPACK）または静的 `-lopenblas` | 自動 Pure MoonBit |
-| `llvm`（nightly） | ✅ 同一 C ABI スタブ（`targets: ["native", "llvm"]` 対応済み） | 自動 Pure MoonBit |
-| `wasm-gc` / `wasm` / `js` | — | 自動 Pure MoonBit |
+| ターゲット | 対応 | バックエンド・フォールバック |
+| :--- | :---: | :--- |
+| **`native`** | ✅ | 動的 `dlopen`（OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK）または静的 `-lopenblas`、および内蔵 SIMD GEMM。未導入時は自動 Pure MoonBit フォールバック（**Linux** x86_64/arm64, **macOS** Apple Silicon/Intel, **Windows** x86_64） |
+| **`llvm`（nightly）** | ✅ | 同一 C ABI スタブ（`targets: ["native", "llvm"]`）を共有。自動 Pure MoonBit フォールバック |
+| **`wasm-gc`** | ✅ | 自動 Pure MoonBit フォールバック（`@matrix` BLIS GEMM & `@linalg`） |
+| **`wasm`（linear）** | ✅ | 自動 Pure MoonBit フォールバック（`@matrix` BLIS GEMM & `@linalg`） |
+| **`js`** | ✅ | 自動 Pure MoonBit フォールバック（`@matrix` BLIS GEMM & `@linalg`） |
+
+## 数学モデルと実行時アーキテクチャ
+
+### 高速化対象カーネル
+
+`blas` は行優先格納の `@matrix.Matrix`（内部 `FixedArray[Double]` バッファ）をゼロコピーで行優先／列優先変換マッピングし、主要な $O(n^3)$ 密線形代数演算を高速化します。
+
+- **Level-3 GEMM**（`mat_mul`, `dgemm`）: `cblas_dgemm` / `dgemm_` または内蔵 SIMD GEMM による $C \leftarrow \alpha A B + \beta C$。
+- **LU 連立一次方程式**（`solve`）: LAPACK `dgesv_` による $A x = b$ の求解。
+- **Cholesky 分解**（`cholesky`）: LAPACK `dpotrf_` による実対称正定値行列の $A = L L^T$ 分解。
+- **縮小 QR 分解**（`qr`）: LAPACK `dgeqrf_` + `dorgqr_` による $A = Q R$（$Q \in \mathbb{R}^{m \times k}$, $R \in \mathbb{R}^{k \times n}$, $k = \min(m, n)$）。
+- **実対称固有値分解**（`eigh`）: 分割統治 LAPACK `dsyevd_`（フォールバック `dsyev_`）による $A V = V \operatorname{diag}(w)$。
+- **Thin SVD**（`svd`）: 分割統治 LAPACK `dgesdd_`（フォールバック `dgesvd_`）による $A = U \operatorname{diag}(s) V^T$。
+
+### 実行時の BLAS ライブラリ解決順序
+
+1. **明示ロード**: `@blas.load("/path/to/libopenblas.so.0")`
+2. **環境変数**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0`（標準の `dgemm_` / `dgesdd_` に加え、SciPy 同梱の LP64 版 `libscipy_openblas-*.so` の `scipy_` プレフィックス付きシンボルも自動解決します）
+3. **OS 標準パス自動探索**: Linux では `libopenblas.so.0` / `libopenblas.so` / `libmkl_rt.so` / `liblapack.so.3`、macOS では `Accelerate.framework` / Homebrew `libopenblas.dylib`、Windows では `libopenblas.dll` を順に探索します。
+
+<Aside type="tip" title="OPENBLAS_NUM_THREADS のチューニング">
+小規模行列（$N \le 64$ の `solve`・`svd`・`eigh`）では `OPENBLAS_NUM_THREADS=1` を設定することで OpenBLAS スレッドプール起動遅延を回避でき、呼び出し時間を約 2 倍短縮できます。$N \ge 128$ の大規模 `mat_mul` では既定のマルチスレッドが最大スループットを発揮します。
+</Aside>
+
+### ネイティブ最適化ビルド（`-O3 -march=native`）と LLVM バックエンド（`--target llvm`）
+
+`moon build --target native --release` の既定 C コンパイルオプションは `-O2 -ffp-contract=off`（汎用 x86-64 向け、AVX2/AVX-512・FMA 自動ベクトル化無効）です。`scripts/build_native_opt.sh` を用いることで、Pure MoonBit 実装の SIMD 自動ベクトル化や nightly LLVM バックエンドを簡単に有効化できます。
+
+```bash
+# 1. ネイティブ SIMD 自動ベクトル化ビルド（-O3 -march=native + FMA）
+./scripts/build_native_opt.sh test
+./scripts/build_native_opt.sh bench .
+
+# 厳密な IEEE-754 非融合丸め（-ffp-contract=off）を維持する場合:
+MOONSCI_STRICT_FP=1 ./scripts/build_native_opt.sh test
+
+# 静的 OpenBLAS リンクを併用する場合:
+MOONSCI_STATIC_BLAS=1 ./scripts/build_native_opt.sh build
+
+# 2. MoonBit LLVM バックエンド（nightly ツールチェーン `moon upgrade --nightly` が必要）
+./scripts/build_native_opt.sh llvm test
+./scripts/build_native_opt.sh llvm bench .
+```
 
 ## クイックスタート
 
@@ -40,50 +87,300 @@ fn blas_example() -> Unit raise @numeric.NumericError {
 }
 ```
 
-### 実行時の BLAS ライブラリ解決順序
+---
 
-1. **明示ロード**: `@blas.load("/path/to/libopenblas.so.0")`
-2. **環境変数**: `MOONSCI_BLAS_LIB=/path/to/libopenblas.so.0`（通常の OpenBLAS に加え、SciPy 同梱の LP64 版 `libscipy_openblas-*.so` の `scipy_` プレフィックス付きシンボルも自動認識します）
-3. **OS 標準パス自動探索**: Linux では `libopenblas.so.0` / `libopenblas.so` / `libmkl_rt.so` / `liblapack.so.3`、macOS では `Accelerate.framework` / Homebrew `libopenblas.dylib`、Windows では `libopenblas.dll` を順に探索します。
+## 定数・エラー型
 
-> **Tips（`OPENBLAS_NUM_THREADS`）:** 小規模行列（$N \le 64$ の `solve`・`svd`・`eigh`）では `OPENBLAS_NUM_THREADS=1` を設定すると OpenBLAS のスレッドプール起動オーバーヘッドを防げ、約 2 倍高速になります（`solve 64×64`: 15.8 µs vs SciPy 38.9 µs、`eigh 48×48`: 113 µs vs SciPy 146 µs）。一方、$N \ge 128$ の `mat_mul` では既定のマルチスレッドが最大スループットを発揮します（`mat_mul 128×128`: 22.5 µs vs NumPy 23.5 µs）。
+`blas` パッケージ固有の定数およびエラー型はありません。失敗し得る線形代数関数はすべて `@numeric.NumericError` を送出します。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `blas` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 行列・ベクトルの形状不一致（`mat_mul`, `dgemm`, `solve`）、または非正方行列の入力（`solve`, `cholesky`, `eigh`）。 |
+| `@numeric.SingularMatrix(String)` | 行列 $A$ が特異（`dgesv_` が `info > 0` を返した、または `@linalg.solve` でゼロピボットが発生）。 |
+| `@numeric.NotPositiveDefinite(String)` | 主小行列式が正定値でない（`dpotrf_` が `info > 0` を返した、または `@linalg.cholesky` が失敗）。 |
+| `@numeric.NonConvergence(String)` | Pure MoonBit フォールバック側の固有値分解・SVD が最大反復回数内に収束しなかった場合。 |
 
 ---
 
-## ネイティブ最適化ビルド（`-O3 -march=native`）と LLVM バックエンド（`--target llvm`）
+## 型リファレンス
 
-`moon build --target native --release` の既定 C コンパイルオプションは `-O2 -ffp-contract=off`（汎用 x86-64 向け、AVX2/AVX-512 自動ベクトル化・FMA 無効）です。`scripts/build_native_opt.sh` を使うことで、Pure MoonBit 実装自体の SIMD 自動ベクトル化および MoonBit LLVM バックエンドを簡単に利用できます。
+`blas` パッケージは独自の公開構造体・列挙型を定義せず、`@matrix.Matrix` および `@linalg` の標準分解結果型を直接入出力に用います。
 
-```bash
-# 1. ネイティブ SIMD 自動ベクトル化ビルド（-O3 -march=native + FMA）
-./scripts/build_native_opt.sh test
-./scripts/build_native_opt.sh bench .
+| 外部型 | 返却する関数 | 概要 |
+| :--- | :--- | :--- |
+| `@matrix.Matrix` | `mat_mul`（および全関数の入出力） | `FixedArray[Double]` ベースの行優先密行列。 |
+| `@linalg.CholeskyResult` | `cholesky` | $A = L L^T$ を満たす下三角 Cholesky 因子 `l`。 |
+| `@linalg.QrResult` | `qr` | 縮小直交因子 `q`（$m \times k$）および上三角因子 `r`（$k \times n$）。 |
+| `@linalg.EighResult` | `eigh` | 昇順固有値 `values : Array[Double]` と正規直交固有ベクトル列 `vectors : @matrix.Matrix`。 |
+| `@linalg.SvdResult` | `svd` | Thin SVD 因子 `u`、降順特異値 `s : Array[Double]`、および `vt`。 |
 
-# 厳密な IEEE-754 非融合丸め（-ffp-contract=off）を維持したい場合:
-MOONSCI_STRICT_FP=1 ./scripts/build_native_opt.sh test
+---
 
-# 静的 OpenBLAS リンクを併用する場合:
-MOONSCI_STATIC_BLAS=1 ./scripts/build_native_opt.sh build
+## 関数・メソッド完全リファレンス
 
-# 2. MoonBit LLVM バックエンド（nightly ツールチェーン `moon upgrade --nightly` が必要）
-./scripts/build_native_opt.sh llvm test
-./scripts/build_native_opt.sh llvm bench .
+### バックエンド検出・制御
+
+#### `load`
+
+```moonbit
+pub fn load(path : String) -> Bool
+```
+
+指定したファイルパス `path` から OpenBLAS / Intel MKL / Apple Accelerate / Netlib LAPACK 共有ライブラリを明示的に動的ロードします（`native` / `llvm` ターゲットのみ有効、`wasm-gc` / `wasm` / `js` では常に `false`）。
+
+- **引数:** `path` — 共有ライブラリのパスまたは soname（例: `"/usr/lib/x86_64-linux-gnu/libopenblas.so.0"`）。
+- **戻り値:** BLAS シンボルの解決に成功した場合 `true`、失敗した場合 `false`。
+
+```moonbit
+let ok = @blas.load("/usr/lib/x86_64-linux-gnu/libopenblas.so.0")
+println("Loaded: \{ok}, backend: \{@blas.backend_name()}")
+```
+
+#### `set_enabled`
+
+```moonbit
+pub fn set_enabled(enabled : Bool) -> Unit
+```
+
+ネイティブ BLAS/LAPACK および SIMD GEMM ディスパッチの有効・無効を実行時に切り替えます。Pure MoonBit 実装との A/B ベンチマークや数値一致検証に有用です。
+
+- **引数:** `enabled` — `false` で全関数を Pure MoonBit へ強制フォールバック、`true` でネイティブ高速化を再有効化。
+
+```moonbit
+@blas.set_enabled(false)
+let c_pure = @blas.mat_mul(a, b)
+@blas.set_enabled(true)
+let c_fast = @blas.mat_mul(a, b)
+```
+
+#### `is_enabled`
+
+```moonbit
+pub fn is_enabled() -> Bool
+```
+
+ネイティブ BLAS/LAPACK ディスパッチが現在有効かどうかを返します。
+
+```moonbit
+if @blas.is_enabled() {
+  println("ネイティブディスパッチ有効")
+}
+```
+
+#### `is_available`
+
+```moonbit
+pub fn is_available() -> Bool
+```
+
+外部ネイティブ BLAS ライブラリがロードされており、かつディスパッチが有効（`is_enabled() == true`）な場合に `true` を返します。
+
+```moonbit
+println("外部 BLAS 利用可能: \{@blas.is_available()}")
+```
+
+#### `has_lapack`
+
+```moonbit
+pub fn has_lapack() -> Bool
+```
+
+ネイティブ LAPACK ルーチン（`dgesv_`, `dpotrf_`, `dgeqrf_`, `dsyevd_`/`dsyev_`, `dgesdd_`/`dgesvd_`）が解決済みかつディスパッチ有効な場合に `true` を返します。
+
+```moonbit
+if @blas.has_lapack() {
+  println("LAPACK 分解が有効です")
+}
+```
+
+#### `backend_name`
+
+```moonbit
+pub fn backend_name() -> String
+```
+
+現在アクティブなバックエンド識別子を返します。
+- `"openblas/lapack"` — 外部 BLAS と LAPACK の両方がロード・有効化されている状態。
+- `"openblas/blas-only"` — 外部 BLAS のみ有効（LAPACK 系関数は `@linalg` へフォールバック）。
+- `"pure-moonbit"` — 外部 BLAS 未使用、またはディスパッチ無効状態。
+
+```moonbit
+println("Backend: \{@blas.backend_name()}")
 ```
 
 ---
 
-## API リファレンス
+### 密行列積（BLAS Level 3）
 
-| シンボル | シグネチャ | 説明 |
-| --- | --- | --- |
-| `load` | `(String) -> Bool` | 任意の BLAS/LAPACK 共有ライブラリを実行時ロードします。 |
-| `set_enabled` / `is_enabled` | `(Bool) -> Unit` / `() -> Bool` | BLAS/LAPACK ディスパッチの有効/無効を切り替えます（A/B ベンチやデバッグ用）。 |
-| `is_available` / `has_lapack` | `() -> Bool` | BLAS および主要 LAPACK ルーチンが利用可能かを返します。 |
-| `backend_name` | `() -> String` | `"openblas/lapack"`, `"openblas/blas-only"`, `"pure-moonbit"` のいずれかを返します。 |
-| `mat_mul` | `(Matrix, Matrix) -> Matrix raise NumericError` | ゼロコピー `cblas_dgemm` / `dgemm_` による密行列積 $C = AB$。 |
-| `dgemm` | `(Double, Matrix, Matrix, Double, Matrix) -> Unit raise NumericError` | インプレース Level-3 GEMM $C \leftarrow \alpha AB + \beta C$。 |
-| `solve` | `(Matrix, Array[Double]) -> Array[Double] raise NumericError` | LAPACK `dgesv_` による連立一次方程式 $Ax = b$ の求解。 |
-| `cholesky` | `(Matrix) -> @linalg.CholeskyResult raise NumericError` | 転置ゼロの LAPACK `dpotrf_` による Cholesky 分解 $A = LL^T$。 |
-| `qr` | `(Matrix) -> @linalg.QrResult raise NumericError` | LAPACK `dgeqrf_` + `dorgqr_` による縮小 QR 分解 $A = QR$。 |
-| `eigh` | `(Matrix) -> @linalg.EighResult raise NumericError` | 分割統治 LAPACK `dsyevd_`（フォールバック `dsyev_`）による実対称固有値分解。 |
-| `svd` | `(Matrix) -> @linalg.SvdResult raise NumericError` | 分割統治 LAPACK `dgesdd_`（フォールバック `dgesvd_`）による Thin SVD。 |
+#### `mat_mul`
+
+```moonbit
+pub fn mat_mul(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+$A \in \mathbb{R}^{m \times k}$ と $B \in \mathbb{R}^{k \times n}$ の密行列積 $C = A B$ を計算します。有効時は `@accel.dgemm_fast`（OpenBLAS `cblas_dgemm`/`dgemm_` または内蔵 SIMD GEMM）へディスパッチし、そうでなければ Pure MoonBit BLIS GEMM（`@matrix.dgemm_pure_offset`）へフォールバックします。
+
+- **引数:** `a`（$m \times k$）、`b`（$k \times n$）。
+- **戻り値:** 新たに確保された $m \times n$ の `@matrix.Matrix`。
+- **エラー:** `a.cols() != b.rows()` のとき `@numeric.InvalidDimension`。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let b = @matrix.Matrix::from_2d([[5.0, 6.0], [7.0, 8.0]])
+let c = @blas.mat_mul(a, b)
+// c == [[19.0, 22.0], [43.0, 50.0]]
+```
+
+#### `dgemm`
+
+```moonbit
+pub fn dgemm(
+  alpha : Double,
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  beta : Double,
+  c : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+インプレースの BLAS Level-3 積和演算を実行します。
+
+$$
+C \leftarrow \alpha A B + \beta C
+$$
+
+一時出力行列を確保せず `c` を直接更新します。`c` が `a` または `b` と物理的に同一参照（エイリアス）であっても安全にコピーしてから計算します。
+
+- **引数:** `alpha`（$AB$ のスカラー係数）、`a`（$m \times k$）、`b`（$k \times n$）、`beta`（既存 `c` のスカラー係数）、`c`（$m \times n$、インプレース更新）。
+- **戻り値:** `Unit`。
+- **エラー:** `a.cols() != b.rows()`、`c.rows() != a.rows()`、`c.cols() != b.cols()` のいずれかで `@numeric.InvalidDimension`。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+let b = @matrix.Matrix::identity(2)
+let c = @matrix.Matrix::from_2d([[10.0, 10.0], [10.0, 10.0]])
+@blas.dgemm(2.0, a, b, 0.5, c)
+// c は [[7.0, 9.0], [11.0, 13.0]] に更新される
+```
+
+---
+
+### 連立一次方程式・行列分解（LAPACK）
+
+#### `solve`
+
+```moonbit
+pub fn solve(
+  a : @matrix.Matrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+部分ピボット付き LU 分解（LAPACK `dgesv_`）により正方連立一次方程式 $A x = b$ を解きます。LAPACK 未使用時は `@linalg.solve` へ透過的にフォールバックします。
+
+- **引数:** `a`（$n \times n$ 正方行列）、`b`（長さ $n$ の右辺ベクトル）。
+- **戻り値:** 長さ $n$ の解ベクトル $x$。
+- **エラー:** 非正方または長さ不一致で `@numeric.InvalidDimension`、特異行列で `@numeric.SingularMatrix`。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[3.0, 1.0], [1.0, 2.0]])
+let x = @blas.solve(a, [9.0, 8.0])
+// x ≈ [2.0, 3.0]
+```
+
+#### `cholesky`
+
+```moonbit
+pub fn cholesky(
+  a : @matrix.Matrix,
+) -> @linalg.CholeskyResult raise @numeric.NumericError
+```
+
+実対称正定値行列の下三角 Cholesky 分解 $A = L L^T$ を転置ゼロの LAPACK `dpotrf_` で計算します（フォールバック: `@linalg.cholesky`）。
+
+- **引数:** `a`（$n \times n$ 実対称正定値行列）。
+- **戻り値:** 下三角因子 `l` を保持する `@linalg.CholeskyResult`。
+- **エラー:** 非正方で `@numeric.InvalidDimension`、正定値でない場合 `@numeric.NotPositiveDefinite`。
+
+```moonbit
+let spd = @matrix.Matrix::from_2d([[4.0, 2.0], [2.0, 5.0]])
+let chol = @blas.cholesky(spd)
+let l = chol.l // [[2.0, 0.0], [1.0, 2.0]]
+```
+
+#### `qr`
+
+```moonbit
+pub fn qr(
+  a : @matrix.Matrix,
+) -> @linalg.QrResult raise @numeric.NumericError
+```
+
+任意の $m \times n$ 行列に対する縮小 QR 分解 $A = Q R$（$k = \min(m, n)$、正規直交列 $Q \in \mathbb{R}^{m \times k}$、上三角 $R \in \mathbb{R}^{k \times n}$）を LAPACK `dgeqrf_` + `dorgqr_` で計算します（フォールバック: `@linalg.qr`）。
+
+- **引数:** `a`（$m \times n$ 行列）。
+- **戻り値:** `q` と `r` を保持する `@linalg.QrResult`。
+- **エラー:** 不正入力時に `@linalg.qr` 由来の `@numeric.NumericError`。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+let res = @blas.qr(a)
+// res.q は 3x2、res.r は 2x2
+```
+
+#### `eigh`
+
+```moonbit
+pub fn eigh(
+  a : @matrix.Matrix,
+) -> @linalg.EighResult raise @numeric.NumericError
+```
+
+実対称行列の固有値分解 $A V = V \operatorname{diag}(w)$ を分割統治 LAPACK `dsyevd_`（フォールバック `dsyev_`、さらに `@linalg.eigh`）で計算します。固有値は昇順に並びます。
+
+- **引数:** `a`（$n \times n$ 実対称行列）。
+- **戻り値:** 昇順固有値 `values` と列固有ベクトル `vectors` を持つ `@linalg.EighResult`。
+- **エラー:** 非正方行列で `@numeric.InvalidDimension`。
+
+```moonbit
+let sym = @matrix.Matrix::from_2d([[2.0, 1.0], [1.0, 2.0]])
+let eig = @blas.eigh(sym)
+// eig.values ≈ [1.0, 3.0]
+```
+
+#### `svd`
+
+```moonbit
+pub fn svd(
+  a : @matrix.Matrix,
+) -> @linalg.SvdResult raise @numeric.NumericError
+```
+
+$m \times n$ 行列の Thin SVD $A = U \operatorname{diag}(s) V^T$（$k = \min(m, n)$）を分割統治 LAPACK `dgesdd_`（フォールバック `dgesvd_`、さらに `@linalg.svd`）で計算します。特異値 `s` は降順です。
+
+- **引数:** `a`（$m \times n$ 行列）。
+- **戻り値:** `u`（$m \times k$）、`s`（長さ $k$）、`vt`（$k \times n$）を持つ `@linalg.SvdResult`。
+- **エラー:** フォールバック側が収束しない場合 `@numeric.NumericError`。
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[3.0, 0.0], [0.0, 4.0], [0.0, 0.0]])
+let res = @blas.svd(a)
+// res.s ≈ [4.0, 3.0]
+```

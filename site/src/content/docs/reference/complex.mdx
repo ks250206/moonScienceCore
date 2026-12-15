@@ -1,82 +1,376 @@
 ---
-title: complex — Overflow-Safe Complex Arithmetic
-description: API reference for ks250206/moonScienceCore/complex covering Complex, polar conversions, Smith division, cancellation-free sqrt, and elementary complex functions.
+title: complex — Double-Precision Complex Arithmetic
+description: Complete API reference for ks250206/moonScienceCore/complex covering overflow-safe Complex arithmetic (Smith's division), principal branch elementary functions, Kahan's cancellation-free complex asin/acos, and overflow-safe tan/tanh.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/complex`
 
-The `complex` package provides IEEE-754 `Double` complex arithmetic $z = a + bi$ with overflow-safe modulus (`hypot`), Smith's division algorithm, cancellation-free principal square roots, and full elementary transcendental functions — serving as the shared complex type for `fft`, `linalg`, `special`, `signal`, and `fit` (including EIS complex impedance fitting).
+The `complex` package provides double-precision complex numbers (`Complex`) with full operator overloading (`+`, `-`, `*`, `/`, unary `-`), polar/Cartesian conversions, and numerically hardened elementary, trigonometric, hyperbolic, and inverse trigonometric functions. Key routines implement **Smith's overflow-safe division**, **rescaled cancellation-free principal square root**, **saturated `tan` / `tanh`** (essential for high-frequency impedance spectroscopy and transfer-matrix optics), and **Kahan's branch-accurate `asin` / `acos`** matching C99 `casin` and Python `cmath.asin` across all four quadrants.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+A complex number $z = a + bi$ ($a, b \in \mathbb{R}$) is represented by Cartesian IEEE-754 `Double` components `re` and `im`:
+
+- **Smith's algorithm for division:** To compute $(a + bi)/(c + di)$ without intermediate overflow of $c^2 + d^2$, `Div` branches on $|c| \ge |d|$ and evaluates using the ratio $r = d/c$ (or $r = c/d$), so intermediate products remain bounded even near `1e300`.
+- **Principal square root:** For $z = x + iy$, `sqrt` avoids catastrophic cancellation in $\sqrt{(|z| + x)/2}$ by selecting the branch according to the sign of $x$, rescales inputs with $|x| > 10^{150}$ or $|y| > 10^{150}$ by $1/4$ before calling `hypot`, and preserves IEEE-754 signed-infinity and `NaN` semantics.
+- **Principal branch conventions:**
+  - $\arg(z) \in (-\pi, \pi]$ via `@math.atan2(im, re)`.
+  - $\ln(z) = \ln |z| + i\arg(z)$ with branch cut along $(-\infty, 0]$.
+  - $\sqrt{z}$ returns the principal root with $\operatorname{Re}(\sqrt{z}) \ge 0$ (and $\operatorname{Im}(\sqrt{z})$ matching the sign of $\operatorname{Im}(z)$).
+- **Overflow-safe `tan` and `tanh`:** Since $\tanh(z) \to \pm 1$ to double precision for $|\operatorname{Re}(z)| > 20$ (and $\tan(z) \to \pm i$ for $|\operatorname{Im}(z)| > 20$), both methods return their exact asymptotic limits beyond `20.0`, preventing `sinh`/`cosh` overflow in high-frequency Warburg diffusion and optical thin-film calculations.
+- **Kahan's `asin`:** Uses $r_1 = \operatorname{hypot}(|u| + 1, |v|)$, $r_2 = \operatorname{hypot}(|u| - 1, |v|)$, $a = \frac{1}{2}(r_1 + r_2)$, and cancellation-free formulas for $a - 1$ to remain accurate across all quadrants and for $|z| > 10^8$.
 
 ## Quick Start
 
 ```moonbit
-fn complex_example() -> Unit {
-  let z = @complex.Complex::from_polar(2.0, @numeric.PI / 3.0)
-  let w = @complex.Complex::new(1.0, -2.0)
-  let q = z / w // Smith's overflow-safe division
-  let s = q.sqrt()
-  println("q = (\{q.re}, \{q.im}), |s| = \{s.norm()}")
+fn complex_demo() -> Unit {
+  let z1 = @complex.Complex::new(3.0, 4.0)
+  let z2 = @complex.Complex::from_polar(2.0, @numeric.PI / 6.0)
+
+  // Operator overloading (+, -, *, /, unary -)
+  let sum = z1 + z2
+  let ratio = z1 / z2
+
+  // Euler's identity: exp(i * pi) + 1 == 0
+  let euler = (@complex.Complex::i().scale(@numeric.PI)).exp() + @complex.Complex::one()
+  let is_zero = euler.approx_eq(@complex.Complex::zero()) // true
+
+  // High-frequency Warburg diffusion impedance: tanh(sqrt(i * omega * tau))
+  let w = @complex.Complex::from_imag(1.0e6).sqrt().tanh() // ~ 1 + 0i (no overflow)
+  println("sum=\{sum}, ratio=\{ratio}, euler_zero=\{is_zero}, w=\{w}")
 }
 ```
 
 ---
 
-## Types Reference
+## Constants & Errors
+
+This package defines no `pub const` values and no `suberror` types. All operations are total over IEEE-754 `Double` (following standard `NaN` / `±Infinity` propagation rules where applicable).
+
+---
+
+## Complete Types Reference
 
 ### `Complex`
 
+Double-precision complex number $z = \text{re} + i\,\text{im}$ with publicly readable and constructible fields.
+
 ```moonbit
-#derive(Eq, Debug)
+#derive(Eq, @debug.Debug)
 pub(all) struct Complex {
   re : Double
   im : Double
 }
+pub impl Add for Complex
+pub impl Sub for Complex
+pub impl Neg for Complex
+pub impl Mul for Complex
+pub impl Div for Complex
 ```
 
-Implements `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Eq`, and `Debug`.
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `re` | `Double` | Real part $\operatorname{Re}(z)$. |
+| `im` | `Double` | Imaginary part $\operatorname{Im}(z)$. |
+
+#### Implemented Traits & Operators
+
+| Trait / Operator | Semantics |
+| :--- | :--- |
+| `Eq` (`==`, `!=`) | Exact component-wise IEEE-754 equality (`re == other.re && im == other.im`). For tolerant comparison, use `Complex::approx_eq`. |
+| `@debug.Debug` | Structural debug representation. |
+| `Add` (`+`) | $(a + bi) + (c + di) = (a + c) + (b + d)i$. |
+| `Sub` (`-`) | $(a + bi) - (c + di) = (a - c) + (b - d)i$. |
+| `Neg` (unary `-`) | $-(a + bi) = (-a) + (-b)i$. |
+| `Mul` (`*`) | $(a + bi)(c + di) = (ac - bd) + (ad + bc)i$. |
+| `Div` (`/`) | Overflow-safe complex division $(a + bi)/(c + di)$ via Smith's algorithm. |
 
 ---
 
-## Methods Reference
+## Complete Functions & Methods Reference
 
-### Constructors & Polar Form
+### Constructors
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `Complex::new` | `(Double, Double) -> Complex` | Constructs $a + bi$. |
-| `Complex::zero` / `one` / `i` | `() -> Complex` | Constants $0$, $1$, and $i$. |
-| `Complex::from_real` / `from_imag` | `(Double) -> Complex` | Real ($x + 0i$) or purely imaginary ($0 + yi$). |
-| `Complex::from_polar` | `(Double, Double) -> Complex` | $r e^{i\theta} = r(\cos\theta + i\sin\theta)$. |
-| `to_polar` | `(Complex) -> (Double, Double)` | Returns $(|z|, \arg z)$. |
+#### `Complex::new`
 
-### Algebraic & Norm Operations
+```moonbit
+pub fn Complex::new(re : Double, im : Double) -> Complex
+```
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `conj` | `(Complex) -> Complex` | Complex conjugate $\bar{z} = a - bi$. |
-| `norm` / `norm_sq` | `(Complex) -> Double` | Overflow-safe $|z| = \operatorname{hypot}(a, b)$ and $|z|^2$. |
-| `arg` | `(Complex) -> Double` | Principal argument $\operatorname{atan2}(b, a) \in (-\pi, \pi]$. |
-| `scale` | `(Complex, Double) -> Complex` | Real scalar product $s z$. |
-| `inv` | `(Complex) -> Complex` | Multiplicative inverse $1/z$ via Smith's formula. |
-| `is_finite` / `approx_eq` | — | Finiteness and tolerance-based comparison. |
+Constructs `re + i * im`.
 
-### Elementary Transcendental Functions
+#### `Complex::zero` / `Complex::one` / `Complex::i`
 
-| Method | Formula / Branch |
-| --- | --- |
-| `exp` | $e^{a+bi} = e^a (\cos b + i\sin b)$ |
-| `ln` | Principal branch $\ln|z| + i\arg(z)$ |
-| `sqrt` | Principal square root ($\operatorname{Re}\sqrt{z} \ge 0$), cancellation-free across all quadrants |
-| `pow` / `pow_real` | $z^w = \exp(w\ln z)$ and $z^p = r^p e^{ip\theta}$ |
-| `sin`, `cos`, `tan` | Circular trigonometric functions |
-| `sinh`, `cosh`, `tanh` | Hyperbolic functions |
-| `asin`, `acos`, `atan` | Principal inverse trigonometric functions |
+```moonbit
+pub fn Complex::zero() -> Complex
+pub fn Complex::one() -> Complex
+pub fn Complex::i() -> Complex
+```
+
+Returns the additive identity $0 + 0i$, multiplicative identity $1 + 0i$, and imaginary unit $0 + 1i$, respectively.
+
+#### `Complex::from_real` / `Complex::from_imag`
+
+```moonbit
+pub fn Complex::from_real(x : Double) -> Complex
+pub fn Complex::from_imag(y : Double) -> Complex
+```
+
+Embeds a real scalar as $x + 0i$ (`from_real`) or a purely imaginary scalar as $0 + yi$ (`from_imag`).
+
+#### `Complex::from_polar`
+
+```moonbit
+pub fn Complex::from_polar(r : Double, theta : Double) -> Complex
+```
+
+Constructs $r e^{i\theta} = r\cos\theta + i\,r\sin\theta$ from modulus `r` and angle `theta` in radians.
+
+```moonbit
+let a = @complex.Complex::new(1.0, -2.0)
+let z0 = @complex.Complex::zero()
+let z1 = @complex.Complex::one()
+let zi = @complex.Complex::i()
+let xr = @complex.Complex::from_real(5.0)
+let yi = @complex.Complex::from_imag(3.0)
+let p = @complex.Complex::from_polar(2.0, @numeric.PI / 4.0) // sqrt(2) + i*sqrt(2)
+```
+
+---
+
+### Algebraic Operations, Polar Coordinates & Predicates
+
+#### `Complex::scale`
+
+```moonbit
+pub fn Complex::scale(self : Complex, s : Double) -> Complex
+```
+
+Multiplies both components by a real scalar `s`: $(s \cdot \text{re}) + i(s \cdot \text{im})$.
+
+#### `Complex::conj`
+
+```moonbit
+pub fn Complex::conj(self : Complex) -> Complex
+```
+
+Returns the complex conjugate $\bar{z} = \text{re} - i\,\text{im}$.
+
+#### `Complex::norm_sq`
+
+```moonbit
+pub fn Complex::norm_sq(self : Complex) -> Double
+```
+
+Returns the squared modulus $|z|^2 = \text{re}^2 + \text{im}^2$ without taking a square root (faster than `norm` when comparing magnitudes, though susceptible to overflow for $|z| > 10^{154}$).
+
+#### `Complex::norm`
+
+```moonbit
+pub fn Complex::norm(self : Complex) -> Double
+```
+
+Returns the overflow-safe modulus $|z| = \sqrt{\text{re}^2 + \text{im}^2}$ computed with `@math.hypot`.
+
+#### `Complex::arg`
+
+```moonbit
+pub fn Complex::arg(self : Complex) -> Double
+```
+
+Returns the principal phase angle $\arg(z) \in (-\pi, \pi]$ via `@math.atan2(self.im, self.re)`.
+
+#### `Complex::to_polar`
+
+```moonbit
+pub fn Complex::to_polar(self : Complex) -> (Double, Double)
+```
+
+Converts `self` into the polar pair `(self.norm(), self.arg())`.
+
+#### `Complex::inv`
+
+```moonbit
+pub fn Complex::inv(self : Complex) -> Complex
+```
+
+Returns the multiplicative inverse $1 / z$ using Smith's overflow-safe division (`Complex::one() / self`).
+
+```moonbit
+let z = @complex.Complex::new(3.0, 4.0)
+let s = z.scale(2.0) // 6 + 8i
+let c = z.conj() // 3 - 4i
+let n2 = z.norm_sq() // 25.0
+let n = z.norm() // 5.0
+let (r, theta) = z.to_polar() // (5.0, atan2(4, 3))
+let inv_z = z.inv() // 0.12 - 0.16i
+```
+
+#### `Complex::is_finite`
+
+```moonbit
+pub fn Complex::is_finite(self : Complex) -> Bool
+```
+
+Returns `true` if both `self.re` and `self.im` are finite (`@numeric.is_finite`).
+
+#### `Complex::approx_eq`
+
+```moonbit
+pub fn Complex::approx_eq(
+  self : Complex,
+  other : Complex,
+  rtol? : Double = @numeric.DEFAULT_RTOL,
+  atol? : Double = @numeric.DEFAULT_ATOL,
+) -> Bool
+```
+
+Returns `true` if both real parts and imaginary parts satisfy `@numeric.approx_eq` with the specified `rtol` and `atol`.
+
+```moonbit
+let ok = @complex.Complex::new(1.0, 2.0).approx_eq(
+  @complex.Complex::new(1.0 + 1.0e-11, 2.0),
+) // true
+```
+
+---
+
+### Exponential, Logarithm, Roots & Powers
+
+#### `Complex::exp`
+
+```moonbit
+pub fn Complex::exp(self : Complex) -> Complex
+```
+
+Computes $e^z = e^{\text{re}}(\cos(\text{im}) + i\sin(\text{im}))$.
+
+#### `Complex::ln`
+
+```moonbit
+pub fn Complex::ln(self : Complex) -> Complex
+```
+
+Computes the principal natural logarithm $\ln(z) = \ln |z| + i\arg(z)$ with $\operatorname{Im}(\ln z) \in (-\pi, \pi]$.
+
+#### `Complex::sqrt`
+
+```moonbit
+pub fn Complex::sqrt(self : Complex) -> Complex
+```
+
+Computes the principal complex square root $\sqrt{z}$ with $\operatorname{Re}(\sqrt{z}) \ge 0$, using an overflow-rescaled, cancellation-free formula and explicit `NaN` / $\pm\infty$ handling.
+
+#### `Complex::pow`
+
+```moonbit
+pub fn Complex::pow(self : Complex, exponent : Complex) -> Complex
+```
+
+Computes the principal complex power $z^w = \exp(w \ln z)$. For $z = 0 + 0i$, returns `Complex::one()` when $w = 0 + 0i$ and `Complex::zero()` otherwise.
+
+#### `Complex::pow_real`
+
+```moonbit
+pub fn Complex::pow_real(self : Complex, p : Double) -> Complex
+```
+
+Computes the real power $z^p = |z|^p e^{i p \arg(z)}$ directly in polar form.
+
+```moonbit
+let z = @complex.Complex::new(-1.0, 0.0)
+let root = z.sqrt() // 0 + 1i
+let log_z = z.ln() // 0 + pi*i
+let cube = @complex.Complex::new(1.0, 1.0).pow_real(3.0) // -2 + 2i
+let ipow = @complex.Complex::i().pow(@complex.Complex::i()) // exp(-pi/2) + 0i
+```
+
+---
+
+### Trigonometric & Hyperbolic Functions
+
+#### `Complex::sin` / `Complex::cos` / `Complex::tan`
+
+```moonbit
+pub fn Complex::sin(self : Complex) -> Complex
+pub fn Complex::cos(self : Complex) -> Complex
+pub fn Complex::tan(self : Complex) -> Complex
+```
+
+Computes the complex circular trigonometric functions:
+- $\sin(a + bi) = \sin a \cosh b + i \cos a \sinh b$
+- $\cos(a + bi) = \cos a \cosh b - i \sin a \sinh b$
+- $\tan(z) = \sin(z) / \cos(z)$, returning `0 + 1i` for $\operatorname{Im}(z) > 20$, `0 - 1i` for $\operatorname{Im}(z) < -20$, and `(NaN, NaN)` if either component is `NaN`.
+
+#### `Complex::sinh` / `Complex::cosh` / `Complex::tanh`
+
+```moonbit
+pub fn Complex::sinh(self : Complex) -> Complex
+pub fn Complex::cosh(self : Complex) -> Complex
+pub fn Complex::tanh(self : Complex) -> Complex
+```
+
+Computes the complex hyperbolic functions:
+- $\sinh(a + bi) = \sinh a \cos b + i \cosh a \sin b$
+- $\cosh(a + bi) = \cosh a \cos b + i \sinh a \sin b$
+- $\tanh(z) = \sinh(z) / \cosh(z)$, returning `1 + 0i` for $\operatorname{Re}(z) > 20$, `-1 + 0i` for $\operatorname{Re}(z) < -20$, and `(NaN, NaN)` if either component is `NaN`.
+
+```moonbit
+let z = @complex.Complex::new(0.5, 1.2)
+let s = z.sin()
+let c = z.cos()
+let t = z.tan()
+let sh = z.sinh()
+let ch = z.cosh()
+let th = z.tanh()
+// Identity: sin(z)^2 + cos(z)^2 == 1
+let id_ok = (s * s + c * c).approx_eq(@complex.Complex::one()) // true
+```
+
+---
+
+### Inverse Trigonometric Functions
+
+#### `Complex::asin`
+
+```moonbit
+pub fn Complex::asin(self : Complex) -> Complex
+```
+
+Computes the principal complex inverse sine $\arcsin(z)$ via Kahan's cancellation-free branch formula, matching C99 `casin` / Python `cmath.asin` / NumPy `arcsin` across all four quadrants and for arbitrarily large $|z|$. Propagates `NaN` if either component is `NaN`.
+
+#### `Complex::acos`
+
+```moonbit
+pub fn Complex::acos(self : Complex) -> Complex
+```
+
+Computes the principal complex inverse cosine $\arccos(z) = \frac{\pi}{2} - \arcsin(z)$.
+
+#### `Complex::atan`
+
+```moonbit
+pub fn Complex::atan(self : Complex) -> Complex
+```
+
+Computes the principal complex inverse tangent $\arctan(z) = \frac{i}{2}\ln\!\left(\frac{1 - iz}{1 + iz}\right)$.
+
+```moonbit
+let z = @complex.Complex::new(1.5, -0.7)
+let a = z.asin()
+let roundtrip = a.sin().approx_eq(z) // true
+let b = z.acos()
+let c = z.atan()
+let c_ok = c.tan().approx_eq(z) // true
+```

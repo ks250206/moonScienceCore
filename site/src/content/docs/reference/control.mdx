@@ -1,0 +1,810 @@
+---
+title: control — PID, Kalman/EKF/UKF/RTS, State-Space & LQR/LQE
+description: Complete API reference for ks250206/moonScienceCore/control covering discrete PID control with anti-windup and derivative filtering, Linear/Extended/Unscented Kalman filters, RTS fixed-interval smoothing, LTI StateSpace discretization (ZOH & Tustin), Bode & step responses, controllability/observability tests, and LQR/DLQR/LQE optimal synthesis.
+---
+
+**Package:** `ks250206/moonScienceCore/control`
+
+The `control` package provides pure-MoonBit feedback control, Bayesian state estimation, and Linear Time-Invariant (LTI) state-space analysis & optimal control synthesis. It includes an industrial discrete-time `PidController` (derivative-on-measurement, first-order low-pass derivative filter, conditional-integration anti-windup, and bumpless transfer), a Joseph-form linear `KalmanFilter`, a fixed-interval Rauch–Tung–Striebel smoother (`rts_smoother`), an `ExtendedKalmanFilter` (EKF) with automatic central-difference Jacobian fallback, a Merwe-scaled `UnscentedKalmanFilter` (UKF), LTI `StateSpace` modeling with exact Van Loan zero-order hold (`c2d_zoh`) and bilinear (`c2d_tustin`) discretization, SISO Bode frequency response (`bode_response`) and unit-step simulation (`step_response`), SVD-based controllability and observability analysis, and Riccati-based optimal regulator/estimator synthesis (`lqr`, `dlqr`, `lqe`).
+
+## Target & OS Support
+
+| Target | Status | Notes |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Discrete PID with derivative-on-measurement:** For setpoint $r_k$, measurement $y_k$, error $e_k = r_k - y_k$, and step $\Delta t > 0$, the derivative channel acts solely on $-k_d \frac{y_k - y_{k-1}}{\Delta t}$ through an unconditionally stable first-order low-pass filter with $\alpha = \frac{\tau_d}{\tau_d + \Delta t}$:
+  $$
+  d_k = \alpha d_{k-1} + (1 - \alpha)\!\left(-k_d \frac{y_k - y_{k-1}}{\Delta t}\right)
+  $$
+  eliminating setpoint derivative kick. Conditional-integration anti-windup freezes the integrator whenever the unsaturated output exceeds `[out_min, out_max]` in the same direction as $\Delta I_k = k_i e_k \Delta t$.
+- **Joseph-form Kalman filtering & RTS smoothing:** For $x_k = F x_{k-1} + B u_{k-1} + w_k$ ($w_k \sim \mathcal{N}(0, Q)$) and $z_k = H x_k + v_k$ ($v_k \sim \mathcal{N}(0, R)$), the Kalman gain solves $S^T K^T = (P H^T)^T$ directly without explicit matrix inversion, and covariance updates use the symmetric positive semi-definite Joseph form:
+  $$
+  P_{k|k} = (I - K H) P_{k|k-1} (I - K H)^T + K R K^T
+  $$
+  The fixed-interval Rauch–Tung–Striebel smoother runs a forward filter pass followed by the backward recursion $G_k = P_{k|k} F^T P_{k+1|k}^{-1}$, $\hat{x}_{k|T-1} = \hat{x}_{k|k} + G_k(\hat{x}_{k+1|T-1} - \hat{x}_{k+1|k})$.
+- **Nonlinear filtering (EKF & UKF):** `ExtendedKalmanFilter` linearizes around the current mean using analytic Jacobians or central-difference numerical Jacobians via `@numeric.numerical_jacobian`. `UnscentedKalmanFilter` propagates $2n + 1$ Merwe-scaled sigma points with $\lambda = \alpha^2(n + \kappa) - n$ and square-root factor $\sqrt{(n+\lambda)P}$ computed via `@linalg.cholesky`.
+- **Exact ZOH & Tustin discretization:** `c2d_zoh` applies Van Loan's (1978) block-matrix exponential
+  $$
+  \exp\!\left(\begin{bmatrix} A & B \\ 0 & 0 \end{bmatrix} \Delta t\right) = \begin{bmatrix} A_d & B_d \\ 0 & I \end{bmatrix}
+  $$
+  which remains exact even when $A$ is singular (e.g., pure integrators). `c2d_tustin` applies the exact trapezoidal transformation $M = I - \frac{\Delta t}{2} A$.
+- **Optimal control & estimation (LQR / DLQR / LQE):** Continuous LQR minimizes $J = \int_0^\infty (x^T Q x + u^T R u)\,dt$ via `@linalg.solve_care` ($K = R^{-1} B^T P$); discrete DLQR minimizes $J = \sum_{k=0}^\infty (x_k^T Q x_k + u_k^T R u_k)$ via `@linalg.solve_dare` ($K = (R + B^T P B)^{-1} B^T P A$); continuous LQE solves the dual CARE for $(A^T, C^T, Q_{\text{proc}}, R_{\text{meas}})$ to return the steady-state Kalman–Bucy observer gain $L = P C^T R_{\text{meas}}^{-1}$.
+
+## Quick Start
+
+```moonbit
+fn control_demo() -> Unit raise @numeric.NumericError {
+  // 1. Double-integrator plant: dx1/dt = x2, dx2/dt = u, y = x1
+  let a = @matrix.Matrix::from_rows([[0.0, 1.0], [0.0, 0.0]])
+  let b = @matrix.Matrix::from_rows([[0.0], [1.0]])
+  let c = @matrix.Matrix::from_rows([[1.0, 0.0]])
+  let d = @matrix.Matrix::from_rows([[0.0]])
+  let sys = @control.StateSpace::new(a, b, c, d)
+
+  // Check controllability / observability & compute continuous LQR gain
+  let ctrl_ok = @control.is_controllable(a, b) // true
+  let obsv_ok = @control.is_observable(a, c)   // true
+  let q = @matrix.Matrix::identity(2)
+  let r = @matrix.Matrix::from_rows([[1.0]])
+  let (k_lqr, _p) = @control.lqr(a, b, q, r)
+
+  // 2. Exact Zero-Order Hold discretization & frequency response
+  let disc = @control.c2d_zoh(sys, 0.05)
+  let bode = @control.bode_response(sys, [0.1, 1.0, 10.0])
+
+  // 3. Discrete PID controller with saturation and anti-windup
+  let pid = @control.PidController::new(
+    2.0, 0.5, 0.1,
+    out_min=-10.0,
+    out_max=10.0,
+    tau_d=0.02,
+  )
+  let u0 = pid.step(1.0, 0.0, 0.01)
+
+  // 4. 1D constant-velocity Kalman filter
+  let f_kf = disc.a
+  let h_kf = @matrix.Matrix::from_rows([[1.0, 0.0]])
+  let q_kf = @matrix.Matrix::identity(2).scale(1.0e-3)
+  let r_kf = @matrix.Matrix::from_rows([[0.05]])
+  let kf = @control.KalmanFilter::new(
+    f_kf, h_kf, q_kf, r_kf,
+    [0.0, 0.0],
+    @matrix.Matrix::identity(2),
+  )
+  kf.predict()
+  kf.update([0.12])
+  println("ctrl=\{ctrl_ok}, obsv=\{obsv_ok}, k0=\{k_lqr.get(0, 0)}, bode0=\{bode.mag_db[0]}, u0=\{u0}, x=\{kf.state()}")
+}
+```
+
+---
+
+## Constants & Errors
+
+This package defines no package-level constants or custom error types. All fallible operations raise `@numeric.NumericError`:
+
+| Variant | Trigger Condition in `control` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Matrix or vector shape mismatch (e.g., non-square `A`/`F`, incompatible `B`, `C`, `D`, `H`, `Q`, `R`, `x0`, `P0`, `z`, `u`, `controls`, or mismatched nonlinear callback output / Jacobian dimensions). |
+| `@numeric.InvalidInput(String)` | Non-finite PID gains or bounds, `out_min > out_max`, `tau_d < 0`, `dt <= 0`, `n_steps < 1`, `alpha <= 0` or `n + lambda <= 0` in UKF, or passing control `u` to `KalmanFilter::predict` without configuring `b`. |
+| `@numeric.BoundsError(String)` | `input_idx` or `output_idx` out of range in `bode_response` or `step_response`. |
+| `@numeric.SingularMatrix(String)` | Singular innovation covariance $S$, singular prediction covariance $P_{k+1\mid k}$ in RTS smoothing, singular $I - \frac{\Delta t}{2} A$ in Tustin discretization, or singular $j\omega I - A$ at a pole on the imaginary axis in `bode_response`. |
+| `@numeric.NotPositiveDefinite(String)` | Non-positive-definite covariance matrix during UKF Cholesky sigma-point factorization (`@linalg.cholesky`). |
+| `@numeric.NonConvergence(String)` | Underlying Riccati / Schur solver fails to converge in `lqr`, `dlqr`, or `lqe`. |
+
+---
+
+## Complete Types Reference
+
+### `PidController`
+
+Discrete-time PID feedback controller with derivative-on-measurement, first-order low-pass derivative filtering, output saturation, and conditional-integration anti-windup.
+
+```moonbit
+pub struct PidController {
+  kp : Double
+  ki : Double
+  kd : Double
+  out_min : Double?
+  out_max : Double?
+  tau_d : Double
+  anti_windup : Bool
+  mut integral : Double
+  mut prev_measurement : Double?
+  mut d_filtered : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `kp` | `Double` | Proportional gain $k_p$. |
+| `ki` | `Double` | Integral gain $k_i$. |
+| `kd` | `Double` | Derivative gain $k_d$. |
+| `out_min` | `Double?` | Optional lower actuator saturation limit. |
+| `out_max` | `Double?` | Optional upper actuator saturation limit. |
+| `tau_d` | `Double` | First-order derivative low-pass filter time constant $\tau_d \ge 0$ (`0.0` = unfiltered). |
+| `anti_windup` | `Bool` | Enables conditional-integration clamping when actuator output saturates. |
+| `integral` | `Double` | Mutable accumulated integral contribution. |
+| `prev_measurement` | `Double?` | Mutable previous measurement sample used for derivative-on-measurement (`None` before first step or after reset without `measurement`). |
+| `d_filtered` | `Double` | Mutable filtered derivative term state. |
+
+### `KalmanFilter`
+
+Discrete-time linear Kalman filter using Joseph-form covariance updates and direct linear solves for the Kalman gain.
+
+```moonbit
+pub struct KalmanFilter {
+  f : @matrix.Matrix
+  h : @matrix.Matrix
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+  b : @matrix.Matrix?
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `f` | `@matrix.Matrix` | State transition matrix $F \in \mathbb{R}^{n \times n}$. |
+| `h` | `@matrix.Matrix` | Measurement observation matrix $H \in \mathbb{R}^{m \times n}$. |
+| `q` | `@matrix.Matrix` | Process noise covariance matrix $Q \in \mathbb{R}^{n \times n}$. |
+| `r` | `@matrix.Matrix` | Measurement noise covariance matrix $R \in \mathbb{R}^{m \times m}$. |
+| `b` | `@matrix.Matrix?` | Optional control-input matrix $B \in \mathbb{R}^{n \times p}$. |
+| `x` | `Array[Double]` | Mutable current state estimate $\hat{x} \in \mathbb{R}^n$. |
+| `p` | `@matrix.Matrix` | Mutable current symmetric error covariance matrix $P \in \mathbb{R}^{n \times n}$. |
+
+### `RtsResult`
+
+Output trajectory returned by the fixed-interval Rauch–Tung–Striebel smoother `rts_smoother`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RtsResult {
+  smoothed_states : Array[Array[Double]]
+  smoothed_covs : Array[@matrix.Matrix]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `smoothed_states` | `Array[Array[Double]]` | Posterior smoothed state means $\hat{x}_{k\mid T-1}$ for $k = 0, \dots, T-1$. |
+| `smoothed_covs` | `Array[@matrix.Matrix]` | Posterior smoothed error covariance matrices $P_{k\mid T-1}$ for $k = 0, \dots, T-1$. |
+
+### `ExtendedKalmanFilter`
+
+Extended Kalman Filter (EKF) for nonlinear state-space models with Joseph-form covariance updates and optional automatic central-difference Jacobian approximation.
+
+```moonbit
+pub struct ExtendedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Mutable current state estimate $\hat{x} \in \mathbb{R}^n$. |
+| `p` | `@matrix.Matrix` | Mutable current symmetric error covariance matrix $P \in \mathbb{R}^{n \times n}$. |
+
+### `UnscentedKalmanFilter`
+
+Merwe-scaled Unscented Kalman Filter (UKF) propagating $2n + 1$ deterministic sigma points via Cholesky factorization.
+
+```moonbit
+pub struct UnscentedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+  n : Int
+  lambda : Double
+  wm : FixedArray[Double]
+  wc : FixedArray[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Mutable current state estimate $\hat{x} \in \mathbb{R}^n$. |
+| `p` | `@matrix.Matrix` | Mutable current symmetric error covariance matrix $P \in \mathbb{R}^{n \times n}$. |
+| `n` | `Int` | State dimension $n \ge 1$. |
+| `lambda` | `Double` | Merwe composite scaling parameter $\lambda = \alpha^2(n + \kappa) - n$. |
+| `wm` | `FixedArray[Double]` | Sigma-point weights for mean reconstruction ($W_m^{(0)} = \frac{\lambda}{n+\lambda}$, $W_m^{(i)} = \frac{1}{2(n+\lambda)}$). |
+| `wc` | `FixedArray[Double]` | Sigma-point weights for covariance reconstruction ($W_c^{(0)} = \frac{\lambda}{n+\lambda} + 1 - \alpha^2 + \beta$, $W_c^{(i)} = \frac{1}{2(n+\lambda)}$). |
+
+### `StateSpace`
+
+Linear Time-Invariant (LTI) continuous- or discrete-time state-space realization $(A, B, C, D)$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct StateSpace {
+  a : @matrix.Matrix
+  b : @matrix.Matrix
+  c : @matrix.Matrix
+  d : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `a` | `@matrix.Matrix` | State dynamics matrix $A \in \mathbb{R}^{n \times n}$. |
+| `b` | `@matrix.Matrix` | Input matrix $B \in \mathbb{R}^{n \times m}$. |
+| `c` | `@matrix.Matrix` | Output matrix $C \in \mathbb{R}^{p \times n}$. |
+| `d` | `@matrix.Matrix` | Feedthrough matrix $D \in \mathbb{R}^{p \times m}$. |
+
+### `BodeResult`
+
+Continuous-time frequency response data returned by `bode_response`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct BodeResult {
+  omegas : Array[Double]
+  mag_db : Array[Double]
+  phase_rad : Array[Double]
+  response : Array[@complex.Complex]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `omegas` | `Array[Double]` | Evaluated angular frequencies $\omega_k$ (rad/s). |
+| `mag_db` | `Array[Double]` | Magnitude in decibels $20 \log_{10} \lvert H(j\omega_k)\rvert$. |
+| `phase_rad` | `Array[Double]` | Principal phase angle $\arg H(j\omega_k) \in (-\pi, \pi]$ in radians. |
+| `response` | `Array[@complex.Complex]` | Raw complex transfer values $H(j\omega_k) = C (j\omega_k I - A)^{-1} B + D$. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### PID Controller (`PidController`)
+
+#### `PidController::new`
+
+```moonbit
+pub fn PidController::new(
+  kp : Double,
+  ki : Double,
+  kd : Double,
+  out_min? : Double,
+  out_max? : Double,
+  tau_d? : Double = 0.0,
+  anti_windup? : Bool = true,
+) -> PidController raise @numeric.NumericError
+```
+
+Constructs a validated discrete-time PID controller with proportional gain `kp`, integral gain `ki`, and derivative gain `kd`. Optional `out_min` and `out_max` clamp actuator output; `tau_d` sets the first-order derivative low-pass filter time constant (`0.0` disables filtering); `anti_windup` enables conditional-integration clamping (default `true`). Raises `@numeric.InvalidInput` if any gain or limit is non-finite, `tau_d < 0`, or `out_min > out_max`.
+
+```moonbit
+let pid = @control.PidController::new(
+  1.5, 0.4, 0.05,
+  out_min=0.0,
+  out_max=100.0,
+  tau_d=0.02,
+  anti_windup=true,
+)
+```
+
+#### `PidController::reset`
+
+```moonbit
+pub fn PidController::reset(
+  self : PidController,
+  measurement? : Double,
+  output? : Double,
+  setpoint? : Double,
+) -> Unit
+```
+
+Resets internal controller memory with optional bumpless transfer initialization. Passing `measurement` seeds `prev_measurement` so the next `step` produces no derivative spike; passing `output` preloads `integral` (clamped to `[out_min, out_max]`) for smooth manual-to-auto handoff. Resets `d_filtered` to `0.0`.
+
+```moonbit
+pid.reset(measurement=25.0, output=40.0)
+```
+
+#### `PidController::integral`
+
+```moonbit
+pub fn PidController::integral(self : PidController) -> Double
+```
+
+Returns the current accumulated integral contribution stored in the controller.
+
+```moonbit
+let i_term = pid.integral()
+```
+
+#### `PidController::step`
+
+```moonbit
+pub fn PidController::step(
+  self : PidController,
+  setpoint : Double,
+  measurement : Double,
+  dt : Double,
+) -> Double
+```
+
+Advances the PID controller by one sample interval `dt` and returns the clamped control command $u_k$. Uses derivative-on-measurement (`-kd * dy/dt` filtered by `tau_d`) so setpoint jumps never induce derivative kick. If `dt <= 0` or non-finite, returns the clamped sum of current P, I, and D terms without updating the integrator or derivative state.
+
+```moonbit
+let u = pid.step(50.0, 48.2, 0.01)
+```
+
+---
+
+### Linear Kalman Filter & RTS Smoother
+
+#### `KalmanFilter::new`
+
+```moonbit
+pub fn KalmanFilter::new(
+  f : @matrix.Matrix,
+  h : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  b? : @matrix.Matrix,
+) -> KalmanFilter raise @numeric.NumericError
+```
+
+Creates a linear discrete-time `KalmanFilter` for state transition `f` ($n \times n$), measurement matrix `h` ($m \times n$), process noise `q` ($n \times n$), measurement noise `r` ($m \times m$), initial state `x0` (length $n$), initial covariance `p0` ($n \times n$, automatically symmetrized), and optional control matrix `b` ($n \times p$). Raises `@numeric.InvalidDimension` on empty or mismatched dimensions.
+
+```moonbit
+let kf = @control.KalmanFilter::new(f, h, q, r, [0.0, 0.0], p0, b=b_mat)
+```
+
+#### `KalmanFilter::predict`
+
+```moonbit
+pub fn KalmanFilter::predict(
+  self : KalmanFilter,
+  u? : Array[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Performs the time-update step $\hat{x} \leftarrow F\hat{x} (+ Bu)$ and $P \leftarrow \frac{1}{2}(M + M^T)$ with $M = F P F^T + Q$. Raises `@numeric.InvalidInput` if `u` is provided when `b` is `None`, or `@numeric.InvalidDimension` if `u.length() != b.cols()`.
+
+```moonbit
+kf.predict(u=[1.0])
+```
+
+#### `KalmanFilter::update`
+
+```moonbit
+pub fn KalmanFilter::update(
+  self : KalmanFilter,
+  z : Array[Double],
+) -> Unit raise @numeric.NumericError
+```
+
+Performs the measurement-update step for observation `z` (length $m$), computing innovation $y = z - H\hat{x}$, innovation covariance $S = H P H^T + R$, Kalman gain $K = P H^T S^{-1}$ via `@linalg.solve_matrix`, state update $\hat{x} \leftarrow \hat{x} + K y$, and symmetrized Joseph-form covariance update. Raises `@numeric.InvalidDimension` on length mismatch or `@numeric.SingularMatrix` if $S$ is singular.
+
+```moonbit
+kf.update([1.25])
+```
+
+#### `KalmanFilter::state`
+
+```moonbit
+pub fn KalmanFilter::state(self : KalmanFilter) -> Array[Double]
+```
+
+Returns a fresh copy of the current state estimate vector $\hat{x}$.
+
+```moonbit
+let x_hat = kf.state()
+```
+
+#### `KalmanFilter::covariance`
+
+```moonbit
+pub fn KalmanFilter::covariance(self : KalmanFilter) -> @matrix.Matrix
+```
+
+Returns a fresh copy of the current error covariance matrix $P$.
+
+```moonbit
+let p_hat = kf.covariance()
+```
+
+#### `rts_smoother`
+
+```moonbit
+pub fn rts_smoother(
+  f : @matrix.Matrix,
+  h : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  measurements : Array[Array[Double]],
+  b? : @matrix.Matrix,
+  controls? : Array[Array[Double]],
+) -> RtsResult raise @numeric.NumericError
+```
+
+Runs the fixed-interval Rauch–Tung–Striebel optimal smoother over `measurements[0..T-1]`. Treats `(x0, p0)` as the prior before `measurements[0]`, then runs forward predict/update steps for $k = 1 \dots T-1$ (applying `controls[k - 1]` if provided) followed by the backward RTS pass. When `measurements` is empty, returns empty arrays. Raises `@numeric.InvalidDimension` if any matrix/vector shape mismatches or `controls` length is neither $T-1$ nor $T$, `@numeric.InvalidInput` if `controls` is supplied without `b`, or `@numeric.SingularMatrix` if an innovation or predicted covariance is singular.
+
+```moonbit
+let res = @control.rts_smoother(f, h, q, r, x0, p0, measurements)
+let x0_smooth = res.smoothed_states[0]
+```
+
+---
+
+### Nonlinear Filtering (`ExtendedKalmanFilter` & `UnscentedKalmanFilter`)
+
+#### `ExtendedKalmanFilter::new`
+
+```moonbit
+pub fn ExtendedKalmanFilter::new(
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+) -> ExtendedKalmanFilter raise @numeric.NumericError
+```
+
+Constructs an `ExtendedKalmanFilter` initialized with non-empty state `x0` (length $n$) and $n \times n$ covariance `p0` (symmetrized). Raises `@numeric.InvalidDimension` if `x0` is empty or `p0` is not $n \times n$.
+
+```moonbit
+let ekf = @control.ExtendedKalmanFilter::new([1.0, 0.0], @matrix.Matrix::identity(2))
+```
+
+#### `ExtendedKalmanFilter::predict`
+
+```moonbit
+pub fn ExtendedKalmanFilter::predict(
+  self : ExtendedKalmanFilter,
+  f_fn : (Array[Double]) -> Array[Double],
+  q : @matrix.Matrix,
+  f_jac? : (Array[Double]) -> @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+Propagates state and covariance through nonlinear transition `f_fn` with process noise `q` ($n \times n$). If analytic Jacobian `f_jac` is omitted, computes a central-difference numerical Jacobian via `@numeric.numerical_jacobian`. Raises `@numeric.InvalidDimension` if `q`, `f_fn(x)`, or the Jacobian has incompatible dimensions.
+
+```moonbit
+ekf.predict(
+  fn(x) { [x[0] + 0.1 * x[1], x[1] - 0.1 * @math.sin(x[0])] },
+  q_proc,
+)
+```
+
+#### `ExtendedKalmanFilter::update`
+
+```moonbit
+pub fn ExtendedKalmanFilter::update(
+  self : ExtendedKalmanFilter,
+  h_fn : (Array[Double]) -> Array[Double],
+  z : Array[Double],
+  r : @matrix.Matrix,
+  h_jac? : (Array[Double]) -> @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+Updates the EKF with nonlinear measurement function `h_fn`, observation `z` (length $m \ge 1$), and measurement noise `r` ($m \times m$) using the Joseph-form covariance update. Uses `h_jac` if provided, or falls back to `@numeric.numerical_jacobian`. Raises `@numeric.InvalidDimension` on dimension mismatch or `@numeric.SingularMatrix` if $S$ is singular.
+
+```moonbit
+ekf.update(fn(x) { [x[0] * x[0]] }, [0.95], r_meas)
+```
+
+#### `ExtendedKalmanFilter::state`
+
+```moonbit
+pub fn ExtendedKalmanFilter::state(self : ExtendedKalmanFilter) -> Array[Double]
+```
+
+Returns a copy of the current EKF state estimate.
+
+```moonbit
+let x = ekf.state()
+```
+
+#### `ExtendedKalmanFilter::covariance`
+
+```moonbit
+pub fn ExtendedKalmanFilter::covariance(
+  self : ExtendedKalmanFilter,
+) -> @matrix.Matrix
+```
+
+Returns a copy of the current EKF error covariance matrix.
+
+```moonbit
+let p = ekf.covariance()
+```
+
+#### `UnscentedKalmanFilter::new`
+
+```moonbit
+pub fn UnscentedKalmanFilter::new(
+  x0 : Array[Double],
+  p0 : @matrix.Matrix,
+  alpha? : Double = 0.1,
+  beta? : Double = 2.0,
+  kappa? : Double = 0.0,
+) -> UnscentedKalmanFilter raise @numeric.NumericError
+```
+
+Constructs a Merwe-scaled UKF with initial state `x0`, covariance `p0`, spread parameter `alpha` (default `1.0e-3`, must be finite and `> 0`), prior distribution parameter `beta` (default `2.0`, optimal for Gaussians), and secondary scaling `kappa` (default `0.0`). Raises `@numeric.InvalidDimension` on shape mismatch or `@numeric.InvalidInput` if `alpha <= 0` or `n + lambda <= 0`.
+
+```moonbit
+let ukf = @control.UnscentedKalmanFilter::new(
+  [1.0, 0.0],
+  @matrix.Matrix::identity(2).scale(0.1),
+  alpha=0.1,
+  beta=2.0,
+  kappa=0.0,
+)
+```
+
+#### `UnscentedKalmanFilter::predict`
+
+```moonbit
+pub fn UnscentedKalmanFilter::predict(
+  self : UnscentedKalmanFilter,
+  f_fn : (Array[Double]) -> Array[Double],
+  q : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+Generates $2n + 1$ Merwe sigma points via `@linalg.cholesky`, transforms each point through `f_fn`, and reconstructs the predicted mean and symmetrized covariance plus `q`. Raises `@numeric.InvalidDimension` on dimension mismatch or `@numeric.NotPositiveDefinite` if $(n + \lambda)P$ fails Cholesky factorization.
+
+```moonbit
+ukf.predict(fn(x) { [x[0] + 0.1 * x[1], x[1]] }, q_proc)
+```
+
+#### `UnscentedKalmanFilter::update`
+
+```moonbit
+pub fn UnscentedKalmanFilter::update(
+  self : UnscentedKalmanFilter,
+  h_fn : (Array[Double]) -> Array[Double],
+  z : Array[Double],
+  r : @matrix.Matrix,
+) -> Unit raise @numeric.NumericError
+```
+
+Transforms sigma points through `h_fn`, forms innovation covariance $S$ and cross-covariance $P_{xz}$, solves for the Kalman gain $K = P_{xz} S^{-1}$, and updates state $\hat{x} \leftarrow \hat{x} + K(z - \bar{z})$ and symmetrized covariance $P \leftarrow P - K S K^T$. Raises `@numeric.InvalidDimension`, `@numeric.NotPositiveDefinite`, or `@numeric.SingularMatrix`.
+
+```moonbit
+ukf.update(fn(x) { [(x[0] * x[0] + x[1] * x[1]).sqrt()] }, [1.02], r_meas)
+```
+
+#### `UnscentedKalmanFilter::state`
+
+```moonbit
+pub fn UnscentedKalmanFilter::state(
+  self : UnscentedKalmanFilter,
+) -> Array[Double]
+```
+
+Returns a copy of the current UKF state estimate.
+
+```moonbit
+let x = ukf.state()
+```
+
+#### `UnscentedKalmanFilter::covariance`
+
+```moonbit
+pub fn UnscentedKalmanFilter::covariance(
+  self : UnscentedKalmanFilter,
+) -> @matrix.Matrix
+```
+
+Returns a copy of the current UKF error covariance matrix.
+
+```moonbit
+let p = ukf.covariance()
+```
+
+---
+
+### LTI State-Space, Discretization & Response
+
+#### `StateSpace::new`
+
+```moonbit
+pub fn StateSpace::new(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  c : @matrix.Matrix,
+  d : @matrix.Matrix,
+) -> StateSpace raise @numeric.NumericError
+```
+
+Validates and copies the four LTI matrices: `a` ($n \times n$), `b` ($n \times m$), `c` ($p \times n$), and `d` ($p \times m$) with $n, m, p \ge 1$. Raises `@numeric.InvalidDimension` on any invalid or mismatched matrix shape.
+
+```moonbit
+let ss = @control.StateSpace::new(a, b, c, d)
+```
+
+#### `c2d_zoh`
+
+```moonbit
+pub fn c2d_zoh(
+  ss : StateSpace,
+  dt : Double,
+) -> StateSpace raise @numeric.NumericError
+```
+
+Exact Zero-Order Hold (ZOH) continuous-to-discrete conversion with sampling period `dt > 0` using the Van Loan block-matrix exponential `@linalg.expm` on the $(n+m) \times (n+m)$ augmented matrix $\begin{bmatrix} A & B \\ 0 & 0 \end{bmatrix} \Delta t$. Preserves `C` and `D` unchanged and handles singular `A` cleanly. Raises `@numeric.InvalidInput` if `dt <= 0` or non-finite.
+
+```moonbit
+let disc_zoh = @control.c2d_zoh(ss, 0.01)
+```
+
+#### `c2d_tustin`
+
+```moonbit
+pub fn c2d_tustin(
+  ss : StateSpace,
+  dt : Double,
+) -> StateSpace raise @numeric.NumericError
+```
+
+Exact bilinear (Tustin / trapezoidal) continuous-to-discrete state-space conversion with sampling period `dt > 0`:
+$M = I - \frac{\Delta t}{2}A$, $A_d = M^{-1}(I + \frac{\Delta t}{2}A)$, $B_d = \Delta t M^{-1} B$, $C_d = C M^{-1}$, and $D_d = D + \frac{\Delta t}{2} C M^{-1} B$. Raises `@numeric.InvalidInput` if `dt <= 0` or non-finite, or `@numeric.SingularMatrix` if $M$ is singular.
+
+```moonbit
+let disc_tustin = @control.c2d_tustin(ss, 0.01)
+```
+
+#### `bode_response`
+
+```moonbit
+pub fn bode_response(
+  ss : StateSpace,
+  omegas : Array[Double],
+  input_idx? : Int = 0,
+  output_idx? : Int = 0,
+) -> BodeResult raise @numeric.NumericError
+```
+
+Evaluates the continuous-time frequency response $H(j\omega) = C (j\omega I - A)^{-1} B + D$ for the SISO channel `(input_idx -> output_idx)` at each angular frequency in `omegas` (rad/s) using `@linalg.solve_complex`. Raises `@numeric.BoundsError` if `input_idx` or `output_idx` is out of range, or `@numeric.SingularMatrix` if $j\omega I - A$ is singular.
+
+```moonbit
+let bode = @control.bode_response(ss, [0.1, 1.0, 10.0, 100.0])
+```
+
+#### `step_response`
+
+```moonbit
+pub fn step_response(
+  ss : StateSpace,
+  dt : Double,
+  n_steps : Int,
+  input_idx? : Int = 0,
+) -> (Array[Double], Array[Array[Double]]) raise @numeric.NumericError
+```
+
+Computes the exact continuous-time unit-step response at $t_k = k \cdot \Delta t$ ($k = 0, \dots, \text{n\_steps} - 1$) starting from $x(0) = 0$ with a unit step applied to channel `input_idx`, via `c2d_zoh`. Returns `(times, outputs)` where `outputs[k]` has length $p$. Raises `@numeric.InvalidInput` if `n_steps < 1` or `dt <= 0`, or `@numeric.BoundsError` if `input_idx` is out of range.
+
+```moonbit
+let (ts, ys) = @control.step_response(ss, 0.05, 100)
+```
+
+---
+
+### Controllability, Observability & Optimal Control (LQR / DLQR / LQE)
+
+#### `controllability_matrix`
+
+```moonbit
+pub fn controllability_matrix(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Constructs the Kalman controllability matrix $\mathcal{C} = [B, AB, A^2 B, \dots, A^{n-1} B] \in \mathbb{R}^{n \times (nm)}$. Raises `@numeric.InvalidDimension` if `a` is empty/non-square or `b` does not have $n$ rows and at least 1 column.
+
+```moonbit
+let ctrb = @control.controllability_matrix(a, b)
+```
+
+#### `observability_matrix`
+
+```moonbit
+pub fn observability_matrix(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Constructs the Kalman observability matrix $\mathcal{O} = [C^T, (CA)^T, \dots, (CA^{n-1})^T]^T \in \mathbb{R}^{(np) \times n}$. Raises `@numeric.InvalidDimension` if `a` is empty/non-square or `c` does not have $n$ columns and at least 1 row.
+
+```moonbit
+let obsv = @control.observability_matrix(a, c)
+```
+
+#### `is_controllable`
+
+```moonbit
+pub fn is_controllable(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+) -> Bool raise @numeric.NumericError
+```
+
+Tests whether $(A, B)$ is controllable by checking `@linalg.rank(controllability_matrix(a, b), rcond=tol) == a.rows()`.
+
+```moonbit
+let ok = @control.is_controllable(a, b, tol=1.0e-10)
+```
+
+#### `is_observable`
+
+```moonbit
+pub fn is_observable(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+) -> Bool raise @numeric.NumericError
+```
+
+Tests whether $(A, C)$ is observable by checking `@linalg.rank(observability_matrix(a, c), rcond=tol) == a.rows()`.
+
+```moonbit
+let ok = @control.is_observable(a, c, tol=1.0e-10)
+```
+
+#### `lqr`
+
+```moonbit
+pub fn lqr(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+Solves the continuous-time Linear-Quadratic Regulator problem minimizing $\int_0^\infty (x^T Q x + u^T R u)\,dt$ subject to $\dot{x} = Ax + Bu$. Computes the stabilizing CARE solution $P$ via `@linalg.solve_care` and returns `(K, P)` with $K = R^{-1} B^T P$ so $u = -Kx$ stabilizes $A - BK$.
+
+```moonbit
+let (k, p) = @control.lqr(a, b, q, r)
+```
+
+#### `dlqr`
+
+```moonbit
+pub fn dlqr(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+Solves the discrete-time Linear-Quadratic Regulator problem minimizing $\sum_{k=0}^\infty (x_k^T Q x_k + u_k^T R u_k)$ subject to $x_{k+1} = Ax_k + Bu_k$. Solves the DARE via `@linalg.solve_dare` and returns `(K, P)` with $K = (R + B^T P B)^{-1} B^T P A$ so $u_k = -Kx_k$ stabilizes $A - BK$.
+
+```moonbit
+let (kd, pd) = @control.dlqr(ad, bd, q, r)
+```
+
+#### `lqe`
+
+```moonbit
+pub fn lqe(
+  a : @matrix.Matrix,
+  c : @matrix.Matrix,
+  q_proc : @matrix.Matrix,
+  r_meas : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+Solves the continuous-time Linear-Quadratic Estimator (steady-state Kalman–Bucy filter) for $\dot{x} = Ax + w$ ($\mathbb{E}[ww^T] = Q_{\text{proc}}$) and $y = Cx + v$ ($\mathbb{E}[vv^T] = R_{\text{meas}}$). Solves the dual CARE $A P + P A^T - P C^T R_{\text{meas}}^{-1} C P + Q_{\text{proc}} = 0$ and returns `(L, P)` where $L = P C^T R_{\text{meas}}^{-1}$ is the optimal observer gain stabilizing $A - LC$.
+
+```moonbit
+let (l_gain, p_est) = @control.lqe(a, c, q_proc, r_meas)
+```

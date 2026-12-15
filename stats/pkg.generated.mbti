@@ -4,10 +4,13 @@ package "ks250206/moonScienceCore/stats"
 import {
   "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
+  "ks250206/moonScienceCore/spatial",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn accuracy_score(Array[Int32], Array[Int32]) -> Double raise @numeric.NumericError
+
 pub fn beta_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn beta_pdf(Double, Double, Double) -> Double raise @numeric.NumericError
@@ -24,15 +27,25 @@ pub fn chi2_sf(Double, Double) -> Double raise @numeric.NumericError
 
 pub fn chi2_test(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
 
+pub fn confusion_matrix(Array[Int32], Array[Int32], Int32) -> Array[Array[Int32]] raise @numeric.NumericError
+
 pub fn cov_matrix(@matrix.Matrix, ddof? : Int32) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn covariance(Array[Double], Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
 
+pub fn cross_entropy(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
 pub fn dbscan(Array[Array[Double]], Double, min_samples? : Int32) -> Array[Int32] raise @numeric.NumericError
+
+pub fn dirichlet_logpdf(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
 
 pub fn elastic_net(@matrix.Matrix, Array[Double], Double, l1_ratio? : Double, fit_intercept? : Bool, tol? : Double, max_iter? : Int32) -> RegularizedRegressionResult raise @numeric.NumericError
 
+pub fn f1_score(Array[Int32], Array[Int32], positive_label? : Int32) -> Double raise @numeric.NumericError
+
 pub fn f_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
+
+pub fn fast_ica(@matrix.Matrix, Int32, max_iter? : Int32, tol? : Double, seed? : UInt64) -> IcaResult raise @numeric.NumericError
 
 pub fn gamma_cdf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
 
@@ -44,7 +57,13 @@ pub fn gmm_fit(Array[Array[Double]], Int32, max_iter? : Int32, tol? : Double, re
 
 pub fn kde_1d(Array[Double], Array[Double], bandwidth? : Double) -> Array[Double] raise @numeric.NumericError
 
+pub fn kfold_split(Int32, Int32, shuffle? : Bool, seed? : UInt64) -> Array[(Array[Int32], Array[Int32])] raise @numeric.NumericError
+
+pub fn kl_divergence(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
 pub fn kmeans(Array[Array[Double]], Int32, max_iter? : Int32, tol? : Double, seed? : UInt64) -> KMeansResult raise @numeric.NumericError
+
+pub fn krr_fit(@matrix.Matrix, Array[Double], @spatial.KernelKind, alpha? : Double) -> KrrModel raise @numeric.NumericError
 
 pub fn ks_2samp(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
 
@@ -52,17 +71,31 @@ pub fn lasso(@matrix.Matrix, Array[Double], Double, fit_intercept? : Bool, tol? 
 
 pub fn linregress(Array[Double], Array[Double]) -> LinRegressResult raise @numeric.NumericError
 
+pub fn log_softmax(Array[Double]) -> Array[Double]
+
+pub fn logistic_regression_fit(@matrix.Matrix, Array[Int32], alpha? : Double, fit_intercept? : Bool, max_iter? : Int32, tol? : Double) -> LogisticModel raise @numeric.NumericError
+
 pub fn lognormal_cdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
 
 pub fn lognormal_pdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
 
 pub fn lognormal_ppf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
 
+pub fn logsumexp(Array[Double]) -> Double
+
+pub fn mae_score(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
 pub fn mann_whitney_u(Array[Double], Array[Double]) -> TestResult raise @numeric.NumericError
 
 pub fn mean(Array[Double]) -> Double raise @numeric.NumericError
 
 pub fn median(Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn mvnormal_logpdf(Array[Double], Array[Double], @matrix.Matrix) -> Double raise @numeric.NumericError
+
+pub fn mvstudent_t_logpdf(Array[Double], Array[Double], @matrix.Matrix, Double) -> Double raise @numeric.NumericError
+
+pub fn nmf(@matrix.Matrix, Int32, max_iter? : Int32, tol? : Double, seed? : UInt64) -> NmfResult raise @numeric.NumericError
 
 pub fn normal_cdf(Double, mu? : Double, sigma? : Double) -> Double raise @numeric.NumericError
 
@@ -84,11 +117,25 @@ pub fn poisson_pmf(Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn quantile(Array[Double], Double) -> Double raise @numeric.NumericError
 
+pub fn r2_score(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
 pub fn ridge(@matrix.Matrix, Array[Double], Double, fit_intercept? : Bool) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn rmse_score(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn roc_auc_score(Array[Int32], Array[Double]) -> Double raise @numeric.NumericError
+
+pub fn sigmoid(Double) -> Double
+
+pub fn softmax(Array[Double]) -> Array[Double]
+
+pub fn softplus(Double) -> Double
 
 pub fn spearman_r(Array[Double], Array[Double]) -> Double raise @numeric.NumericError
 
 pub fn std_dev(Array[Double], ddof? : Int32) -> Double raise @numeric.NumericError
+
+pub fn stratified_kfold_split(Array[Int32], Int32, seed? : UInt64) -> Array[(Array[Int32], Array[Int32])] raise @numeric.NumericError
 
 pub fn student_t_cdf(Double, Double) -> Double raise @numeric.NumericError
 
@@ -104,9 +151,24 @@ pub fn weibull_pdf(Double, Double, scale? : Double) -> Double raise @numeric.Num
 
 pub fn weibull_ppf(Double, Double, scale? : Double) -> Double raise @numeric.NumericError
 
+pub fn wishart_logpdf(@matrix.Matrix, Double, @matrix.Matrix) -> Double raise @numeric.NumericError
+
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct EmaTracker {
+  alpha : Double
+  mut initialized : Bool
+  mut mean_val : Double
+  mut var_val : Double
+}
+pub fn EmaTracker::mean(Self) -> Double raise @numeric.NumericError
+pub fn EmaTracker::new(Double) -> Self raise @numeric.NumericError
+pub fn EmaTracker::std(Self) -> Double raise @numeric.NumericError
+pub fn EmaTracker::update(Self, Double) -> Unit
+pub fn EmaTracker::variance(Self) -> Double raise @numeric.NumericError
+
 #derive(@debug.Debug)
 pub struct GmmResult {
   weights : Array[Double]
@@ -123,6 +185,15 @@ pub fn GmmResult::predict_proba(Self, Array[Array[Double]]) -> @matrix.Matrix ra
 pub fn GmmResult::score_samples(Self, Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
+pub struct IcaResult {
+  sources : @matrix.Matrix
+  mixing : @matrix.Matrix
+  unmixing : @matrix.Matrix
+  mean : Array[Double]
+  iterations : Int32
+}
+
+#derive(@debug.Debug)
 pub struct KMeansResult {
   centroids : Array[Array[Double]]
   labels : Array[Int32]
@@ -132,12 +203,53 @@ pub struct KMeansResult {
 pub fn KMeansResult::predict(Self, Array[Array[Double]]) -> Array[Int32] raise @numeric.NumericError
 
 #derive(@debug.Debug)
+pub struct KrrModel {
+  x_train : @matrix.Matrix
+  dual_coef : Array[Double]
+  kernel : @spatial.KernelKind
+  alpha : Double
+}
+pub fn KrrModel::predict(Self, @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
 pub struct LinRegressResult {
   slope : Double
   intercept : Double
   r_value : Double
   p_value : Double
   std_err : Double
+}
+
+#derive(@debug.Debug)
+pub struct LogisticModel {
+  weights : @matrix.Matrix
+  intercepts : Array[Double]
+  n_classes : Int32
+  n_features : Int32
+  fit_intercept : Bool
+  n_iter : Int32
+  converged : Bool
+}
+pub fn LogisticModel::predict(Self, @matrix.Matrix) -> Array[Int32] raise @numeric.NumericError
+pub fn LogisticModel::predict_proba(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct MinMaxScaler {
+  data_min : Array[Double]
+  data_max : Array[Double]
+  feature_min : Double
+  feature_max : Double
+}
+pub fn MinMaxScaler::fit(@matrix.Matrix, feature_min? : Double, feature_max? : Double) -> Self raise @numeric.NumericError
+pub fn MinMaxScaler::inverse_transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn MinMaxScaler::transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct NmfResult {
+  w : @matrix.Matrix
+  h : @matrix.Matrix
+  reconstruction_err : Double
+  iterations : Int32
 }
 
 #derive(@debug.Debug)
@@ -151,6 +263,24 @@ pub struct OlsResult {
   f_p_value : Double
   residual_std : Double
 }
+
+#derive(@debug.Debug)
+pub struct OnlineStats {
+  mut n : Int32
+  mut mean_val : Double
+  mut m2 : Double
+  mut min_val : Double
+  mut max_val : Double
+}
+pub fn OnlineStats::count(Self) -> Int32
+pub fn OnlineStats::max(Self) -> Double raise @numeric.NumericError
+pub fn OnlineStats::mean(Self) -> Double raise @numeric.NumericError
+pub fn OnlineStats::merge(Self, Self) -> Self
+pub fn OnlineStats::min(Self) -> Double raise @numeric.NumericError
+pub fn OnlineStats::new() -> Self
+pub fn OnlineStats::std(Self, ddof? : Int32) -> Double raise @numeric.NumericError
+pub fn OnlineStats::update(Self, Double) -> Unit
+pub fn OnlineStats::variance(Self, ddof? : Int32) -> Double raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct PcaResult {
@@ -181,6 +311,24 @@ pub struct RegularizedRegressionResult {
   n_iter : Int32
 }
 pub fn RegularizedRegressionResult::predict(Self, @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct RobustScaler {
+  center : Array[Double]
+  scale : Array[Double]
+}
+pub fn RobustScaler::fit(@matrix.Matrix) -> Self raise @numeric.NumericError
+pub fn RobustScaler::inverse_transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn RobustScaler::transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct StandardScaler {
+  mean : Array[Double]
+  scale : Array[Double]
+}
+pub fn StandardScaler::fit(@matrix.Matrix) -> Self raise @numeric.NumericError
+pub fn StandardScaler::inverse_transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::transform(Self, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct TestResult {

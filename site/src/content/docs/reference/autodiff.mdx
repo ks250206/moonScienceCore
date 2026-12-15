@@ -1,54 +1,679 @@
 ---
-title: autodiff — Forward Dual & Reverse Wengert Tape
-description: API reference for ks250206/moonScienceCore/autodiff covering forward-mode Dual numbers (gradients, Jacobians, Hessians) and reverse-mode Wengert Tape backpropagation.
+title: autodiff — Forward/Reverse AD, Sparse Jacobians & Reverse-Mode Tensor AD
+description: Complete API reference for ks250206/moonScienceCore/autodiff covering forward-mode Dual numbers, exact gradients/Jacobians/Hessians, matrix-free JVP/VJP, Curtis-Powell-Reid graph-colored sparse Jacobians, scalar Wengert Tape, and full N-D reverse-mode TensorTape with broadcasting, convolutions, pooling, normalizations, and losses.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/autodiff`
 
-The `autodiff` package implements both **Forward-mode** (`Dual`) and **Reverse-mode** (`Tape`, `Var`) exact automatic differentiation to machine precision — enabling exact Jacobians and Hessians for optimization, curve fitting, and inverse problems.
+The `autodiff` package provides exact **Automatic Differentiation (AD)** across three complementary engines:
+
+1. **Forward-Mode Dual Numbers (`Dual`)** for exact scalar derivatives, low-dimensional gradients, dense Jacobians, hybrid exact-gradient Hessians, matrix-free Jacobian-vector products (`jvp`), and graph-colored **sparse Jacobians** (`sparse_jacobian`) in $O(n_{\text{colors}})$ passes.
+2. **Scalar Reverse-Mode Wengert Tape (`Tape`, `Var`)** for $O(1)$-pass gradients (`reverse_gradient`) and vector-Jacobian products (`vjp`) of high-dimensional scalar objectives.
+3. **N-D Tensor Reverse-Mode Engine (`TensorTape`, `TensorVar`)** for full backpropagation over `@tensor.Tensor` graphs with automatic broadcast reduction (`unbroadcast`), batched matrix multiplication, activations, normalizations, 1D/2D convolutions (`conv1d`/`conv2d`), 2D pooling (`max_pool2d`/`avg_pool2d`), and neural/scientific loss functions (`mse_loss`, `huber_loss`, `cross_entropy_loss`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no external AD runtime) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Notes
+
+- **Dual Numbers**: Elements of $\mathbb{R}[\varepsilon]/(\varepsilon^2)$ written $a + b\varepsilon$ satisfy $f(x + \varepsilon) = f(x) + f'(x)\varepsilon$ to full machine precision with zero truncation error.
+- **Hessian (`hessian`)**: Uses central finite differences of the exact forward-mode gradient while exploiting symmetry ($H_{ij} = H_{ji}$) and mutating a single `Array[Dual]` seed buffer in place, cutting evaluations roughly in half compared to naive full-matrix finite differences.
+- **Compressed Sparse Jacobians (`graph_color_columns`, `sparse_jacobian`)**: Applies greedy distance-2 column graph coloring (Curtis–Powell–Reid) via two-hop bipartite traversal (`col_to_rows` + `row_pattern`) with timestamped forbidden marks, evaluating the full sparse Jacobian as a `@sparse.CsrMatrix` in only $n_{\text{colors}}$ forward passes instead of $n$.
+- **Reverse-Mode Tensor AD (`TensorTape`)**: Records a DAG of N-D tensor operations and propagates cotangent tensors $\bar{y} = \partial L / \partial y$ in reverse topological order. Binary broadcasting operations automatically reduce incoming gradients via `unbroadcast`, and convolution VJPs reuse `@matrix.dgemm_raw` (im2col/col2im) for high throughput.
 
 ## Quick Start
 
 ```moonbit
-fn autodiff_example() -> Unit raise @numeric.NumericError {
-  // Forward-mode exact gradient via Dual numbers
-  let (val, grad_f) = @autodiff.forward_gradient(
-    fn(v) { (v[0] * v[1]).exp() + v[0].sin() * (v[1] * v[1]) },
-    [1.2, -0.7],
+fn autodiff_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. Forward-mode exact scalar derivative & gradient
+  let (val, der) = @autodiff.forward_diff(fn(x) { x.sin() * x.exp() }, 1.2)
+  let (_, grad_f) = @autodiff.forward_gradient(
+    fn(v) { v[0] * v[0] + v[0] * v[1].cos() },
+    [2.0, 0.5],
   )
-  // Reverse-mode O(1)-pass gradient via Wengert Tape
+
+  // 2. Reverse-mode scalar gradient in a single backward pass
   let (_, grad_r) = @autodiff.reverse_gradient(
-    fn(t, v) { t.add(t.exp(t.mul(v[0], v[1])), t.mul(t.sin(v[0]), t.mul(v[1], v[1]))) },
-    [1.2, -0.7],
+    fn(t, v) { t.add(t.mul(v[0], v[0]), t.mul(v[0], t.cos(v[1]))) },
+    [2.0, 0.5],
   )
-  let h = @autodiff.hessian(
-    fn(v) { v[0] * v[0] + (v[0] * v[1]).scale(3.0) + (v[1] * v[1]).scale(4.0) },
-    [1.0, 2.0],
+
+  // 3. Reverse-mode N-D tensor autodiff (linear layer + GELU + MSE)
+  let x = @tensor.Tensor::new([2, 2], [1.0, -0.5, 0.2, 0.8])
+  let w = @tensor.Tensor::new([2, 2], [0.5, -0.3, 0.4, 0.7])
+  let b = @tensor.Tensor::new([1, 2], [0.1, -0.2])
+  let target = @tensor.Tensor::new([2, 2], [1.0, 0.0, 0.0, 1.0])
+
+  let (loss, grads) = @autodiff.tensor_value_and_grad(
+    fn(tape, params) {
+      let x_const = tape.const_tensor(x)
+      let y_const = tape.const_tensor(target)
+      let h = tape.gelu(tape.add(tape.matmul(x_const, params[0]), params[1]))
+      tape.mse_loss(h, y_const)
+    },
+    [w, b],
   )
-  println("val = \{val}, df/dx (fwd/rev) = \{grad_f[0]} / \{grad_r[0]}, H[0,1] = \{h.get(0, 1)}")
+
+  println(
+    "f=\{val}, f'=\{der}, grad_f=\{grad_f}, grad_r=\{grad_r}, loss=\{loss}, dW shape=\{grads[0].shape}",
+  )
 }
 ```
 
-## Reference
+---
 
-| Mode | Symbols |
-| --- | --- |
-| **Forward Mode (`Dual`)** | `Dual { val, der }` (`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`), `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
-| **Reverse Mode (`Tape`)** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Cause in `autodiff` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Mismatched vector lengths in `jvp`/`vjp`, empty dimensions or output-length mismatch in `sparse_jacobian`, non-scalar loss (`size != 1`) passed to `TensorTape::backward` or `tensor_value_and_grad`, or incompatible shapes in tensor ops (`matmul`, `conv1d`, `conv2d`, `add`, etc.). |
+| `@numeric.InvalidInput(String)` | Negative `n_cols` in `graph_color_columns`, or invalid kernel/stride/padding/delta arguments delegated to `@tensor`. |
+| `@numeric.OutOfRange(String)` | Out-of-range column index in `row_pattern` for `graph_color_columns` / `sparse_jacobian`, or invalid axis index in tensor ops. |
+| `@numeric.BoundsError(String)` | Invalid `TensorVar.id` passed to `TensorTape::backward` or `TensorTape::grad`. |
 
 ---
 
-## Matrix-Free & Sparse Automatic Differentiation (`v0.2.0`)
+## Traits
 
-| Function | Description |
-| --- | --- |
-| `jvp(f, x, v)` | Single-pass forward-mode Jacobian–vector product `(f(x), J(x) * v)` |
-| `vjp(f, x, w)` | Single-pass reverse-mode vector–Jacobian product `(f(x), w^T * J(x))` |
-| `graph_color_columns(n_cols, row_pattern)` | Greedy distance-2 column coloring (Curtis–Powell–Reid) returning `(n_colors, colors)` |
-| `sparse_jacobian(f, x, row_pattern)` | Exact sparse Jacobian `(f(x), @sparse.CsrMatrix)` evaluated in `n_colors` forward passes |
+`Dual` implements MoonBit's standard arithmetic operator traits for seamless forward-mode differentiation:
+
+| Trait | Operator | Value (`val`) | Derivative (`der`) |
+| :--- | :---: | :--- | :--- |
+| `Add` | `a + b` | $a + b$ | $a' + b'$ |
+| `Sub` | `a - b` | $a - b$ | $a' - b'$ |
+| `Neg` | `-a` | $-a$ | $-a'$ |
+| `Mul` | `a * b` | $ab$ | $a' b + a b'$ |
+| `Div` | `a / b` | $a / b$ | $(a' b - a b') / b^2$ |
+
+---
+
+## Complete Types Reference
+
+### `Dual`
+
+Dual number `val + der * epsilon` ($\varepsilon^2 = 0$) carrying a primal value and its directional tangent.
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct Dual {
+  val : Double
+  der : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `val` | `Double` | Primal function value $f(x)$. |
+| `der` | `Double` | First derivative / directional tangent $f'(x) \cdot v$. |
+
+### `Tape`
+
+Reverse-mode scalar Wengert tape recording elementary operations and local partial derivatives for $O(1)$-pass adjoint computation.
+
+```moonbit
+pub struct Tape {
+  // private fields
+}
+```
+
+### `Var`
+
+Tracked scalar variable handle referencing a node on a `Tape`.
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Var {
+  id : Int
+  val : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `id` | `Int` | 0-based node index in the owning `Tape` (used to index the gradient array returned by `Tape::backward`). |
+| `val` | `Double` | Evaluated primal scalar value at this node. |
+
+### `TensorTape`
+
+Reverse-mode Wengert tape recording N-D `@tensor.Tensor` operations, broadcasting, convolutions, pooling, normalizations, and losses for exact vector-Jacobian backpropagation.
+
+```moonbit
+pub struct TensorTape {
+  // private fields
+}
+```
+
+### `TensorVar`
+
+Tracked N-D tensor variable handle referencing a node on a `TensorTape`.
+
+```moonbit
+#derive(Eq, Debug)
+pub struct TensorVar {
+  id : Int
+  value : @tensor.Tensor
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `id` | `Int` | 0-based node index in the owning `TensorTape`. |
+| `value` | `@tensor.Tensor` | Evaluated primal N-D tensor at this node. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Forward-Mode `Dual` Constructors & Elementary Functions
+
+#### `Dual::new`
+
+```moonbit
+pub fn Dual::new(val : Double, der : Double) -> Dual
+```
+
+Constructs a `Dual` number with explicit primal `val` and tangent `der`.
+
+#### `Dual::const_val`
+
+```moonbit
+pub fn Dual::const_val(val : Double) -> Dual
+```
+
+Constructs a constant `Dual` number with `der = 0.0`.
+
+#### `Dual::var_val`
+
+```moonbit
+pub fn Dual::var_val(val : Double) -> Dual
+```
+
+Constructs an active differentiation variable `Dual` with `der = 1.0`.
+
+#### `Dual::scale`
+
+```moonbit
+pub fn Dual::scale(self : Dual, s : Double) -> Dual
+```
+
+Multiplies both `val` and `der` by scalar constant `s`.
+
+#### `Dual::sqrt` / `Dual::exp` / `Dual::ln` / `Dual::pow_const`
+
+```moonbit
+pub fn Dual::sqrt(self : Dual) -> Dual
+pub fn Dual::exp(self : Dual) -> Dual
+pub fn Dual::ln(self : Dual) -> Dual
+pub fn Dual::pow_const(self : Dual, p : Double) -> Dual
+```
+
+Exact elementary dual functions ($\sqrt{x}$, $e^x$, $\ln x$, and $x^p$ with exact `der = 0.0` when `p == 0.0`).
+
+#### `Dual::sin` / `Dual::cos` / `Dual::tan` / `Dual::tanh`
+
+```moonbit
+pub fn Dual::sin(self : Dual) -> Dual
+pub fn Dual::cos(self : Dual) -> Dual
+pub fn Dual::tan(self : Dual) -> Dual
+pub fn Dual::tanh(self : Dual) -> Dual
+```
+
+Exact trigonometric and hyperbolic tangent dual functions.
+
+```moonbit
+let x = @autodiff.Dual::var_val(0.5)
+let y = x.tanh() + x.pow_const(2.0).scale(3.0)
+```
+
+---
+
+### Forward-Mode Drivers, Hessians & Sparse / Matrix-Free AD
+
+#### `forward_diff`
+
+```moonbit
+pub fn forward_diff(f : (Dual) -> Dual, x : Double) -> (Double, Double)
+```
+
+Computes exact `(f(x), f'(x))` for a scalar function $f : \mathbb{R} \to \mathbb{R}$.
+
+```moonbit
+let (v, dv) = @autodiff.forward_diff(fn(x) { x.exp() * x.cos() }, 0.3)
+```
+
+#### `forward_gradient`
+
+```moonbit
+pub fn forward_gradient(
+  f : (Array[Dual]) -> Dual,
+  x : Array[Double],
+) -> (Double, Array[Double])
+```
+
+Computes exact `(f(x), grad(x))` for $f : \mathbb{R}^n \to \mathbb{R}$ in $n$ forward passes.
+
+```moonbit
+let (val, g) = @autodiff.forward_gradient(
+  fn(v) { v[0] * v[0] + v[1] * v[1] * v[1] },
+  [2.0, 3.0],
+)
+```
+
+#### `forward_jacobian`
+
+```moonbit
+pub fn forward_jacobian(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+) -> (Array[Double], @matrix.Matrix) raise @numeric.NumericError
+```
+
+Computes exact `(f(x), J)` for $f : \mathbb{R}^n \to \mathbb{R}^m$ where `J` is an $m \times n$ `@matrix.Matrix` with $J_{ij} = \partial f_i / \partial x_j$.
+
+```moonbit
+let (fv, jac) = @autodiff.forward_jacobian(
+  fn(v) { [v[0] * v[1], v[0].sin() + v[1]] },
+  [1.0, 2.0],
+)
+```
+
+#### `hessian`
+
+```moonbit
+pub fn hessian(
+  f : (Array[Dual]) -> Dual,
+  x : Array[Double],
+  rel_step? : Double = @numeric.SQRT_EPS,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Computes the symmetric $n \times n$ Hessian matrix $H_{ij} = \partial^2 f / (\partial x_i \partial x_j)$ via central finite differences of the exact forward-mode gradient, exploiting symmetry ($i \ge j$) and adaptive per-coordinate step size $\text{rel\_step} \cdot \max(1, \lvert x_j \rvert)$.
+
+```moonbit
+let h = @autodiff.hessian(
+  fn(v) { v[0].pow_const(3.0) + v[0] * v[1] * v[1] },
+  [1.0, 2.0],
+)
+```
+
+#### `jvp`
+
+```moonbit
+pub fn jvp(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+  v : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Computes the forward-mode Jacobian-vector product `(f(x), J(x) * v)` in a **single** evaluation of `f` without forming `J`.
+
+- **Raises:** `@numeric.InvalidDimension` if `x.length() != v.length()`.
+
+```moonbit
+let (y, jv) = @autodiff.jvp(
+  fn(u) { [u[0] * u[1], u[1].exp()] },
+  [2.0, 0.5],
+  [1.0, -1.0],
+)
+```
+
+#### `vjp`
+
+```moonbit
+pub fn vjp(
+  f : (Tape, Array[Var]) -> Array[Var],
+  x : Array[Double],
+  w : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Computes the reverse-mode vector-Jacobian product `(f(x), w^T * J(x))` in a **single** reverse sweep by forming the scalar inner product $\sum_i w_i f_i(x)$ and calling `Tape::backward`.
+
+- **Raises:** `@numeric.InvalidDimension` if `w.length()` does not match the output length of `f`.
+
+```moonbit
+let (y, wtj) = @autodiff.vjp(
+  fn(t, u) { [t.mul(u[0], u[1]), t.exp(u[1])] },
+  [2.0, 0.5],
+  [1.0, 3.0],
+)
+```
+
+#### `graph_color_columns`
+
+```moonbit
+pub fn graph_color_columns(
+  n_cols : Int,
+  row_pattern : Array[Array[Int]],
+) -> (Int, Array[Int]) raise @numeric.NumericError
+```
+
+Performs greedy distance-2 column graph coloring (Curtis–Powell–Reid) given `n_cols` and `row_pattern[r]` listing the nonzero column indices in row `r`. Two columns conflict if they appear in the same row. Returns `(n_colors, colors)` where `colors[j]` lies in `0 .. n_colors - 1`.
+
+- **Raises:** `@numeric.InvalidInput` if `n_cols < 0`; `@numeric.OutOfRange` if any column index is outside `[0, n_cols)`.
+
+#### `sparse_jacobian`
+
+```moonbit
+pub fn sparse_jacobian(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+  row_pattern : Array[Array[Int]],
+) -> (Array[Double], @sparse.CsrMatrix) raise @numeric.NumericError
+```
+
+Computes the exact sparse Jacobian `J(x)` as a `@sparse.CsrMatrix` using compressed forward-mode AD over the distance-2 column coloring of `row_pattern`. Duplicate column entries per row are automatically deduplicated. Evaluates `f` only `n_colors` times instead of `x.length()` times.
+
+- **Raises:** `@numeric.InvalidDimension` if `row_pattern` or `x` is empty, or `f` returns a length different from `row_pattern.length()`; `@numeric.OutOfRange` if any column index is out of bounds.
+
+```moonbit
+// Tridiagonal Jacobian of size 100 x 100 evaluated in just 3 forward passes!
+let pattern = Array::makei(4, fn(i) {
+  let row : Array[Int] = []
+  if i > 0 { row.push(i - 1) }
+  row.push(i)
+  if i + 1 < 4 { row.push(i + 1) }
+  row
+})
+let (fval, csr_j) = @autodiff.sparse_jacobian(
+  fn(u) {
+    Array::makei(4, fn(i) {
+      let mut acc = u[i] * u[i]
+      if i > 0 { acc = acc - u[i - 1] }
+      if i + 1 < 4 { acc = acc + u[i + 1] }
+      acc
+    })
+  },
+  [1.0, 2.0, 3.0, 4.0],
+  pattern,
+)
+```
+
+---
+
+### Scalar Reverse-Mode Wengert Tape (`Tape` & `reverse_gradient`)
+
+#### `Tape::new` / `Tape::variable`
+
+```moonbit
+pub fn Tape::new() -> Tape
+pub fn Tape::variable(self : Tape, val : Double) -> Var
+```
+
+Creates an empty scalar tape and registers leaf input variables on it.
+
+#### `Tape` Arithmetic & Elementary Operations
+
+```moonbit
+pub fn Tape::add(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::sub(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::mul(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::div(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::scale(self : Tape, a : Var, c : Double) -> Var
+pub fn Tape::add_const(self : Tape, a : Var, c : Double) -> Var
+pub fn Tape::exp(self : Tape, a : Var) -> Var
+pub fn Tape::ln(self : Tape, a : Var) -> Var
+pub fn Tape::sqrt(self : Tape, a : Var) -> Var
+pub fn Tape::sin(self : Tape, a : Var) -> Var
+pub fn Tape::cos(self : Tape, a : Var) -> Var
+pub fn Tape::pow_const(self : Tape, a : Var, p : Double) -> Var
+```
+
+Each method evaluates the primal scalar operation and appends a node storing local partial derivatives with respect to its parent variable(s).
+
+#### `Tape::backward`
+
+```moonbit
+pub fn Tape::backward(self : Tape, output : Var) -> Array[Double]
+```
+
+Runs a reverse sweep from scalar `output` (seeding $\bar{y}_{\text{output}} = 1.0$) and returns the full adjoint array indexed by `Var.id`.
+
+#### `reverse_gradient`
+
+```moonbit
+pub fn reverse_gradient(
+  f : (Tape, Array[Var]) -> Var,
+  x : Array[Double],
+) -> (Double, Array[Double])
+```
+
+High-level driver that builds a `Tape`, registers all `x[i]` as `Var`s, evaluates `f(tape, vars)`, runs `tape.backward`, and returns `(f(x), grad(x))` in a single reverse pass.
+
+```moonbit
+let (val, grad) = @autodiff.reverse_gradient(
+  fn(t, v) { t.exp(t.add(t.mul(v[0], v[1]), t.sin(v[2]))) },
+  [1.0, 2.0, 0.5],
+)
+```
+
+---
+
+### Reverse-Mode N-D Tensor AD (`TensorVar`, `TensorTape` & Drivers)
+
+#### `TensorVar::val` / `TensorVar::shape`
+
+```moonbit
+pub fn TensorVar::val(self : TensorVar) -> @tensor.Tensor
+pub fn TensorVar::shape(self : TensorVar) -> Array[Int]
+```
+
+Returns the underlying primal `@tensor.Tensor` or a fresh copy of its shape array.
+
+#### `unbroadcast`
+
+```moonbit
+pub fn unbroadcast(
+  grad : @tensor.Tensor,
+  target_shape : Array[Int],
+) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+Reduces a broadcast gradient tensor `grad` back to `target_shape` by summing over prepended leading axes and summing (with `keepdims=true`) over axes where `target_shape[d] == 1` and `grad.shape[d] > 1`. For a 0-D scalar `target_shape = []`, returns a scalar tensor containing `grad.sum()`.
+
+```moonbit
+let g = @tensor.Tensor::ones([4, 3])
+let db = @autodiff.unbroadcast(g, [1, 3]) // shape [1, 3], entries = [4.0, 4.0, 4.0]
+```
+
+#### `TensorTape::new` / `TensorTape::variable` / `TensorTape::const_tensor`
+
+```moonbit
+pub fn TensorTape::new() -> TensorTape
+pub fn TensorTape::variable(self : TensorTape, t : @tensor.Tensor) -> TensorVar
+pub fn TensorTape::const_tensor(self : TensorTape, t : @tensor.Tensor) -> TensorVar
+```
+
+Creates a new `TensorTape` and registers either a differentiable leaf (`requires_grad = true`) or a non-differentiable constant (`requires_grad = false`, skipped during backpropagation and assigned a zero gradient tensor).
+
+#### `TensorTape::backward` / `TensorTape::grad`
+
+```moonbit
+pub fn TensorTape::backward(
+  self : TensorTape,
+  loss : TensorVar,
+) -> Array[@tensor.Tensor] raise @numeric.NumericError
+
+pub fn TensorTape::grad(
+  grads : Array[@tensor.Tensor],
+  v : TensorVar,
+) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+`TensorTape::backward` runs exact reverse-mode backpropagation from a scalar `loss` (`loss.value.size() == 1`), returning an array of gradient tensors (one per tape node, filled with zero tensors for unreached or non-differentiable nodes). `TensorTape::grad(grads, v)` safely extracts `grads[v.id]`.
+
+- **Raises:** `@numeric.BoundsError` if `loss.id` or `v.id` is out of bounds; `@numeric.InvalidDimension` if `loss.value.size() != 1`.
+
+#### `tensor_value_and_grad`
+
+```moonbit
+pub fn tensor_value_and_grad(
+  f : (TensorTape, Array[TensorVar]) -> TensorVar raise @numeric.NumericError,
+  inputs : Array[@tensor.Tensor],
+) -> (Double, Array[@tensor.Tensor]) raise @numeric.NumericError
+```
+
+Convenience wrapper that creates a `TensorTape`, registers every tensor in `inputs` via `tape.variable`, evaluates scalar objective `f(tape, vars)`, executes `tape.backward(loss)`, and returns `(loss_scalar, input_grads)`.
+
+- **Raises:** `@numeric.InvalidDimension` if the returned `loss` does not have `size() == 1`, or propagates any `@numeric.NumericError` from `f`.
+
+---
+
+### `TensorTape` Operations Reference
+
+#### Arithmetic, Matrix Multiplication & Shape Operations
+
+```moonbit
+pub fn TensorTape::add(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sub(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mul(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::div(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::neg(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::scale(self : TensorTape, a : TensorVar, c : Double) -> TensorVar
+pub fn TensorTape::matmul(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::transpose(self : TensorTape, a : TensorVar, axes? : Array[Int]) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::reshape(self : TensorTape, a : TensorVar, new_shape : Array[Int]) -> TensorVar raise @numeric.NumericError
+```
+
+- `add`, `sub`, `mul`, `div` support full NumPy-style broadcasting with automatic `unbroadcast` gradient reduction.
+- `matmul` supports 1D dot products, 2D matrix multiplication, and batched N-D matrix multiplication with broadcast batch dimensions.
+- `transpose` reverses axes when `axes` is omitted and records the inverse permutation for exact backward routing.
+- `reshape` validates total element count and reshapes the gradient back to the input's original shape.
+
+#### Reductions
+
+```moonbit
+pub fn TensorTape::sum(self : TensorTape, a : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sum_axis(self : TensorTape, a : TensorVar, axis : Int, keepdims? : Bool = false) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean(self : TensorTape, a : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean_axis(self : TensorTape, a : TensorVar, axis : Int, keepdims? : Bool = false) -> TensorVar raise @numeric.NumericError
+```
+
+All-element reductions (`sum`, `mean`) return a 0-D scalar `TensorVar` (shape `[]`), ready to be passed directly to `TensorTape::backward`. Axis reductions support `keepdims` and broadcast gradients back along `axis`.
+
+#### Elementwise Mathematical Functions
+
+```moonbit
+pub fn TensorTape::exp(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::ln(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::sqrt(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::pow_const(self : TensorTape, a : TensorVar, p : Double) -> TensorVar
+pub fn TensorTape::sin(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::cos(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::tanh(self : TensorTape, a : TensorVar) -> TensorVar
+```
+
+Exact elementwise forward and VJP rules for exponential, logarithm, square root, constant power ($x^p$), sine, cosine, and hyperbolic tangent.
+
+#### Neural Network Activations & Normalization
+
+```moonbit
+pub fn TensorTape::relu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::leaky_relu(self : TensorTape, a : TensorVar, alpha? : Double = 0.01) -> TensorVar
+pub fn TensorTape::sigmoid(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::softplus(self : TensorTape, a : TensorVar, beta? : Double = 1.0) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::gelu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::silu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::softmax(self : TensorTape, a : TensorVar, axis : Int) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::log_softmax(self : TensorTape, a : TensorVar, axis : Int) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::layer_norm(self : TensorTape, a : TensorVar, axis : Int, eps? : Double = 1.0e-5) -> TensorVar raise @numeric.NumericError
+```
+
+- `gelu` uses the exact Gaussian CDF $\Phi(x)$ and exact derivative $\Phi(x) + x\phi(x)$.
+- `silu` ($x\sigma(x)$) uses the exact derivative $\sigma(x)(1 + x(1 - \sigma(x)))$.
+- `softmax` and `log_softmax` implement numerically stable VJPs along any valid `axis`: $y \odot (g - \langle g, y \rangle)$ and $g - e^y \sum g$, respectively.
+- `layer_norm` differentiates through both the mean and variance statistics along `axis` with stability constant `eps`.
+
+#### Convolutions & Spatial Pooling
+
+```moonbit
+pub fn TensorTape::conv1d(
+  self : TensorTape,
+  input : TensorVar,
+  weight : TensorVar,
+  bias? : TensorVar,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::conv2d(
+  self : TensorTape,
+  input : TensorVar,
+  weight : TensorVar,
+  bias? : TensorVar,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::max_pool2d(
+  self : TensorTape,
+  input : TensorVar,
+  kernel_size : Int,
+  stride? : Int,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::avg_pool2d(
+  self : TensorTape,
+  input : TensorVar,
+  kernel_size : Int,
+  stride? : Int,
+) -> TensorVar raise @numeric.NumericError
+```
+
+- `conv1d`: NCHW-like `[N, C_in, L]` input, `[C_out, C_in, K]` weight, optional `[C_out]` bias; backward computes exact `d_input`, `d_weight`, and `d_bias` (skipping any operand with `requires_grad = false`).
+- `conv2d`: `[N, C_in, H, W]` input, `[C_out, C_in, K_h, K_w]` weight, optional `[C_out]` bias; backward uses im2col/col2im + `@matrix.dgemm_raw`.
+- `max_pool2d` & `avg_pool2d`: `[N, C, H, W]` input; `stride` defaults to `kernel_size` when omitted. `max_pool2d` caches argmax indices during the forward pass to scatter gradients directly to winning positions.
+
+#### Loss Functions
+
+```moonbit
+pub fn TensorTape::mse_loss(
+  self : TensorTape,
+  pred : TensorVar,
+  target : TensorVar,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::huber_loss(
+  self : TensorTape,
+  pred : TensorVar,
+  target : TensorVar,
+  delta? : Double = 1.0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::cross_entropy_loss(
+  self : TensorTape,
+  logits : TensorVar,
+  targets : Array[Int],
+) -> TensorVar raise @numeric.NumericError
+```
+
+All loss methods return a 0-D scalar `TensorVar` (shape `[]`):
+- `mse_loss`: Mean squared error $\frac{1}{N}\sum (p_i - t_i)^2$, differentiable with respect to both `pred` and `target`.
+- `huber_loss`: Smooth L1/L2 transition at threshold `delta > 0`, differentiable with respect to both `pred` and `target`.
+- `cross_entropy_loss`: Numerically stable fused log-softmax negative log-likelihood on `[batch, n_classes]` `logits` and integer class indices `targets`, with fused VJP $\frac{1}{B}(\operatorname{softmax}(\text{logits}) - \mathbf{1}_{\text{target}})$.
+
+```moonbit
+// Full CNN + Cross-Entropy gradient computation
+let tape = @autodiff.TensorTape::new()
+let img = tape.const_tensor(@tensor.Tensor::ones([2, 1, 6, 6]))
+let w = tape.variable(@tensor.Tensor::full([3, 1, 3, 3], 0.1))
+let b = tape.variable(@tensor.Tensor::zeros([3]))
+let feat = tape.relu(tape.conv2d(img, w, bias=b, stride=1, padding=1))
+let pooled = tape.avg_pool2d(feat, 2)
+let logits = tape.mean_axis(tape.reshape(pooled, [2, 3, 9]), 2)
+let loss = tape.cross_entropy_loss(logits, [0, 2])
+let grads = tape.backward(loss)
+let dw = @autodiff.TensorTape::grad(grads, w)
+let db = @autodiff.TensorTape::grad(grads, b)
+```

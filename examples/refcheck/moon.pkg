@@ -16,6 +16,8 @@ import {
   "ks250206/moonScienceCore/graph",
   "ks250206/moonScienceCore/tensor",
   "ks250206/moonScienceCore/io",
+  "ks250206/moonScienceCore/spatial",
+  "ks250206/moonScienceCore/control",
   "moonbitlang/core/math",
 }
 

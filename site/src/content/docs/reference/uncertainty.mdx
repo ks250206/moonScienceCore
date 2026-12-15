@@ -1,44 +1,341 @@
 ---
-title: uncertainty — Error Propagation, MC & Sobol Sensitivity
-description: API reference for ks250206/moonScienceCore/uncertainty covering UFloat analytical propagation, correlated covariance propagation, Monte Carlo, bootstrap, and Sobol global sensitivity analysis.
+title: uncertainty — Error Propagation, Monte Carlo, Bootstrap & Sobol Sensitivity
+description: Complete API reference for ks250206/moonScienceCore/uncertainty covering analytical first-order error propagation (UFloat), correlated multivariate covariance propagation, Monte Carlo uncertainty propagation, non-parametric bootstrap, and variance-based Sobol global sensitivity analysis.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/uncertainty`
 
-The `uncertainty` package quantifies measurement and model uncertainty via analytical first-order propagation (`UFloat` and correlated covariance $\sigma_f^2 = \nabla f^T \Sigma \nabla f$), Monte Carlo propagation, non-parametric bootstrap, and variance-based **Sobol global sensitivity analysis** ($S_i$ and $S_{T_i}$).
+The `uncertainty` package implements end-to-end **Uncertainty Quantification (UQ)** and **Global Sensitivity Analysis (GSA)** for scientific modeling and experimental data reduction. It provides `UFloat` for first-order analytical error propagation with overloaded arithmetic operators (`+`, `-`, `*`, `/`, unary `-`), correlated multivariate error propagation (`grad^T Cov grad`), nonlinear Monte Carlo propagation, non-parametric bootstrap confidence intervals for arbitrary statistics, and Saltelli / Jansen variance-based **Sobol sensitivity indices** ($S_i$ and $S_{Ti}$).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, deterministic with explicit seeds) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Notes
+
+- **Independent First-Order Propagation (`UFloat`)**: Given independent quantities $x \pm \sigma_x$ and $y \pm \sigma_y$, binary operations propagate uncertainty in quadrature via `@math.hypot` for overflow/underflow safety:
+  $$\sigma_{x \pm y} = \sqrt{\sigma_x^2 + \sigma_y^2}, \qquad \sigma_{xy} = \sqrt{(y\sigma_x)^2 + (x\sigma_y)^2}, \qquad \sigma_{x/y} = \sqrt{\left(\frac{\sigma_x}{y}\right)^2 + \left(\frac{x\sigma_y}{y^2}\right)^2}$$
+  Unary smooth functions propagate via $\sigma_{g(x)} = \lvert g'(x) \rvert \sigma_x$.
+- **Correlated Propagation (`propagate_correlated`)**: Evaluates the numerical gradient $\mathbf{g} = \nabla f(\boldsymbol{\mu})$ via `@numeric.numerical_gradient` and computes:
+  $$\operatorname{Var}(f(\mathbf{X})) \approx \mathbf{g}^\top \Sigma \mathbf{g}, \qquad \sigma_f = \sqrt{\max(0, \mathbf{g}^\top \Sigma \mathbf{g})}$$
+- **Monte Carlo & Bootstrap (`UncertaintySummary`)**: Summarizes empirical output draws using `@stats.mean`, `@stats.std_dev`, `@stats.median`, and the empirical 95% confidence interval (`[2.5%, 97.5%]` quantiles via `@stats.quantile`).
+- **Sobol Global Sensitivity (`sobol_sensitivity`)**: Draws two independent Latin Hypercube matrices $A, B \in [0, 1)^{N \times d}$ scaled to `[lower, upper]` and forms mixed matrices $A_B^{(j)}$ (column $j$ from $B$, all others from $A$). Estimates first-order ($S_j$) and total-effect ($S_{Tj}$) indices with $N(d+2)$ model evaluations using the Saltelli and Jansen estimators:
+  $$S_j = \frac{\frac{1}{N}\sum_{i=1}^{N} f(B_i)\bigl(f(A_{B,i}^{(j)}) - f(A_i)\bigr)}{\operatorname{Var}(Y)}, \qquad S_{Tj} = \frac{\frac{1}{2N}\sum_{i=1}^{N} \bigl(f(A_i) - f(A_{B,i}^{(j)})\bigr)^2}{\operatorname{Var}(Y)}$$
 
 ## Quick Start
 
 ```moonbit
-fn uncertainty_example() -> Unit raise @numeric.NumericError {
-  let r = @uncertainty.UFloat::new(10.0, 0.1) / @uncertainty.UFloat::new(2.0, 0.05)
+fn uncertainty_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. Analytical first-order propagation (independent variables)
+  let voltage = @uncertainty.UFloat::new(12.0, 0.1)
+  let resistance = @uncertainty.UFloat::new(4.0, 0.05)
+  let power = voltage.pow(2.0) / resistance
+  println("Power = \{power.nominal} +/- \{power.std_dev} W")
+
+  // 2. Correlated multivariate propagation
+  let cov = @matrix.Matrix::from_rows([[0.04, 0.015], [0.015, 0.09]])
+  let corr = @uncertainty.propagate_correlated(
+    fn(x) { x[0] * x[1] },
+    [2.0, 3.0],
+    cov,
+  )
+  println("Correlated product = \{corr.nominal} +/- \{corr.std_dev}")
+
+  // 3. Nonlinear Monte Carlo propagation
   let mc = @uncertainty.monte_carlo_propagate(
-    fn(p) { p[0] / p[1] },
-    [10.0, 2.0],
+    fn(x) { @math.exp(x[0]) / (1.0 + x[1] * x[1]) },
+    [1.0, 0.5],
     [0.1, 0.05],
-    n_samples=3000,
+    n_samples=4000,
   )
-  let sob = @uncertainty.sobol_sensitivity(
-    fn(p) { 3.0 * p[0] + p[1] },
-    [0.0, 0.0],
-    [1.0, 1.0],
+  println("MC mean = \{mc.mean}, 95% CI = [\{mc.ci_low}, \{mc.ci_high}]")
+
+  // 4. Sobol global sensitivity indices (Ishigami-like model)
+  let sens = @uncertainty.sobol_sensitivity(
+    fn(x) { @math.sin(x[0]) + 7.0 * @math.sin(x[1]) * @math.sin(x[1]) + 0.1 * x[2] * x[2] * x[2] * x[2] * @math.sin(x[0]) },
+    [-@numeric.PI, -@numeric.PI, -@numeric.PI],
+    [@numeric.PI, @numeric.PI, @numeric.PI],
+    n_base=512,
   )
-  println("R = \{r.nominal} +/- \{r.std_dev} (MC std = \{mc.std_dev}), S_0 = \{sob.first_order[0]}")
+  println("S1 = \{sens.first_order}, ST = \{sens.total_order}")
 }
 ```
 
-## Reference
+---
 
-| Symbol | Description |
-| --- | --- |
-| `UFloat { nominal, std_dev }` | Independent Gaussian error propagation supporting `Add`/`Sub`/`Mul`/`Div`/`Neg`, `pow`, `sqrt`, `exp`, `ln`. |
-| `propagate_correlated(f, means, cov)` | Correlated multivariate linear propagation $\operatorname{Var}(f) = \nabla f^T \Sigma \nabla f$. |
-| `monte_carlo_propagate(f, means, stds, n_samples?, seed?)` | Monte Carlo distribution returning `UncertaintySummary { mean, std_dev, median, ci_low, ci_high }`. |
-| `bootstrap_statistic(data, stat_fn, n_resamples?, seed?)` | Non-parametric bootstrap distribution of arbitrary scalar statistics. |
-| `sobol_sensitivity(f, lower, upper, n_base?, seed?)` | Saltelli/Jansen first-order (`first_order`) and total-effect (`total_order`) Sobol sensitivity indices. |
+## Constants & Errors
+
+This package defines no public constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Cause in `uncertainty` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Covariance matrix `cov` in `propagate_correlated` is not $n \times n$ where $n = \text{means.length()}$. |
+| `@numeric.InvalidInput(String)` | Mismatched array lengths (`means` vs `stds`, or `lower` vs `upper`), empty input dimension `d == 0`, `n_samples < 10`, `n_resamples < 10`, `data.length() < 2`, or `n_base < 16`. |
+
+---
+
+## Traits
+
+`UFloat` implements MoonBit's standard arithmetic operator traits for first-order independent Gaussian error propagation:
+
+| Trait | Operator | Nominal | Propagated 1-$\sigma$ Uncertainty |
+| :--- | :---: | :--- | :--- |
+| `Add` | `a + b` | $a + b$ | $\sqrt{\sigma_a^2 + \sigma_b^2}$ |
+| `Sub` | `a - b` | $a - b$ | $\sqrt{\sigma_a^2 + \sigma_b^2}$ |
+| `Neg` | `-a` | $-a$ | $\sigma_a$ |
+| `Mul` | `a * b` | $ab$ | $\sqrt{(b\sigma_a)^2 + (a\sigma_b)^2}$ |
+| `Div` | `a / b` | $a / b$ | $\sqrt{(\sigma_a / b)^2 + (a\sigma_b / b^2)^2}$ |
+
+<Aside type="caution">
+Operator traits on `UFloat` assume operands are **statistically independent**. If the same `UFloat` variable appears multiple times in an expression (e.g., `x * x` instead of `x.pow(2.0)`), use unary methods (`pow`, `sqrt`, `exp`, `ln`), `propagate_correlated`, or `monte_carlo_propagate` to avoid under- or over-estimating correlations.
+</Aside>
+
+---
+
+## Complete Types Reference
+
+### `UFloat`
+
+Scalar measurement value paired with its 1-$\sigma$ standard uncertainty ($\text{nominal} \pm \text{std\_dev}$).
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct UFloat {
+  nominal : Double
+  std_dev : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `nominal` | `Double` | Central / nominal estimate $\hat{x}$. |
+| `std_dev` | `Double` | 1-$\sigma$ standard uncertainty $\sigma_x \ge 0$. |
+
+### `UncertaintySummary`
+
+Empirical summary statistics returned by Monte Carlo uncertainty propagation and non-parametric bootstrapping.
+
+```moonbit
+#derive(Debug)
+pub struct UncertaintySummary {
+  mean : Double
+  std_dev : Double
+  median : Double
+  ci_low : Double
+  ci_high : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `mean` | `Double` | Sample mean of the empirical distribution. |
+| `std_dev` | `Double` | Sample standard deviation (1-$\sigma$). |
+| `median` | `Double` | Empirical 50th percentile. |
+| `ci_low` | `Double` | Lower bound of the empirical 95% confidence interval (2.5th percentile). |
+| `ci_high` | `Double` | Upper bound of the empirical 95% confidence interval (97.5th percentile). |
+
+### `SobolIndices`
+
+Variance-based first-order and total-effect global sensitivity indices returned by `sobol_sensitivity`.
+
+```moonbit
+#derive(Debug)
+pub struct SobolIndices {
+  first_order : Array[Double]
+  total_order : Array[Double]
+  output_variance : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `first_order` | `Array[Double]` | First-order (main-effect) Sobol indices $S_i$ measuring the fraction of output variance explained by input $i$ alone. |
+| `total_order` | `Array[Double]` | Total-effect Sobol indices $S_{Ti}$ measuring the total contribution of input $i$ including all higher-order interactions. |
+| `output_variance` | `Double` | Total population variance $\operatorname{Var}(Y)$ estimated across the combined base samples $A \cup B$. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### `UFloat` Constructors & Elementary Functions
+
+#### `UFloat::new`
+
+```moonbit
+pub fn UFloat::new(nominal : Double, std_dev : Double) -> UFloat
+```
+
+Constructs a `UFloat` with uncertainty normalized to `std_dev.abs()`.
+
+```moonbit
+let mass = @uncertainty.UFloat::new(1.25, 0.02)
+```
+
+#### `UFloat::exact`
+
+```moonbit
+pub fn UFloat::exact(nominal : Double) -> UFloat
+```
+
+Constructs an exact constant with zero uncertainty (`std_dev = 0.0`).
+
+```moonbit
+let half = @uncertainty.UFloat::exact(0.5)
+```
+
+#### `UFloat::pow`
+
+```moonbit
+pub fn UFloat::pow(self : UFloat, p : Double) -> UFloat
+```
+
+Computes $x^p$ with first-order propagated uncertainty $\lvert p \, x^{p-1} \sigma_x \rvert$.
+
+```moonbit
+let area = @uncertainty.UFloat::new(3.0, 0.1).pow(2.0) // 9.0 +/- 0.6
+```
+
+#### `UFloat::sqrt`
+
+```moonbit
+pub fn UFloat::sqrt(self : UFloat) -> UFloat
+```
+
+Computes $\sqrt{x}$ with propagated uncertainty $\sigma_x / (2\sqrt{x})$.
+
+```moonbit
+let root = @uncertainty.UFloat::new(16.0, 0.4).sqrt() // 4.0 +/- 0.05
+```
+
+#### `UFloat::exp`
+
+```moonbit
+pub fn UFloat::exp(self : UFloat) -> UFloat
+```
+
+Computes $e^x$ with propagated uncertainty $\lvert e^x \sigma_x \rvert$.
+
+```moonbit
+let growth = @uncertainty.UFloat::new(1.0, 0.05).exp()
+```
+
+#### `UFloat::ln`
+
+```moonbit
+pub fn UFloat::ln(self : UFloat) -> UFloat
+```
+
+Computes $\ln(x)$ with propagated uncertainty $\lvert \sigma_x / x \rvert$.
+
+```moonbit
+let log_val = @uncertainty.UFloat::new(10.0, 0.2).ln()
+```
+
+---
+
+### Multivariate Propagation, Resampling & Global Sensitivity
+
+#### `propagate_correlated`
+
+```moonbit
+pub fn propagate_correlated(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  cov : @matrix.Matrix,
+) -> UFloat raise @numeric.NumericError
+```
+
+Performs first-order correlated multivariate error propagation for a scalar function `f` evaluated at `means` with covariance matrix `cov` ($n \times n$), computing $\text{nominal} = f(\boldsymbol{\mu})$ and $\sigma_f = \sqrt{\max(0, \nabla f^\top \Sigma \nabla f)}$ using numerical gradients.
+
+- **Raises:** `@numeric.InvalidDimension` if `cov` is not $n \times n$.
+
+```moonbit
+let cov = @matrix.Matrix::from_rows([[0.1, -0.04], [-0.04, 0.2]])
+let res = @uncertainty.propagate_correlated(fn(x) { x[0] + 2.0 * x[1] }, [5.0, 3.0], cov)
+```
+
+#### `monte_carlo_propagate`
+
+```moonbit
+pub fn monte_carlo_propagate(
+  f : (Array[Double]) -> Double,
+  means : Array[Double],
+  stds : Array[Double],
+  n_samples? : Int = 2000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError
+```
+
+Propagates uncertainty through a potentially strongly nonlinear function `f` by drawing `n_samples` independent Gaussian input vectors $X_i \sim \mathcal{N}(\text{means}[i], \text{stds}[i]^2)$ with deterministic seed `seed` and summarizing the output distribution.
+
+- **Raises:** `@numeric.InvalidInput` if `means.length() != stds.length()` or `n_samples < 10`.
+
+```moonbit
+let summary = @uncertainty.monte_carlo_propagate(
+  fn(x) { x[0] * x[0] + @math.sin(x[1]) },
+  [2.0, 0.5],
+  [0.2, 0.1],
+  n_samples=5000,
+  seed=7UL,
+)
+```
+
+#### `bootstrap_statistic`
+
+```moonbit
+pub fn bootstrap_statistic(
+  data : Array[Double],
+  stat_fn : (Array[Double]) -> Double,
+  n_resamples? : Int = 1000,
+  seed? : UInt64 = 42UL,
+) -> UncertaintySummary raise @numeric.NumericError
+```
+
+Estimates the sampling distribution and 95% percentile bootstrap confidence interval of any scalar statistic `stat_fn` by resampling `data` with replacement `n_resamples` times.
+
+- **Raises:** `@numeric.InvalidInput` if `data.length() < 2` or `n_resamples < 10`.
+
+```moonbit
+let boot = @uncertainty.bootstrap_statistic(
+  [1.2, 1.5, 1.4, 1.9, 1.3, 1.7],
+  fn(xs) {
+    let mut s = 0.0
+    for v in xs { s += v }
+    s / xs.length().to_double()
+  },
+  n_resamples=2000,
+)
+```
+
+#### `sobol_sensitivity`
+
+```moonbit
+pub fn sobol_sensitivity(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  n_base? : Int = 512,
+  seed? : UInt64 = 42UL,
+) -> SobolIndices raise @numeric.NumericError
+```
+
+Computes variance-based first-order ($S_i$) and total-effect ($S_{Ti}$) Sobol global sensitivity indices for `f` over the hyper-rectangle $\prod_j [\text{lower}[j], \text{upper}[j]]$ using Latin Hypercube base designs of size `n_base` and the Saltelli / Jansen estimators (requiring $n_{\text{base}} (d + 2)$ evaluations of `f`). If the estimated output variance is $\le 10^{-30}$, returns zero vectors and `output_variance = 0.0`.
+
+- **Raises:** `@numeric.InvalidInput` if `lower` is empty, `lower.length() != upper.length()`, or `n_base < 16`.
+
+```moonbit
+let indices = @uncertainty.sobol_sensitivity(
+  fn(x) { 3.0 * x[0] + 0.5 * x[1] + 2.0 * x[0] * x[1] },
+  [0.0, 0.0],
+  [1.0, 1.0],
+  n_base=512,
+  seed=99UL,
+)
+```

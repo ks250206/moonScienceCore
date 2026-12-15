@@ -1,34 +1,375 @@
 ---
-title: integrate — Simpson・Gauss-Legendre・適応型 Gauss-Kronrod 数値積分
-description: ks250206/moonScienceCore/integrate の API リファレンス。複合 Simpson 則、任意次数 Gauss-Legendre 求積、適応型 15 点 Gauss-Kronrod（G7-K15）quad、および 2 次元二重積分 dblquad。
+title: integrate — 適応 Gauss-Kronrod・Gauss 型・スペクトル・Lebedev 球面積分
+description: ks250206/moonScienceCore/integrate パッケージの完全 API リファレンス。適応型 15 点 Gauss-Kronrod（QUADPACK G7-K15）、合成 Simpson 則、任意次数 Gauss-Legendre、一般化 Gauss-Laguerre、Gauss-Hermite、Clenshaw-Curtis スペクトル求積、2 次元テンソル積分、および単位球面 S^2 上の Lebedev 球面求積法。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/integrate`
 
-`integrate` パッケージは高精度および適応型の数値積分アルゴリズムを提供します。離散サンプルや解析関数向けの複合 Simpson 則、任意次数の Gauss–Legendre 分点・重み、QUADPACK の中核である適応型 15 点 Gauss–Kronrod 求積（`quad` / G7–K15）、および 2 次元テンソル積求積（`dblquad`）を備えています。
+`ks250206/moonScienceCore/integrate` は、汎用 1 次元適応積分、離散サンプル向け合成 Simpson 則、有限・半無限・全無限区間上の古典 Gauss 求積法、Chebyshev 極値点を用いる Clenshaw–Curtis スペクトル求積、2 次元テンソル積求積、さらに DFT 交換相関グリッドや球面調和射影・放射輸送で標準的に使われる単位球面 $S^2$ 上の正八面体対称 Lebedev 球面求積法を純粋 MoonBit で提供します。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム
+
+- **適応 Gauss–Kronrod（`quad`）:** 各小区間で埋め込み型の 7 点 Gauss 則と 15 点 Kronrod 則（`G7-K15`、23 次多項式まで厳密）を評価し、局所誤差推定 $|K_{15} - G_7|$ を最大ヒープで管理します。誤差最大の区間を反復的に二分割し、$\sum e_i \le \max(\text{epsabs}, \text{epsrel} \cdot |I|)$ を満たすまで精密化します。
+- **Gauss–Legendre（`gauss_legendre*`, `dblquad`）:** 漸近初期値と Newton–Raphson 反復で $P_n(x)$ の零点を $10^{-15}$ 精度まで求め、$n \in \{12, 16, 32\}$ はキャッシュ済みテーブルを使用します（$2n - 1$ 次以下の多項式に厳密）。
+- **Golub–Welsch 法による Gauss 型求積（`gauss_laguerre*`, `gauss_hermite*`）:** 直交多項式の三項漸化式から対称三重対角 Jacobi 行列を構成し、`@linalg.eigh` で対角化して節点と重みを算出します。
+  - 一般化 Gauss–Laguerre（$\alpha > -1$）: $\int_0^\infty x^\alpha e^{-x} f(x)\,dx \approx \sum_{i=0}^{n-1} w_i f(x_i)$（0 次モーメント $\mu_0 = \Gamma(\alpha + 1)$）。
+  - Gauss–Hermite: $\int_{-\infty}^{\infty} e^{-x^2} f(x)\,dx \approx \sum_{i=0}^{n-1} w_i f(x_i)$（$\mu_0 = \sqrt{\pi}$、節点の厳密反対称性と重みの対称性を強制）。
+- **Clenshaw–Curtis（`clenshaw_curtis*`）:** Chebyshev 極値節点 $x_k = -\cos\!\left(\frac{k\pi}{n-1}\right) \in [-1, 1]$ と余弦級数重みを用い、滑らかな関数に対して Gauss 求積に迫るスペクトル収束を示します。
+- **Lebedev 球面求積（`lebedev_grid`, `integrate_sphere_lebedev`）:** 単位球面 $S^2$ 上の正八面体対称軌道（$A_1, A_2, A_3, B, C, D$）から 11 種類の標準点数（`6`〜`194`、最大球面調和次数 $L = 23$ まで厳密）を生成します。重み総和は $4\pi$ に正規化されており、次式で立体角積分を評価できます。
+  $$
+  \int_{S^2} f(\hat{\mathbf{r}})\,d\Omega \approx \sum_{i} w_i \, f(x_i, y_i, z_i)
+  $$
 
 ## クイックスタート
 
 ```moonbit
-fn integrate_example() -> Unit raise @numeric.NumericError {
-  // 適応型 Gauss-Kronrod は端点の弱い特異性にも対応
-  let q = @integrate.quad(fn(x) { x.sqrt() }, 0.0, 1.0, epsabs=1.0e-10)
-  let q2 = @integrate.dblquad(fn(x, y) { x * y * y }, 0.0, 1.0, 0.0, 2.0)
-  println("int sqrt(x) = \{q.value} (err <= \{q.abs_error}), dblquad = \{q2}")
+fn integrate_demo() -> Unit raise @numeric.NumericError {
+  // 1. 鋭いピークを持つ関数の適応 G7-K15 積分
+  let res = @integrate.quad(
+    fn(x) { 1.0 / (1.0 + 100.0 * (x - 0.3) * (x - 0.3)) },
+    0.0,
+    1.0,
+    epsabs=1.0e-11,
+    epsrel=1.0e-11,
+  )
+
+  // 2. 一般化 Gauss-Laguerre: int_0^inf x^0.5 * exp(-x) dx = Gamma(1.5)
+  let glag = @integrate.gauss_laguerre(fn(_x) { 1.0 }, 16, alpha=0.5)
+
+  // 3. Gauss-Hermite: int_{-inf}^inf exp(-x^2) * x^2 dx = sqrt(pi) / 2
+  let gherm = @integrate.gauss_hermite(fn(x) { x * x }, 8)
+
+  // 4. 単位球面 S^2 上の Lebedev 球面積分
+  let sph = @integrate.integrate_sphere_lebedev(
+    fn(x, y, _z) { x * x + y * y * y * y },
+    order=50,
+  )
+
+  println("quad=\{res.value} (err=\{res.abs_error}), glag=\{glag}, gherm=\{gherm}, sph=\{sph}")
 }
 ```
 
-## 関数リファレンス
+---
 
-| 関数 | 説明 |
-| --- | --- |
-| `simpson(y, x)` / `simpson_fn(f, a, b, n)` | 非一様格子にも対応する複合 Simpson 則（配列データ / 解析関数）。 |
-| `gauss_legendre_nodes(n)` / `gauss_legendre(f, a, b, n?)` | 任意次数 $n$ 点 Gauss–Legendre 分点・重みの生成と求積。 |
-| `quad(f, a, b, epsabs?, epsrel?, max_subdivisions?)` | 適応型 15 点 Gauss–Kronrod（G7–K15）求積。`QuadResult { value, abs_error, n_eval, n_subdivisions, converged }` を返却。 |
-| `dblquad(f, ax, bx, ay, by, n?)` | 2 次元テンソル積 Gauss–Legendre 二重積分。 |
+## 定数・エラー型
+
+このパッケージ独自の定数およびエラー型はありません。失敗し得る関数はすべて `@numeric.NumericError` を送出します。
+
+| バリアント | `integrate` での発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `simpson` で `y` と `x` の配列長が不一致。 |
+| `@numeric.InvalidInput(String)` | 不正な次数・分割数（`simpson_fn` の `n_in < 2`、`gauss_legendre*`/`dblquad`/`gauss_laguerre*`/`gauss_hermite*`/`clenshaw_curtis*` の `n < 1`、`lebedev_grid`/`integrate_sphere_lebedev` の未対応 `order`）。 |
+| `@numeric.OutOfRange(String)` | `gauss_laguerre_nodes` / `gauss_laguerre` で `alpha <= -1.0` または非有限。 |
+
+---
+
+## 型リファレンス
+
+### `QuadResult`
+
+適応型 Gauss–Kronrod 積分器 `quad` が返す診断付き結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QuadResult {
+  value : Double
+  abs_error : Double
+  n_eval : Int
+  n_subdivisions : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `value` | `Double` | 定積分 $\int_a^b f(x)\,dx$ の推定値。 |
+| `abs_error` | `Double` | 全小区間の局所誤差推定総和 $\sum_i \lvert K_{15,i} - G_{7,i}\rvert$。 |
+| `n_eval` | `Int` | 被積分関数の総評価回数（`a == b` なら `0`、それ以外は `15 + 30 * (n_subdivisions - 1)`）。 |
+| `n_subdivisions` | `Int` | 終了時のアクティブ小区間数。 |
+| `converged` | `Bool` | `abs_error <= max(epsabs, epsrel * value.abs())` を満たした場合 `true`。 |
+
+### `LebedevPoint`
+
+`lebedev_grid` が返す単位球面 $S^2$ 上の 1 求積点です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LebedevPoint {
+  x : Double
+  y : Double
+  z : Double
+  weight : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x` | `Double` | 単位球面 $S^2$ 上の $x$ 座標（$x^2 + y^2 + z^2 = 1$）。 |
+| `y` | `Double` | 単位球面 $S^2$ 上の $y$ 座標。 |
+| `z` | `Double` | 単位球面 $S^2$ 上の $z$ 座標。 |
+| `weight` | `Double` | $\sum_i w_i = 4\pi$ に正規化された求積重み $w_i$。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### サンプルデータ・合成 Newton–Cotes 則
+
+#### `simpson`
+
+```moonbit
+pub fn simpson(
+  y : Array[Double],
+  x : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+等間隔・非等間隔いずれのグリッド `x` にも対応する離散サンプル `(y, x)` の合成 Simpson 則です。`n < 2` で `0.0`、`n == 2` で台形則、偶数点（奇数区間）では最終区間に 2 次多項式補正を適用します。`y` と `x` の長さ不一致で `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+let x = [0.0, 0.25, 0.5, 0.75, 1.0]
+let y = x.map(fn(t) { t * t * t })
+let area = @integrate.simpson(y, x) // 0.25
+```
+
+#### `simpson_fn`
+
+```moonbit
+pub fn simpson_fn(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n_in : Int,
+) -> Double raise @numeric.NumericError
+```
+
+区間 `[a, b]` 上で関数 `f` を `n_in` 個の小区間（奇数の場合は次の偶数へ切り上げ）で合成 Simpson 積分します。`n_in < 2` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let val = @integrate.simpson_fn(fn(x) { @math.sin(x) }, 0.0, @numeric.PI, 100)
+```
+
+---
+
+### 適応積分・2 次元求積
+
+#### `quad`
+
+```moonbit
+pub fn quad(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  epsabs? : Double = 1.0e-10,
+  epsrel? : Double = 1.0e-10,
+  max_subdivisions? : Int = 200,
+) -> QuadResult
+```
+
+区間 `[a, b]` に対する適応型 15 点 Gauss–Kronrod 求積（`G7-K15`）です。最大ヒープにより推定誤差最大の小区間を反復二分割し、`abs_error <= max(epsabs, epsrel * value.abs())`、`max_subdivisions` 到達、または区間幅の機械精度下限で終了します。エラーを送出せず `QuadResult` を返します。
+
+```moonbit
+let r = @integrate.quad(fn(x) { @math.exp(-x * x) }, 0.0, 2.0, epsabs=1.0e-12, epsrel=1.0e-12)
+```
+
+#### `dblquad`
+
+```moonbit
+pub fn dblquad(
+  f : (Double, Double) -> Double,
+  ax : Double,
+  bx : Double,
+  ay : Double,
+  by : Double,
+  n? : Int = 12,
+) -> Double raise @numeric.NumericError
+```
+
+各軸 `n` 点（既定 `12`、キャッシュ済み）の 2 次元テンソル積 Gauss–Legendre 積分 $\int_{a_x}^{b_x} \int_{a_y}^{b_y} f(x, y)\,dy\,dx$ を計算します。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let vol = @integrate.dblquad(fn(x, y) { x * y }, 0.0, 2.0, 0.0, 3.0, n=12) // 9.0
+```
+
+---
+
+### 古典 Gauss 型・Clenshaw–Curtis 求積法
+
+#### `gauss_legendre_nodes`
+
+```moonbit
+pub fn gauss_legendre_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+`[-1, 1]` 上の `n` 点 Gauss–Legendre 節点と重み `(nodes, weights)` を Legendre 多項式 $P_n(x)$ の Newton 反復により機械精度で計算します（`n = 12, 16, 32` は事前キャッシュ済み）。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let (xs, ws) = @integrate.gauss_legendre_nodes(16)
+```
+
+#### `gauss_legendre`
+
+```moonbit
+pub fn gauss_legendre(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n? : Int = 16,
+) -> Double raise @numeric.NumericError
+```
+
+区間 `[a, b]` 上で `n` 点（既定 `16`）の固定次数 Gauss–Legendre 求積を計算します（$2n - 1$ 次以下の多項式に厳密）。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let area = @integrate.gauss_legendre(fn(x) { @math.cos(x) }, 0.0, @numeric.PI / 2.0, n=16)
+```
+
+#### `gauss_laguerre_nodes`
+
+```moonbit
+pub fn gauss_laguerre_nodes(
+  n : Int,
+  alpha? : Double = 0.0,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+区間 $[0, \infty)$・重み $w(x) = x^\alpha e^{-x}$（$\alpha > -1$、既定 `0.0`）に対する `n` 点一般化 Gauss–Laguerre 節点・重みを Golub–Welsch 法で計算します。`n < 1` で `@numeric.InvalidInput`、`alpha <= -1.0` または非有限で `@numeric.OutOfRange` を送出します。
+
+```moonbit
+let (xs, ws) = @integrate.gauss_laguerre_nodes(10, alpha=1.0)
+```
+
+#### `gauss_laguerre`
+
+```moonbit
+pub fn gauss_laguerre(
+  f : (Double) -> Double,
+  n : Int,
+  alpha? : Double = 0.0,
+) -> Double raise @numeric.NumericError
+```
+
+`n` 点一般化 Gauss–Laguerre 求積で $\int_0^\infty x^\alpha e^{-x} f(x)\,dx$（既定 `alpha = 0.0`）を近似します。`@numeric.InvalidInput` または `@numeric.OutOfRange` を送出し得ます。
+
+```moonbit
+// int_0^inf x^2 * exp(-x) dx = 2! = 2.0
+let val = @integrate.gauss_laguerre(fn(x) { x * x }, 8)
+```
+
+#### `gauss_hermite_nodes`
+
+```moonbit
+pub fn gauss_hermite_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+区間 $(-\infty, \infty)$・重み $w(x) = e^{-x^2}$ に対する `n` 点 Gauss–Hermite 節点・重みを Golub–Welsch 法で計算し、節点の厳密反対称性と重みの対称性を保証します。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let (xs, ws) = @integrate.gauss_hermite_nodes(12)
+```
+
+#### `gauss_hermite`
+
+```moonbit
+pub fn gauss_hermite(
+  f : (Double) -> Double,
+  n : Int,
+) -> Double raise @numeric.NumericError
+```
+
+`n` 点 Gauss–Hermite 求積で $\int_{-\infty}^\infty e^{-x^2} f(x)\,dx$ を近似します。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+// 標準正規分布 N(0, 1) の 4 次モーメント = 3.0
+let m4 = @integrate.gauss_hermite(fn(x) { 4.0 * x * x * x * x }, 6) / @numeric.SQRT_PI
+```
+
+#### `clenshaw_curtis_nodes`
+
+```moonbit
+pub fn clenshaw_curtis_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+`[-1, 1]` 上の `n` 点 Clenshaw–Curtis 節点 $x_k = -\cos\!\left(\frac{k\pi}{n-1}\right)$（`-1.0` から `1.0` の昇順、`n == 1` では `([0.0], [2.0])`）およびスペクトル重みを返します。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let (xs, ws) = @integrate.clenshaw_curtis_nodes(17)
+```
+
+#### `clenshaw_curtis`
+
+```moonbit
+pub fn clenshaw_curtis(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n : Int,
+) -> Double raise @numeric.NumericError
+```
+
+`[a, b]` に線形写像した `n` 点の Chebyshev 極値節点を用いて $\int_a^b f(x)\,dx$ を評価します。`n < 1` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+let area = @integrate.clenshaw_curtis(fn(x) { @math.exp(x) }, 0.0, 1.0, 17)
+```
+
+---
+
+### 単位球面 $S^2$ 上の Lebedev 球面求積法
+
+#### `lebedev_grid`
+
+```moonbit
+pub fn lebedev_grid(
+  order : Int,
+) -> Array[LebedevPoint] raise @numeric.NumericError
+```
+
+重み総和が $4\pi$ となる単位球面 $S^2$ 上の正八面体対称 Lebedev 求積グリッドを返します。対応する点数 `order` と厳密球面調和次数 $L$ は以下のとおりです。
+
+| `order`（点数） | `6` | `14` | `26` | `38` | `50` | `74` | `86` | `110` | `146` | `170` | `194` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 厳密次数 $L$ | 3 | 5 | 7 | 9 | 11 | 13 | 15 | 17 | 19 | 21 | 23 |
+
+未対応の `order` では `@numeric.InvalidInput` を送出します。
+
+<Aside type="note">
+`order = 74` の Lebedev 則では、古典的性質として軌道 $A_3$ の重みがわずかに負になります。非負密度の積分で厳密な正重みが必要な場合は `50`, `86`, `110`, `146`, `170`, `194` を選択してください。
+</Aside>
+
+```moonbit
+let grid = @integrate.lebedev_grid(110)
+```
+
+#### `integrate_sphere_lebedev`
+
+```moonbit
+pub fn integrate_sphere_lebedev(
+  f : (Double, Double, Double) -> Double,
+  order? : Int = 110,
+) -> Double raise @numeric.NumericError
+```
+
+指定した点数 `order`（既定 `110`、球面調和次数 $L = 17$ まで厳密）の Lebedev グリッドを用いて、スカラー関数 `f(x, y, z)` を単位球面 $S^2$ 上で積分します。未対応の `order` で `@numeric.InvalidInput` を送出します。
+
+```moonbit
+// int_{S^2} z^2 dOmega = 4*pi / 3
+let val = @integrate.integrate_sphere_lebedev(fn(_x, _y, z) { z * z }, order=50)
+```

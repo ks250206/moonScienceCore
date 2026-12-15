@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "0.2.1")
+  assert_eq(@moonScienceCore.version(), "0.3.0")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),
@@ -124,4 +124,99 @@ test "full-stack Phases 3-6 smoke test across all 26 packages" {
   assert_true(@numeric.approx_eq(@graph.dijkstra(g, 0).distances[2], 4.0, atol=1.0e-12))
   let npy = @io.encode_npy_tensor(t)
   assert_true(@io.decode_npy_tensor(npy).approx_eq(t, rtol=0.0, atol=0.0))
+}
+
+///|
+test "v0.3.0 end-to-end integration: Tensor AD + Adam, DFT Davidson + Anderson, ML + NUTS, Signal + Control LQR" {
+  // 1. Neural Network / Tensor Reverse-mode Autograd + AdamW
+  let x_in = @tensor.Tensor::new([2, 2], [1.0, 2.0, -1.0, 0.5])
+  let y_true = @tensor.Tensor::new([2, 1], [3.0, -1.5])
+  let w_data = [0.0, 0.0]
+  let adam = @optimize.AdamOptimizer::new(2, lr=0.1, weight_decay=0.0)
+  let mut last_loss = 1.0e9
+  for _step = 0; _step < 80; _step = _step + 1 {
+    let w_t = @tensor.Tensor::new([2, 1], w_data)
+    let (loss, grads) = @autodiff.tensor_value_and_grad(
+      (tape, vars) => {
+        let xc = tape.const_tensor(x_in)
+        let yc = tape.const_tensor(y_true)
+        let pred = tape.matmul(xc, vars[0])
+        tape.mse_loss(pred, yc)
+      },
+      [w_t],
+    )
+    last_loss = loss
+    let g_arr = Array::makei(grads[0].data.length(), fn(i) { grads[0].data[i] })
+    adam.step(w_data, g_arr)
+  }
+  assert_true(last_loss < 1.0e-3)
+
+  // 2. DFT / Quantum: Matrix-free Davidson + Anderson mixing + Lebedev + Boys
+  let n_q = 6
+  let diag_h = Array::makei(n_q, fn(i) { (i + 1).to_double() })
+  let h_mv = fn(v : Array[@complex.Complex]) -> Array[@complex.Complex] raise @numeric.NumericError {
+    if v.length() != n_q {
+      raise @numeric.InvalidDimension("h_mv: length mismatch")
+    }
+    Array::makei(n_q, fn(i) {
+      let mut acc = v[i].scale(diag_h[i])
+      if i > 0 {
+        acc = acc + v[i - 1].scale(0.1)
+      }
+      if i + 1 < n_q {
+        acc = acc + v[i + 1].scale(0.1)
+      }
+      acc
+    })
+  }
+  let dav = @sparse.davidson_complex(h_mv, diag_h, n_q, 2, tol=1.0e-9)
+  assert_true(dav.converged)
+  assert_true(dav.eigenvalues[0] < 1.0 && dav.eigenvalues[0] > 0.9)
+  let mix = @roots.anderson_mixing(
+    fn(x) { [0.5 * @math.cos(x[0]) + 0.5, 0.5 * @math.sin(x[1]) + 0.5] },
+    [0.0, 0.0],
+    m=4,
+    beta=0.8,
+    tol=1.0e-10,
+  )
+  assert_true(mix.converged)
+  let sph_area = @integrate.integrate_sphere_lebedev(fn(_x, _y, _z) { 1.0 }, order=26)
+  assert_true(@numeric.approx_eq(sph_area, 4.0 * @numeric.PI, atol=1.0e-12))
+  assert_true(@numeric.approx_eq(@special.boys_fn(0, 0.0), 1.0, atol=1.0e-14))
+
+  // 3. Classical ML + NUTS HMC
+  let x_ml = @matrix.Matrix::from_rows([[0.0], [1.0], [2.0], [3.0]])
+  let y_ml = [0.0, 1.0, 4.0, 9.0]
+  let krr = @stats.krr_fit(x_ml, y_ml, @spatial.KernelKind::Rbf(0.5), alpha=1.0e-4)
+  let pred_ml = krr.predict(@matrix.Matrix::from_rows([[1.5]]))
+  assert_true((pred_ml[0] - 2.25).abs() < 0.35)
+  let v_nmf = @matrix.Matrix::from_rows([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.5, 1.0, 1.5]])
+  let nmf_res = @stats.nmf(v_nmf, 1, max_iter=50, seed=42UL)
+  assert_true(nmf_res.reconstruction_err < 1.0e-6)
+  let nuts = @fit.nuts_sample(
+    fn(th) {
+      let d = th[0] - 2.0
+      (-0.5 * d * d, [-d])
+    },
+    [0.0],
+    n_samples=60,
+    n_warmup=40,
+    seed=99UL,
+  )
+  assert_eq(nuts.samples.length(), 60)
+
+  // 4. Measurement & Control: SOS filter + Lock-in + Kalman + LQR
+  let fs = 200.0
+  let sig = Array::makei(400, fn(i) {
+    let t = i.to_double() / fs
+    2.0 * @math.cos(2.0 * @numeric.PI * 20.0 * t)
+  })
+  let lock = @signal.lock_in_demodulate(sig, 20.0, fs, 2.0, lpf_order=4)
+  assert_true((lock.amplitude[300] - 2.0).abs() < 0.05)
+  let a_c = @matrix.Matrix::from_rows([[0.0, 1.0], [0.0, 0.0]])
+  let b_c = @matrix.Matrix::from_rows([[0.0], [1.0]])
+  let q_c = @matrix.Matrix::identity(2)
+  let r_c = @matrix.Matrix::from_rows([[1.0]])
+  let (k_lqr, _) = @control.lqr(a_c, b_c, q_c, r_c)
+  assert_true(@numeric.approx_eq(k_lqr.unsafe_get(0, 0), 1.0, atol=1.0e-10))
 }

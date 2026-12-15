@@ -1,44 +1,410 @@
 ---
-title: graph — 最短路・SCC・MST・線形割当問題（ハンガリアン法）
-description: ks250206/moonScienceCore/graph の API リファレンス。重み付き有向/無向グラフ、Dijkstra、A*、連結成分、Tarjan 強連結成分、Kahn トポロジカルソート、Kruskal 最小全域木、長方形 Jonker-Volgenant / ハンガリアン法。
+title: graph — 最短経路・連結成分・最小全域木・線形割当問題
+description: ks250206/moonScienceCore/graph パッケージの完全 API リファレンス。有向・無向重み付きグラフ、二分ヒープ Dijkstra・A*、連結成分、非再帰 Tarjan 強連結成分、Kahn トポロジカルソート、Kruskal 最小全域木、および矩形対応 Jonker-Volgenant / ハンガリー法線形割当ソルバ。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/graph`
 
-`graph` パッケージは、分子トポロジー・結晶結合ネットワーク・パーコレーション解析・反応ネットワーク・原子サイト対応付けに向けた純 MoonBit 重み付きグラフアルゴリズムと厳密二部マッチングを提供します。
+`ks250206/moonScienceCore/graph` は、分子トポロジー・結晶結合ネットワーク・パーコレーション解析・反応ネットワーク・原子サイト照合・粒子追跡などの科学技術計算に向けた、重み付き有向／無向グラフと組合せ最適化アルゴリズムを提供するパッケージです。隣接リスト表現の `Graph`、二分ヒープによる `dijkstra` / `astar` 最短経路探索、連結成分（`connected_components`）、スタックオーバーフロー安全な反復型 Tarjan 強連結成分（`strongly_connected_components`）、Kahn トポロジカルソート（`topological_sort`）、Kruskal 最小全域木（`minimum_spanning_tree`）、および `scipy.optimize.linear_sum_assignment` 互換の厳密 $\mathcal{O}(n^3)$ 矩形線形割当ソルバ（`linear_sum_assignment`）を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## アルゴリズムと計算量
+
+| アルゴリズム | 計算量 | 実装上の特徴 |
+| :--- | :--- | :--- |
+| `dijkstra` / `astar` | $\mathcal{O}((V + E) \log V)$ | 並列 `FixedArray` によるホールシフト型二分最小ヒープ（低ボックス化負荷）。非負辺重みが前提。 |
+| `connected_components` | $\mathcal{O}(V + E)$ | 反復 DFS。無向グラフではグラフコピーなしで直接走査、有向グラフでは弱連結成分を算出。 |
+| `strongly_connected_components` | $\mathcal{O}(V + E)$ | 明示的スタックを用いた反復 Tarjan 法（深いグラフでもスタックオーバーフローしない）。 |
+| `topological_sort` | $\mathcal{O}(V + E)$ | Kahn の入次数キューアルゴリズム。有向閉路を含む場合は `@numeric.InvalidInput` を送出。 |
+| `minimum_spanning_tree` | $\mathcal{O}(E \log E)$ | 経路圧縮・ランク併合 Union-Find を用いた Kruskal 法（非連結グラフでは最小全域森を返却）。 |
+| `linear_sum_assignment` | $\mathcal{O}(\min(r, c)^2 \max(r, c))$ | 正方行列では Jonker–Volgenant (1987) 列縮約・縮約転送・2 パス増加行縮約＋最短増加路、縦長矩形（$r > c$）は自動転置して解決。 |
 
 ## クイックスタート
 
 ```moonbit
-fn graph_example() -> Unit raise @numeric.NumericError {
-  // Dijkstra 最短路
-  let g = @graph.Graph::new(4, directed=true)
-  g.add_edge(0, 1, weight=2.0)
-  g.add_edge(1, 2, weight=1.5)
+fn graph_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. 無向重み付きグラフ: Dijkstra 最短経路と Kruskal 最小全域木
+  let g = @graph.Graph::new(4, directed=false)
+  g.add_edge(0, 1, weight=1.5)
+  g.add_edge(1, 2, weight=2.0)
   g.add_edge(0, 2, weight=5.0)
   g.add_edge(2, 3, weight=1.0)
   let sp = @graph.dijkstra(g, 0)
-  println("dist(0->3) = \{sp.distances[3]}, path = \{sp.reconstruct_path(3)}")
+  let path = sp.reconstruct_path(3) // Some([0, 1, 2, 3])
+  let (mst_w, mst_edges) = @graph.minimum_spanning_tree(g)
 
-  // 線形割当問題（scipy.optimize.linear_sum_assignment 互換）
-  let cost = @matrix.Matrix::from_rows([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0], [3.0, 2.0, 2.0]])
-  let matched = @graph.linear_sum_assignment(cost)
-  println("min cost = \{matched.total_cost}, cols = \{matched.col_ind}")
+  // 2. 最適二部マッチング（線形割当問題）
+  let cost = @matrix.Matrix::from_2d([
+    [4.0, 1.0, 3.0],
+    [2.0, 0.0, 5.0],
+    [3.0, 2.0, 2.0],
+  ])
+  let assign = @graph.linear_sum_assignment(cost)
+
+  println(
+    "path = \{path}, mst_w = \{mst_w}, mst_n = \{mst_edges.length()}, assign_cost = \{assign.total_cost}",
+  )
 }
 ```
 
-## リファレンス
+---
 
-| カテゴリ | 関数 / 型 |
-| --- | --- |
-| **グラフ構造** | `Graph::new(n_nodes, directed?)`, `Graph::add_edge(u, v, weight?)`, `Edge`, `WeightedEdge` |
-| **最短経路探索** | `dijkstra(g, source)`（`ShortestPathResult::reconstruct_path`）, `astar(g, source, goal, heuristic)` |
-| **連結性・順序** | `connected_components(g)`, `strongly_connected_components(g)`（Tarjan）, `topological_sort(g)`（Kahn） |
-| **最小全域木** | `minimum_spanning_tree(g)`（Kruskal + Union-Find） |
-| **二部マッチング** | `linear_sum_assignment(cost, maximize?) -> AssignmentResult`（厳密 $O(N^3)$ 長方形 Jonker–Volgenant / ハンガリアン法） |
+## 定数・エラー型
+
+このパッケージ独自の定数やエラー型はありません。エラーを送出し得る関数は `@numeric.NumericError` を送出します。
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `graph` での発生条件 |
+| :--- | :--- |
+| `InvalidInput(String)` | `Graph::new` で負の `n_nodes`、`dijkstra` / `astar` で負の辺重みに遭遇、`topological_sort` で有向閉路を検出、または `linear_sum_assignment` のコスト行列に `NaN` / `Inf` が含まれる場合。 |
+| `OutOfRange(String)` | `Graph::add_edge`・`dijkstra`・`astar` で頂点番号 `u`, `v`, `source`, `goal` が `0 ..< n_nodes` の範囲外の場合。 |
+
+---
+
+## 型リファレンス
+
+### `Edge`
+
+隣接リスト内に格納される重み付き有向辺 `(to, weight)` です。
+
+```moonbit
+#derive(Debug)
+pub struct Edge {
+  to : Int
+  weight : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `to` | `Int` | 0 始まりの行き先頂点インデックス。 |
+| `weight` | `Double` | 辺の重み（コストまたは距離）。 |
+
+### `WeightedEdge`
+
+`minimum_spanning_tree` などの辺リスト出力に用いる辺 3 つ組 `(u, v, weight)` です。
+
+```moonbit
+#derive(Debug)
+pub struct WeightedEdge {
+  u : Int
+  v : Int
+  weight : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `u` | `Int` | 0 始まりの第 1 端点（始点）。 |
+| `v` | `Int` | 0 始まりの第 2 端点（終点）。 |
+| `weight` | `Double` | 辺の重み。 |
+
+### `Graph`
+
+頂点 `0 ..< n_nodes` を持つ有向または無向の重み付き隣接リストグラフです。
+
+```moonbit
+#derive(Debug)
+pub struct Graph {
+  n_nodes : Int
+  directed : Bool
+  adj : Array[Array[Edge]]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n_nodes` | `Int` | グラフの頂点数（$\ge 0$）。 |
+| `directed` | `Bool` | `true` で有向グラフ、`false` で無向グラフ（`u != v` の `add_edge(u, v)` が双方向に辺を追加）。 |
+| `adj` | `Array[Array[Edge]]` | 各頂点 `u` の出辺リスト `adj[u]`。 |
+
+### `ShortestPathResult`
+
+`dijkstra` が返す単一始点最短経路木です。
+
+```moonbit
+#derive(Debug)
+pub struct ShortestPathResult {
+  distances : Array[Double]
+  predecessors : Array[Int]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `distances` | `Array[Double]` | 始点 `source` から各頂点 `v` への最短距離（到達不能時は `+Inf`、`source` 自身は `0.0`）。 |
+| `predecessors` | `Array[Int]` | 頂点 `v` への最短経路上の直前頂点番号（`source` および到達不能頂点は `-1`）。 |
+
+### `AssignmentResult`
+
+`linear_sum_assignment` が返す最適二部マッチング結果です。
+
+```moonbit
+#derive(Debug)
+pub struct AssignmentResult {
+  row_ind : Array[Int]
+  col_ind : Array[Int]
+  total_cost : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `row_ind` | `Array[Int]` | 0 始まりの割当行インデックス配列（昇順ソート済み、長さ $k = \min(n_r, n_c)$）。 |
+| `col_ind` | `Array[Int]` | `row_ind[i]` に対応する 0 始まりの割当列インデックス配列。 |
+| `total_cost` | `Double` | 最適総和 $\sum_{i=0}^{k-1} C[\text{row\_ind}[i], \text{col\_ind}[i]]$（`maximize=true` の場合も元の `cost` 値の総和）。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### グラフ構築と経路復元
+
+#### `Graph::new`
+
+```moonbit
+pub fn Graph::new(
+  n_nodes : Int,
+  directed? : Bool = false,
+) -> Graph raise @numeric.NumericError
+```
+
+頂点数 `n_nodes`（`0 ..< n_nodes`）・辺数 0 のグラフを生成します。
+
+- **引数:**
+  - `n_nodes`: 頂点数（`>= 0`）。
+  - `directed` *（既定値 `false`）*: `true` で有向、`false` で無向。
+- **戻り値:** 新しい `Graph`。
+- **送出エラー:** `n_nodes < 0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let dag = @graph.Graph::new(5, directed=true)
+```
+
+#### `Graph::add_edge`
+
+```moonbit
+pub fn Graph::add_edge(
+  self : Graph,
+  u : Int,
+  v : Int,
+  weight? : Double = 1.0,
+) -> Unit raise @numeric.NumericError
+```
+
+頂点 `u` と `v` の間に重み `weight` の辺を追加します。無向グラフ（`!self.directed`）では `u != v` のとき `u -> v` と `v -> u` の両方を追加します（自己ループは 1 回のみ追加）。
+
+- **引数:**
+  - `u`, `v`: `0 ..< self.n_nodes` の頂点インデックス。
+  - `weight` *（既定値 `1.0`）*: 辺の重み。
+- **送出エラー:** `u` または `v` が範囲外のとき `@numeric.OutOfRange`。
+
+```moonbit
+let g = @graph.Graph::new(3)
+g.add_edge(0, 1, weight=2.5)
+g.add_edge(1, 2) // weight = 1.0
+```
+
+#### `ShortestPathResult::reconstruct_path`
+
+```moonbit
+pub fn ShortestPathResult::reconstruct_path(
+  self : ShortestPathResult,
+  target : Int,
+) -> Array[Int]?
+```
+
+`self.predecessors` を `target` から始点まで遡って最短経路 `Some([source, ..., target])` を復元します。`target` が範囲外または到達不能（`!@numeric.is_finite(self.distances[target])`）の場合は `None` を返します。
+
+```moonbit
+let sp = @graph.dijkstra(g, 0)
+match sp.reconstruct_path(2) {
+  Some(nodes) => println("path: \{nodes}")
+  None => println("unreachable")
+}
+```
+
+---
+
+### 最短経路アルゴリズム
+
+#### `dijkstra`
+
+```moonbit
+pub fn dijkstra(
+  g : Graph,
+  source : Int,
+) -> ShortestPathResult raise @numeric.NumericError
+```
+
+二分最小ヒープを用いて始点 `source` から全頂点への単一始点最短経路を $\mathcal{O}((V + E) \log V)$ で計算します。走査されるすべての辺重みは非負である必要があります。
+
+- **引数:**
+  - `g`: 有向または無向の重み付きグラフ。
+  - `source`: `0 ..< g.n_nodes` の始点インデックス。
+- **戻り値:** `distances` と `predecessors` を格納した `ShortestPathResult`。
+- **送出エラー:** `source` 範囲外で `@numeric.OutOfRange`、負の辺重み検出時に `@numeric.InvalidInput`。
+
+```moonbit
+let sp = @graph.dijkstra(g, 0)
+let d_to_2 = sp.distances[2]
+```
+
+#### `astar`
+
+```moonbit
+pub fn astar(
+  g : Graph,
+  source : Int,
+  goal : Int,
+  heuristic : (Int) -> Double,
+) -> (Double, Array[Int])? raise @numeric.NumericError
+```
+
+許容的（かつ整合的）なヒューリスティック関数 `heuristic(v)` を用いた優先度 $f(v) = g(v) + h(v)$ に基づく A* 最短経路探索を実行します。
+
+- **引数:**
+  - `g`: 非負重み付きグラフ。
+  - `source`, `goal`: `0 ..< g.n_nodes` の始点・終点インデックス。
+  - `heuristic`: 残りコスト下界を返す関数 `(node) -> Double`。
+- **戻り値:** 到達可能な場合は `Some((total_cost, path))`、経路が存在しない場合は `None`。
+- **送出エラー:** `source` / `goal` 範囲外で `@numeric.OutOfRange`、負の辺重み検出時に `@numeric.InvalidInput`。
+
+```moonbit
+// ゼロヒューリスティックは終点指向 Dijkstra 法と等価
+let res = @graph.astar(g, 0, 2, fn(_v) { 0.0 })
+```
+
+---
+
+### 連結性・順序付け・全域木
+
+#### `connected_components`
+
+```moonbit
+pub fn connected_components(g : Graph) -> (Int, Array[Int])
+```
+
+無向グラフの連結成分、または有向グラフの**弱連結成分**（辺の向きを無視した連結成分）を計算します。
+
+- **引数:** `g` — 入力グラフ。
+- **戻り値:** `(n_components, labels)`。`labels[i]` は頂点 `i` が属する 0 始まりの成分 ID（`0 ..< n_components`）。
+
+```moonbit
+let (n_comp, labels) = @graph.connected_components(g)
+```
+
+#### `strongly_connected_components`
+
+```moonbit
+pub fn strongly_connected_components(g : Graph) -> Array[Array[Int]]
+```
+
+明示的スタックを用いた反復型 Tarjan アルゴリズムにより、有向グラフの全強連結成分（SCC）を $\mathcal{O}(V + E)$ で求めます。深いグラフでもコールスタックあふれが発生しません。
+
+- **引数:** `g` — 有向（または無向）グラフ。
+- **戻り値:** 縮約 DAG の逆トポロジカル順に並んだ強連結成分配列（各成分は頂点番号の `Array[Int]`）。
+
+```moonbit
+let dg = @graph.Graph::new(4, directed=true)
+dg.add_edge(0, 1)
+dg.add_edge(1, 0)
+dg.add_edge(1, 2)
+dg.add_edge(2, 3)
+let sccs = @graph.strongly_connected_components(dg) // 3 個の SCC: {3}, {2}, {0, 1}
+```
+
+#### `topological_sort`
+
+```moonbit
+pub fn topological_sort(g : Graph) -> Array[Int] raise @numeric.NumericError
+```
+
+Kahn の入次数アルゴリズムにより有向非巡回グラフ（DAG）のトポロジカル順序を求めます。すべての有向辺 $u \to v$ について `u` が `v` より前に現れます。
+
+- **引数:** `g` — 有向グラフ。
+- **戻り値:** トポロジカル順の頂点列 `Array[Int]`。
+- **送出エラー:** 有向閉路を含む場合（無向辺による 2-閉路を含む）に `@numeric.InvalidInput`。
+
+```moonbit
+let dag = @graph.Graph::new(3, directed=true)
+dag.add_edge(0, 1)
+dag.add_edge(1, 2)
+let order = @graph.topological_sort(dag) // [0, 1, 2]
+```
+
+#### `minimum_spanning_tree`
+
+```moonbit
+pub fn minimum_spanning_tree(g : Graph) -> (Double, Array[WeightedEdge])
+```
+
+経路圧縮・ランク併合 Union-Find を用いた Kruskal 法により最小全域木（非連結グラフでは最小全域森）を求めます。無向グラフでは `u < e.to` のみ抽出して重複辺を除き、重み昇順に選択します。
+
+- **引数:** `g` — 重み付きグラフ。
+- **戻り値:** `(total_weight, edges)`。`edges` は重み昇順の `WeightedEdge` 配列（最大 `n_nodes - 1` 本）。
+
+```moonbit
+let (total_w, tree_edges) = @graph.minimum_spanning_tree(g)
+```
+
+---
+
+### 最適二部割当（線形割当問題）
+
+#### `linear_sum_assignment`
+
+```moonbit
+pub fn linear_sum_assignment(
+  cost : @matrix.Matrix,
+  maximize? : Bool = false,
+) -> AssignmentResult raise @numeric.NumericError
+```
+
+有限要素からなる $n_r \times n_c$ コスト行列 `cost` 上の矩形線形割当問題を解きます。互いに重複しない $k = \min(n_r, n_c)$ 個の組 $(\text{row\_ind}[i], \text{col\_ind}[i])$ を選び、次式を最小化（`maximize=true` のときは最大化）します。
+
+$$
+\sum_{i=0}^{k-1} \text{cost}[\text{row\_ind}[i],\, \text{col\_ind}[i]]
+$$
+
+正方行列には Jonker–Volgenant (1987) 初期化（列縮約・縮約転送・2 パス増加行縮約）、矩形行列には貪欲行縮約を適用したうえで最短増加路法により厳密解を求めます。`scipy.optimize.linear_sum_assignment` と同じく `row_ind` は昇順に返されます。空行列（0 行または 0 列）に対しては空配列と `total_cost = 0.0` を返します。
+
+- **引数:**
+  - `cost`: すべての要素が有限な矩形 `@matrix.Matrix`。
+  - `maximize` *（既定値 `false`）*: `true` で最大重みマッチングを探索。
+- **戻り値:** `row_ind`、`col_ind`、`total_cost` を含む `AssignmentResult`。
+- **送出エラー:** `cost` に `NaN` または `±Inf` が含まれるとき `@numeric.InvalidInput`。
+
+```moonbit
+let rewards = @matrix.Matrix::from_2d([
+  [10.0, 2.0, 8.0],
+  [3.0, 9.0, 4.0],
+])
+let best = @graph.linear_sum_assignment(rewards, maximize=true)
+// row_ind = [0, 1], col_ind = [0, 1], total_cost = 19.0
+```

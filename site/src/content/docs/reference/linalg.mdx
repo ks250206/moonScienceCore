@@ -1,91 +1,840 @@
 ---
-title: linalg — LU, Cholesky, QR, SVD, Eigen & Banded
-description: API reference for ks250206/moonScienceCore/linalg covering LU, Cholesky, Householder QR, Hestenes-Jacobi SVD, symmetric eigh, Francis double-shift complex eig_values, pinv, lstsq, cond, and O(N) banded solvers.
+title: linalg — Real & Complex Factorizations, Eigen/Schur, Matrix Functions & Equations
+description: Complete API reference for ks250206/moonScienceCore/linalg covering blocked LU, Cholesky, Householder QR, Golub-Kahan SVD, symmetric/Hermitian & generalized eigh, Real Schur & general eig, pinv/lstsq/rank/cond/null_space, O(N) banded solvers, expm/sqrtm/logm, real & complex polar decomposition, Sylvester/Lyapunov/CARE/DARE matrix equations, and full complex linear algebra.
 ---
 
 **Package:** `ks250206/moonScienceCore/linalg`
 
-The `linalg` package implements dense and banded linear algebra algorithms in pure MoonBit: LU with partial pivoting, Cholesky, Householder QR, one-sided Hestenes–Jacobi SVD, cyclic Jacobi symmetric eigendecomposition, Francis double-shift QR general complex eigenvalues, Moore–Penrose pseudoinverse, minimum-norm SVD least squares, numerical rank, 2-norm condition number, and $O(N)$ tridiagonal & symmetric pentadiagonal solvers.
+The `linalg` package provides comprehensive real and complex dense linear algebra, $O(N)$ banded solvers, transcendental matrix functions, polar decompositions, and control/electronic-structure matrix equation solvers in pure MoonBit with zero BLAS/LAPACK FFI dependencies. It implements Level-3 blocked LU and Cholesky, Householder QR, Chan's R-SVD / Golub–Kahan implicit-shift bidiagonal SVD, Householder tridiagonalization + implicit-shift QL symmetric/Hermitian eigendecomposition (`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`), canonical Real Schur (`schur`) and general non-symmetric eigensolvers (`eig_values`, `eig`), Moore–Penrose pseudoinverse / SVD least-squares / rank / condition number / null space, Higham adaptive Padé `expm`, Björck–Hammarling `sqrtm`, inverse scaling-and-squaring `logm`, real and complex SVD `polar` decompositions, Bartels–Stewart `solve_sylvester`, continuous & discrete Lyapunov (`solve_lyapunov`, `solve_discrete_lyapunov`), and Algebraic Riccati Equation solvers (`solve_care`, `solve_dare`).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
 | `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit, zero LAPACK/BLAS FFI |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Blocked Level-3 LU & Cholesky:** `lu` and `cholesky` switch to Level-3 right-looking blocked factorizations ($n_b = 32$) calling `@matrix.dgemm_raw` for $n \ge 128$ (LU) / $n \ge 64$ (Cholesky), with scale-invariant partial pivoting in LU and unit-stride row-major multi-RHS triangular solves in `solve_matrix` and `inv`.
+- **Tridiagonal QL & Bidiagonal Golub–Kahan QR:** Both real (`eigh`, `svd`) and complex (`eigh_complex`, `svd_complex`) spectral decompositions reduce to real tridiagonal / upper bidiagonal form via row-major Householder reflectors and backward orthogonal/unitary accumulation, then apply real Givens rotations directly to contiguous transposed rows.
+- **Canonical Real Schur & Non-Symmetric `eig`:** `schur` reduces $A$ to upper Hessenberg form and runs Francis implicit double-shift QR with `dlanv2`-style $2\times 2$ canonicalization ($t_{11} = t_{22}$, $t_{12} t_{21} < 0$). `eig` solves upper-quasi-triangular back-substitutions in unboxed real/complex arithmetic and transforms all vectors via a single batched GEMM $V = Z Y$.
+- **Matrix Functions & Polar Decomposition:**
+  - `expm`: Higham (2005) adaptive scaling-and-squaring with diagonal Padé(3/5/7/9/13) approximants.
+  - `sqrtm`: Symmetric eigendecomposition fast path, or Björck–Hammarling on Real Schur form with inline $1\times 1$ / $2\times 1$ / $1\times 2$ / $2\times 2$ Sylvester blocks.
+  - `logm`: Symmetric SPD fast path, or inverse scaling-and-squaring on Real Schur form ($\|T - I\|_\infty < 0.25$) followed by 8-point Gauss–Legendre / Padé$[8/8]$ integration $\ln(I+X) = \int_0^1 X(I+tX)^{-1}\,dt$.
+  - `polar` / `polar_complex`: Right polar factorization $A = U P$ via SVD ($U = U_s V^H$, $P = V \Sigma V^H$) for Löwdin symmetric orthogonalization and Kabsch alignment.
+- **Matrix Equations:** `solve_sylvester` ($AX + XB = Q$) uses Bartels–Stewart; `solve_lyapunov` ($AX + XA^T = Q$) delegates to `solve_sylvester`; `solve_discrete_lyapunov` ($A X A^T - X + Q = 0$) uses $O(n^3)$ Schur block back-substitution (Barraud/Kitagawa); `solve_care` isolates the $n$-dimensional stable invariant subspace of the $2n \times 2n$ Hamiltonian via ordered Real Schur block swapping followed by Kleinman–Newton polishing; `solve_dare` runs the quadratically convergent Structure-preserving Doubling Algorithm (SDA) with discrete Kleinman–Newton polishing.
 
 ## Quick Start
 
 ```moonbit
-fn linalg_example() -> Unit raise @numeric.NumericError {
-  let a = @matrix.Matrix::from_rows([
-    [1.0, 1.0],
-    [1.0, 2.0],
-    [1.0, 3.0],
-    [1.0, 4.0],
-  ])
+fn linalg_demo() -> Unit raise @numeric.NumericError {
+  // 1. Overdetermined least-squares, condition number & rank via SVD
+  let a = @matrix.Matrix::from_rows([[1.0, 1.0], [1.0, 2.0], [1.0, 3.0], [1.0, 4.0]])
   let b = [3.0, 5.0, 7.0, 9.0]
-
-  // Overdetermined least-squares via SVD
   let ls = @linalg.lstsq(a, b) // x ~= [1.0, 2.0], rank = 2
   let kappa = @linalg.cond(a)
 
-  // Symmetric eigendecomposition A = V * diag(w) * V^T
-  let sym = @matrix.Matrix::from_rows([
-    [3.0, 1.0, 0.0],
-    [1.0, 3.0, 1.0],
-    [0.0, 1.0, 3.0],
-  ])
-  let eig = @linalg.eigh(sym) // [3 - sqrt(2), 3, 3 + sqrt(2)]
-  println("slope = \{ls.x[1]}, cond = \{kappa}, min eig = \{eig.eigenvalues[0]}")
+  // 2. Matrix exponential & principal logarithm round-trip
+  let m = @matrix.Matrix::from_rows([[0.2, 0.5], [-0.3, 0.4]])
+  let em = @linalg.expm(m)
+  let log_em = @linalg.logm(em) // ~= m
+
+  // 3. Polar decomposition A = U * P (orthogonal U, SPD P)
+  let (u_pol, p_pol) = @linalg.polar(m)
+
+  // 4. Continuous Algebraic Riccati Equation (CARE) for LQR
+  let a_sys = @matrix.Matrix::from_rows([[0.0, 1.0], [0.0, 0.0]])
+  let b_sys = @matrix.Matrix::from_rows([[0.0], [1.0]])
+  let p_care = @linalg.solve_care(
+    a_sys, b_sys,
+    @matrix.Matrix::identity(2),
+    @matrix.Matrix::from_rows([[1.0]]),
+  )
+
+  println("slope=\{ls.x[1]}, cond=\{kappa}, log00=\{log_em.get(0, 0)}, u00=\{u_pol.get(0, 0)}, p00=\{p_pol.get(0, 0)}, care00=\{p_care.get(0, 0)}")
 }
 ```
 
 ---
 
-## Decompositions & Solvers
+## Constants & Errors
 
-| Function | Factorization / Problem | Return Type |
-| --- | --- | --- |
-| `lu(a)` | $P A = L U$ (partial pivoting) | `LuResult { l, u, perm, sign }` |
-| `lu_solve(fac, b)` / `solve(a, b)` / `solve_vector(a, b)` | Solve square $A x = b$ | `Array[Double]` / `@vector.Vector` |
-| `det(a)` / `inv(a)` | Determinant & matrix inverse via LU | `Double` / `Matrix` |
-| `cholesky(a)` / `cholesky_solve(fac, b)` | $A = L L^T$ for SPD matrices | `CholeskyResult { l }` / `Array[Double]` |
-| `qr(a)` / `qr_solve(fac, b)` | Reduced Householder $A = Q R$ | `QrResult { q, r }` / `Array[Double]` |
-| `svd(a, max_sweeps?)` | Thin $A = U \operatorname{diag}(s) V^T$ (sorted $s_0 \ge s_1 \ge \dots \ge 0$) | `SvdResult { u, s, vt }` |
-| `eigh(a, max_sweeps?)` | Symmetric $A = V \operatorname{diag}(\lambda) V^T$ (sorted ascending) | `EighResult { eigenvalues, eigenvectors }` |
-| `eig_values(a, max_iter?)` | General real matrix eigenvalues via Hessenberg + Francis QR | `Array[@complex.Complex]` |
-| `schur(a, max_iter?)` | Canonical Real Schur decomposition $A = Z T Z^T$ (`Z` orthogonal, `T` quasi-upper-triangular) | `SchurResult { t, z, eigenvalues }` |
-| `eig(a, max_iter?)` | General non-symmetric eigenvalues & normalized complex right eigenvectors $A v_k = \lambda_k v_k$ via Real Schur back-substitution | `EigResult { eigenvalues, eigenvectors }` |
-| `pinv(a, rcond?)` | Moore–Penrose pseudoinverse $A^+ = V \Sigma^+ U^T$ | `Matrix` |
-| `lstsq(a, b, rcond?)` | Minimum-norm $\min_x \|Ax - b\|_2$ via SVD | `LstsqResult { x, residual_norm, rank, singular_values }` |
-| `rank(a, rcond?)` / `cond(a)` | Numerical rank and $\kappa_2(A) = \sigma_{\max}/\sigma_{\min}$ | `Int` / `Double` |
-| `null_space(a, rcond?)` | Orthonormal basis of right null space $\{x : Ax=0\}$ | `Matrix` |
-| `solve_matrix(a, b)` | Multi-RHS linear solve $A X = B$ via single LU | `Matrix` |
-| `eigh_generalized(a, b)` | Generalized symmetric eigenproblem $A v = \lambda B v$ (SPD $B$, $B$-orthonormal $V$) | `EighResult` |
-| `expm(a)` | Matrix exponential $e^A$ via Higham scaling-and-squaring Padé(6,6) | `Matrix` |
-| `sqrtm(a, max_iter?)` | Principal real matrix square root $X^2 = A$ via Björck–Hammarling on Real Schur form | `Matrix` |
+This package defines no package-level constants or custom error types. All fallible operations raise `@numeric.NumericError`:
 
-## $O(N)$ Banded Solvers
-
-| Function | Algorithm & Complexity |
-| --- | --- |
-| `solve_tridiagonal(lower, diag, upper, rhs)` | Thomas algorithm in $O(N)$ time and $O(N)$ memory. |
-| `solve_symmetric_pentadiagonal(d0, d1, d2, rhs)` | Banded $L D L^T$ factorization in $O(N)$ time; powers $O(N)$ Whittaker smoothing and ALS/arPLS/airPLS baseline estimation in `signal`. |
+| Variant | Trigger Condition in `linalg` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Non-square matrix where square is required (`lu`, `cholesky`, `det`, `inv`, `eigh`, `eig_values`, `schur`, `eig`, `expm`, `sqrtm`, `logm`, `solve_care`, `solve_dare`, etc.), mismatched RHS or multi-RHS shapes, underdetermined `qr_solve`, or inconsistent band lengths in `solve_tridiagonal` / `solve_symmetric_pentadiagonal`. |
+| `@numeric.SingularMatrix(String)` | Zero or numerically singular pivot in `lu`, `solve`, `inv`, `lu_solve`, `qr_solve`, `solve_complex`, `inv_complex`, `solve_tridiagonal`, or singular block in `sqrtm` / `solve_sylvester` / `solve_discrete_lyapunov`. |
+| `@numeric.NotPositiveDefinite(String)` | Non-positive pivot in `cholesky`, `cholesky_complex`, `eigh_generalized`, `eigh_complex_generalized`, or `solve_symmetric_pentadiagonal`. |
+| `@numeric.InvalidInput(String)` | Non-positive real eigenvalue in `logm`, negative real eigenvalue in `sqrtm`, or degenerate $2\times 2$ Schur block. |
+| `@numeric.NonConvergence(String)` | Exceeding `max_iter` / `max_sweeps` in `eigh`, `svd`, `eigh_complex`, `svd_complex`, `eig_values`, `schur`, `eig`, or 60 SDA iterations in `solve_dare`. |
+| `@numeric.NumericalInstability(String)` | Hamiltonian matrix in `solve_care` lacks an $n$-dimensional stable invariant subspace ($\operatorname{Re}\lambda < 0$). |
 
 ---
 
-## Complex Linear Algebra (`v0.2.0`)
+## Complete Types Reference
 
-| Function | Factorization / Problem | Return Type |
-| --- | --- | --- |
-| `solve_complex(a, b)` / `solve_complex_matrix(a, b)` | Complex LU solve $A x = b$, $A X = B$ | `Array[@complex.Complex]` / `ComplexMatrix` |
-| `inv_complex(a)` / `det_complex(a)` | Complex inverse and determinant | `ComplexMatrix` / `@complex.Complex` |
-| `cholesky_complex(a)` | Hermitian positive-definite $A = L L^H$ | `ComplexMatrix` |
-| `qr_complex(a)` | Thin complex Householder $A = Q R$ ($Q^H Q = I$) | `ComplexQrResult { q, r }` |
-| `eigh_complex(a)` | Hermitian eigendecomposition $A V = V \operatorname{diag}(\lambda)$ | `ComplexEighResult { values, vectors }` |
-| `eigh_complex_generalized(a, b)` | Generalized Hermitian $A V = B V \operatorname{diag}(\lambda)$ ($B$-orthonormal) | `ComplexEighResult` |
-| `svd_complex(a)` | Thin complex SVD $A = U \operatorname{diag}(s) V^H$ (tall & wide) | `ComplexSvdResult { u, s, vh }` |
-| `pinv_complex(a, rcond?)` / `lstsq_complex(a, b, rcond?)` | Complex pseudoinverse & minimum-norm least squares | `ComplexMatrix` / `Array[@complex.Complex]` |
+### `LuResult`
+
+Result of LU factorization with partial pivoting ($P A = L U$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LuResult {
+  l : @matrix.Matrix
+  u : @matrix.Matrix
+  perm : Array[Int]
+  sign : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `l` | `@matrix.Matrix` | Unit lower-triangular factor $L$ ($n \times n$). |
+| `u` | `@matrix.Matrix` | Upper-triangular factor $U$ ($n \times n$). |
+| `perm` | `Array[Int]` | Row pivot permutation vector (`(P * A)[i, :] = A[perm[i], :]`). |
+| `sign` | `Double` | Permutation parity (`+1.0` for even swaps, `-1.0` for odd swaps). |
+
+### `CholeskyResult`
+
+Result of real Cholesky factorization ($A = L L^T$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct CholeskyResult {
+  l : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `l` | `@matrix.Matrix` | Lower-triangular Cholesky factor $L$ with strictly positive diagonal. |
+
+### `QrResult`
+
+Result of thin real Householder QR factorization ($A = Q R$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QrResult {
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `q` | `@matrix.Matrix` | $m \times k$ matrix with orthonormal columns ($Q^T Q = I_k$, $k = \min(m, n)$). |
+| `r` | `@matrix.Matrix` | $k \times n$ upper-triangular factor $R$. |
+
+### `SvdResult`
+
+Result of thin real Singular Value Decomposition ($A = U \operatorname{diag}(s) V^T$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct SvdResult {
+  u : @matrix.Matrix
+  s : Array[Double]
+  vt : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `u` | `@matrix.Matrix` | $m \times k$ left singular vectors ($U^T U = I_k$, $k = \min(m, n)$). |
+| `s` | `Array[Double]` | $k$ non-negative singular values sorted descending ($\sigma_0 \ge \sigma_1 \ge \dots \ge 0$). |
+| `vt` | `@matrix.Matrix` | $k \times n$ transposed right singular vectors ($V^T V = I_k$). |
+
+### `EighResult`
+
+Result of real symmetric (standard or generalized) eigendecomposition.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct EighResult {
+  eigenvalues : Array[Double]
+  eigenvectors : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[Double]` | Real eigenvalues sorted in ascending order. |
+| `eigenvectors` | `@matrix.Matrix` | $n \times n$ matrix whose columns are orthonormal (or $B$-orthonormal in `eigh_generalized`) eigenvectors. |
+
+### `LstsqResult`
+
+Result of SVD minimum-norm linear least squares $\min_x \|Ax - b\|_2$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LstsqResult {
+  x : Array[Double]
+  residual_norm : Double
+  rank : Int
+  singular_values : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Minimum-norm least-squares solution vector (length $n$). |
+| `residual_norm` | `Double` | Euclidean residual norm $\|Ax - b\|_2$. |
+| `rank` | `Int` | Effective numerical rank determined by `rcond`. |
+| `singular_values` | `Array[Double]` | All singular values of $A$ in descending order. |
+
+### `SchurResult`
+
+Result of canonical Real Schur decomposition ($A = Z T Z^T$).
+
+```moonbit
+pub struct SchurResult {
+  t : @matrix.Matrix
+  z : @matrix.Matrix
+  eigenvalues : Array[@complex.Complex]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `t` | `@matrix.Matrix` | Canonical upper quasi-triangular Real Schur form ($1\times 1$ real and $2\times 2$ complex-conjugate diagonal blocks). |
+| `z` | `@matrix.Matrix` | Orthogonal Schur transformation matrix ($Z^T Z = I$). |
+| `eigenvalues` | `Array[@complex.Complex]` | Complex eigenvalues extracted in top-down Schur block order. |
+
+### `EigResult`
+
+Result of general non-symmetric eigendecomposition ($A v_k = \lambda_k v_k$).
+
+```moonbit
+pub struct EigResult {
+  eigenvalues : Array[@complex.Complex]
+  eigenvectors : Array[Array[@complex.Complex]]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `eigenvalues` | `Array[@complex.Complex]` | General complex eigenvalues $\lambda_k$. |
+| `eigenvectors` | `Array[Array[@complex.Complex]]` | Unit-norm complex right eigenvectors; `eigenvectors[k]` corresponds to `eigenvalues[k]`. |
+
+### `ComplexQrResult`
+
+Result of thin complex Householder QR factorization ($A = Q R$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexQrResult {
+  q : @matrix.ComplexMatrix
+  r : @matrix.ComplexMatrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `q` | `@matrix.ComplexMatrix` | $m \times k$ matrix with unitary columns ($Q^H Q = I_k$). |
+| `r` | `@matrix.ComplexMatrix` | $k \times n$ upper-triangular factor with real non-negative diagonal entries. |
+
+### `ComplexEighResult`
+
+Result of Hermitian (standard or generalized) eigendecomposition.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexEighResult {
+  values : Array[Double]
+  vectors : @matrix.ComplexMatrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `values` | `Array[Double]` | Real eigenvalues sorted in ascending order. |
+| `vectors` | `@matrix.ComplexMatrix` | $n \times n$ matrix whose columns are unitary (or $B$-orthonormal) complex eigenvectors. |
+
+### `ComplexSvdResult`
+
+Result of thin complex Singular Value Decomposition ($A = U \operatorname{diag}(s) V^H$).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ComplexSvdResult {
+  u : @matrix.ComplexMatrix
+  s : Array[Double]
+  vh : @matrix.ComplexMatrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `u` | `@matrix.ComplexMatrix` | $m \times k$ unitary left singular vectors ($U^H U = I_k$). |
+| `s` | `Array[Double]` | $k$ real non-negative singular values sorted descending. |
+| `vh` | `@matrix.ComplexMatrix` | $k \times n$ conjugate-transposed right singular vectors ($V^H V = I_k$). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Result Constructors
+
+#### `CholeskyResult::new` / `QrResult::new` / `EighResult::new` / `SvdResult::new`
+
+```moonbit
+pub fn CholeskyResult::new(l : @matrix.Matrix) -> CholeskyResult
+pub fn QrResult::new(q : @matrix.Matrix, r : @matrix.Matrix) -> QrResult
+pub fn EighResult::new(eigenvalues : Array[Double], eigenvectors : @matrix.Matrix) -> EighResult
+pub fn SvdResult::new(u : @matrix.Matrix, s : Array[Double], vt : @matrix.Matrix) -> SvdResult
+```
+
+Direct constructors for creating factorization result structs from precomputed factors.
+
+---
+
+### Real Linear Solvers, Decompositions & $O(N)$ Banded Solvers
+
+#### `lu`
+
+```moonbit
+pub fn lu(a : @matrix.Matrix) -> LuResult raise @numeric.NumericError
+```
+
+LU decomposition with partial pivoting ($P A = L U$) for a square matrix `a`. Raises `@numeric.InvalidDimension` if non-square, or `@numeric.SingularMatrix` if singular.
+
+```moonbit
+let fac = @linalg.lu(a)
+let x = @linalg.lu_solve(fac, b)
+```
+
+#### `lu_solve`
+
+```moonbit
+pub fn lu_solve(
+  fac : LuResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $Ax = b$ using a precomputed `LuResult`. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+#### `solve`
+
+```moonbit
+pub fn solve(
+  a : @matrix.Matrix,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves square linear system $Ax = b$ via partial-pivoting LU (Level-3 blocked for $n \ge 128$, single-buffer in-place for small sizes). Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+```moonbit
+let x = @linalg.solve(a, b)
+```
+
+#### `solve_vector`
+
+```moonbit
+pub fn solve_vector(
+  a : @matrix.Matrix,
+  b : @vector.Vector,
+) -> @vector.Vector raise @numeric.NumericError
+```
+
+Vector-typed convenience wrapper for `solve(a, b.to_array())`.
+
+#### `solve_matrix`
+
+```moonbit
+pub fn solve_matrix(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves multi-RHS system $A X = B$ ($A$ is $n \times n$, $B$ is $n \times k$) with a single LU factorization and row-major multi-RHS triangular solves. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+```moonbit
+let x_mat = @linalg.solve_matrix(a, b_mat)
+```
+
+#### `det`
+
+```moonbit
+pub fn det(a : @matrix.Matrix) -> Double raise @numeric.NumericError
+```
+
+Computes $\det(A)$ via LU factorization (returns `0.0` for singular matrices, `1.0` for $0 \times 0$). Raises `@numeric.InvalidDimension` if non-square.
+
+#### `inv`
+
+```moonbit
+pub fn inv(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Computes $A^{-1}$ via LU factorization and row-major multi-RHS triangular solve. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+#### `cholesky`
+
+```moonbit
+pub fn cholesky(a : @matrix.Matrix) -> CholeskyResult raise @numeric.NumericError
+```
+
+Cholesky factorization $A = L L^T$ for symmetric positive-definite matrices (Level-3 blocked for $n \ge 64$). Raises `@numeric.InvalidDimension` if non-square, or `@numeric.NotPositiveDefinite` on non-positive pivot.
+
+#### `cholesky_solve`
+
+```moonbit
+pub fn cholesky_solve(
+  fac : CholeskyResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves $Ax = b$ using a precomputed `CholeskyResult` in unit-stride row-major forward/backward sweeps. Raises `@numeric.InvalidDimension` on length mismatch.
+
+#### `qr`
+
+```moonbit
+pub fn qr(a : @matrix.Matrix) -> QrResult raise @numeric.NumericError
+```
+
+Reduced (thin) Householder QR decomposition $A = Q R$ for any $m \times n$ matrix in $O(m \cdot \min(m, n))$ memory.
+
+#### `qr_solve`
+
+```moonbit
+pub fn qr_solve(
+  fac : QrResult,
+  b : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Solves square or overdetermined ($m \ge n$) $Ax \approx b$ via $R x = Q^T b$. Raises `@numeric.InvalidDimension` if `b.length() != m` or `fac.r.rows() < n`, or `@numeric.SingularMatrix` if `R` is rank-deficient.
+
+#### `solve_tridiagonal`
+
+```moonbit
+pub fn solve_tridiagonal(
+  lower : Array[Double],
+  diag : Array[Double],
+  upper : Array[Double],
+  rhs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$O(N)$ Thomas algorithm solving $\text{lower}[i-1] x_{i-1} + \text{diag}[i] x_i + \text{upper}[i] x_{i+1} = \text{rhs}[i]$. Raises `@numeric.InvalidDimension` on inconsistent band lengths, or `@numeric.SingularMatrix` on zero pivot.
+
+```moonbit
+let x = @linalg.solve_tridiagonal([-1.0, -1.0], [2.0, 2.0, 2.0], [-1.0, -1.0], [1.0, 0.0, 1.0])
+```
+
+#### `solve_symmetric_pentadiagonal`
+
+```moonbit
+pub fn solve_symmetric_pentadiagonal(
+  d0 : Array[Double],
+  d1 : Array[Double],
+  d2 : Array[Double],
+  rhs : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+$O(N)$ banded $L D L^T$ solver for symmetric positive-definite pentadiagonal systems with main diagonal `d0` (len $n$), first off-diagonal `d1` (len $n-1$), and second off-diagonal `d2` (len $n-2$). Powers $O(N)$ Whittaker smoothing and ALS/arPLS baseline estimation. Raises `@numeric.InvalidDimension` or `@numeric.NotPositiveDefinite`.
+
+---
+
+### Real SVD, Rank, Conditioning, Least Squares & Null Space
+
+#### `svd`
+
+```moonbit
+pub fn svd(
+  a : @matrix.Matrix,
+  max_sweeps? : Int = 100,
+) -> SvdResult raise @numeric.NumericError
+```
+
+Thin Singular Value Decomposition $A = U \operatorname{diag}(s) V^T$ for any $m \times n$ matrix via Chan's R-SVD / Householder bidiagonalization + Golub–Kahan implicit-shift QR. Singular values are non-negative and descending. Raises `@numeric.NonConvergence` if QR iterations exceed `max_sweeps`.
+
+#### `pinv`
+
+```moonbit
+pub fn pinv(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Moore–Penrose pseudoinverse $A^+ = V \Sigma^+ U^T$ inverting singular values strictly exceeding `rcond * s[0]`.
+
+#### `lstsq`
+
+```moonbit
+pub fn lstsq(
+  a : @matrix.Matrix,
+  b : Array[Double],
+  rcond? : Double = 1.0e-12,
+) -> LstsqResult raise @numeric.NumericError
+```
+
+Minimum-norm linear least squares $\min_x \|Ax - b\|_2$ via SVD (handles overdetermined, underdetermined, and rank-deficient systems). Raises `@numeric.InvalidDimension` if `b.length() != a.rows()`.
+
+#### `rank`
+
+```moonbit
+pub fn rank(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> Int raise @numeric.NumericError
+```
+
+Numerical rank (number of singular values $> \text{rcond} \cdot \sigma_{\max}$) via singular-values-only SVD.
+
+#### `cond`
+
+```moonbit
+pub fn cond(a : @matrix.Matrix) -> Double raise @numeric.NumericError
+```
+
+2-norm condition number $\kappa_2(A) = \sigma_{\max} / \sigma_{\min}$ (`0.0` for empty matrices, `+inf` when $\sigma_{\min} = 0$).
+
+#### `null_space`
+
+```moonbit
+pub fn null_space(
+  a : @matrix.Matrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Returns an $n \times d$ matrix whose columns form an orthonormal basis for the right null space $\{x \in \mathbb{R}^n : Ax = 0\}$ (singular values $\le \text{rcond} \cdot \sigma_{\max}$).
+
+---
+
+### Real Eigenvalues & Schur Decompositions
+
+#### `eigh`
+
+```moonbit
+pub fn eigh(
+  a : @matrix.Matrix,
+  max_sweeps? : Int = 100,
+) -> EighResult raise @numeric.NumericError
+```
+
+Symmetric eigendecomposition $A = V \operatorname{diag}(\lambda) V^T$ via Householder tridiagonalization + implicit-shift QL. Returns eigenvalues sorted ascending and orthonormal eigenvectors. Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+#### `eigh_generalized`
+
+```moonbit
+pub fn eigh_generalized(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> EighResult raise @numeric.NumericError
+```
+
+Generalized symmetric eigenproblem $A v = \lambda B v$ for symmetric `a` and SPD `b`. Reduces via Cholesky $B = L L^T$ and direct triangular solves, returning ascending eigenvalues and $B$-orthonormal eigenvectors ($V^T B V = I$). Raises `@numeric.InvalidDimension` or `@numeric.NotPositiveDefinite`.
+
+#### `eig_values`
+
+```moonbit
+pub fn eig_values(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Computes all complex eigenvalues of a general real square matrix via Hessenberg reduction and Francis implicit double-shift QR. Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+#### `schur`
+
+```moonbit
+pub fn schur(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> SchurResult raise @numeric.NumericError
+```
+
+Canonical Real Schur decomposition $A = Z T Z^T$ with orthogonal `z` and upper quasi-triangular `t` ($1\times 1$ real and canonical $2\times 2$ complex-conjugate blocks). Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+#### `eig`
+
+```moonbit
+pub fn eig(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> EigResult raise @numeric.NumericError
+```
+
+General non-symmetric eigenvalues and unit-norm complex right eigenvectors $A v_k = \lambda_k v_k$ via Real Schur back-substitution and batched GEMM. Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+---
+
+### Matrix Functions, Polar Decompositions & Matrix Equations
+
+#### `expm`
+
+```moonbit
+pub fn expm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Matrix exponential $e^A$ via Higham (2005) adaptive scaling-and-squaring with diagonal Padé(3/5/7/9/13) approximants. Raises `@numeric.InvalidDimension` if non-square.
+
+```moonbit
+let ea = @linalg.expm(a)
+```
+
+#### `sqrtm`
+
+```moonbit
+pub fn sqrtm(
+  a : @matrix.Matrix,
+  max_iter? : Int = 1000,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Principal real matrix square root $X$ satisfying $X^2 = A$ (symmetric eigendecomposition fast path; Björck–Hammarling on Real Schur form for general matrices). Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput` (negative real eigenvalue), `@numeric.SingularMatrix`, or `@numeric.NonConvergence`.
+
+#### `logm`
+
+```moonbit
+pub fn logm(a : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Principal real matrix logarithm $L = \ln(A)$ satisfying `expm(L) = A` (symmetric SPD fast path; inverse scaling-and-squaring on Real Schur form + 8-point Gauss–Legendre / Padé$[8/8]$ for general matrices with no non-positive real eigenvalues). Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput`, or `@numeric.NonConvergence`.
+
+```moonbit
+let l = @linalg.logm(a)
+```
+
+#### `polar`
+
+```moonbit
+pub fn polar(
+  a : @matrix.Matrix,
+) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+```
+
+Real right polar decomposition $A = U P$ via SVD: `U` ($m \times n$) has orthonormal columns ($m \ge n$) or rows ($m \le n$), and `P` ($n \times n$) is symmetric positive semidefinite. Essential for Löwdin symmetric orthogonalization and Kabsch alignment.
+
+```moonbit
+let (u, p) = @linalg.polar(a)
+```
+
+#### `polar_complex`
+
+```moonbit
+pub fn polar_complex(
+  a : @matrix.ComplexMatrix,
+) -> (@matrix.ComplexMatrix, @matrix.ComplexMatrix) raise @numeric.NumericError
+```
+
+Complex right polar decomposition $A = U P$ via `svd_complex`: `U` ($m \times n$) is isometric/co-isometric and `P` ($n \times n$) is Hermitian positive semidefinite.
+
+```moonbit
+let (u, p) = @linalg.polar_complex(a_cplx)
+```
+
+#### `solve_sylvester`
+
+```moonbit
+pub fn solve_sylvester(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves the Sylvester equation $A X + X B = Q$ ($A$ is $m \times m$, $B$ is $n \times n$, $Q$ is $m \times n$) via the Bartels–Stewart Real Schur algorithm. Raises `@numeric.InvalidDimension`, `@numeric.SingularMatrix` (when $A$ and $-B$ share an eigenvalue), or `@numeric.NonConvergence`.
+
+```moonbit
+let x = @linalg.solve_sylvester(a, b, q)
+```
+
+#### `solve_lyapunov`
+
+```moonbit
+pub fn solve_lyapunov(
+  a : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves the continuous Lyapunov equation $A X + X A^T = Q$ via `solve_sylvester(a, a.transpose(), q)`. Raises `@numeric.InvalidDimension`, `@numeric.SingularMatrix`, or `@numeric.NonConvergence`.
+
+```moonbit
+let x = @linalg.solve_lyapunov(a, q)
+```
+
+#### `solve_discrete_lyapunov`
+
+```moonbit
+pub fn solve_discrete_lyapunov(
+  a : @matrix.Matrix,
+  q : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves the discrete Lyapunov (Stein) equation $A X A^T - X + Q = 0$ (equivalently $X - A X A^T = Q$) via Real Schur reduction and $O(n^3)$ block back-substitution. Raises `@numeric.InvalidDimension`, `@numeric.SingularMatrix` (when $\lambda_i \lambda_j = 1$), or `@numeric.NonConvergence`.
+
+```moonbit
+let x = @linalg.solve_discrete_lyapunov(a, q)
+```
+
+#### `solve_care`
+
+```moonbit
+pub fn solve_care(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves the Continuous Algebraic Riccati Equation (CARE) $A^T P + P A - P B R^{-1} B^T P + Q = 0$ for the unique symmetric stabilizing solution $P$ via ordered Real Schur decomposition of the $2n \times 2n$ Hamiltonian matrix and Kleinman–Newton polishing. Raises `@numeric.InvalidDimension`, `@numeric.SingularMatrix`, `@numeric.NumericalInstability`, or `@numeric.NonConvergence`.
+
+```moonbit
+let p = @linalg.solve_care(a, b, q, r)
+```
+
+#### `solve_dare`
+
+```moonbit
+pub fn solve_dare(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+  q : @matrix.Matrix,
+  r : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Solves the Discrete Algebraic Riccati Equation (DARE) $A^T P A - P - A^T P B (R + B^T P B)^{-1} B^T P A + Q = 0$ for the symmetric stabilizing solution $P$ via the Structure-preserving Doubling Algorithm (SDA) and discrete Kleinman–Newton polishing. Raises `@numeric.InvalidDimension`, `@numeric.SingularMatrix`, or `@numeric.NonConvergence`.
+
+```moonbit
+let p = @linalg.solve_dare(a, b, q, r)
+```
+
+---
+
+### Complex Linear Algebra
+
+#### `solve_complex`
+
+```moonbit
+pub fn solve_complex(
+  a : @matrix.ComplexMatrix,
+  b : Array[@complex.Complex],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Solves complex square linear system $Ax = b$ via partial-pivoting complex LU. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+#### `solve_complex_matrix`
+
+```moonbit
+pub fn solve_complex_matrix(
+  a : @matrix.ComplexMatrix,
+  b : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+Solves multi-RHS complex matrix equation $A X = B$ via a single complex LU factorization. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+#### `inv_complex`
+
+```moonbit
+pub fn inv_complex(
+  a : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+Computes the inverse $A^{-1}$ of a nonsingular square `@matrix.ComplexMatrix`. Raises `@numeric.InvalidDimension` or `@numeric.SingularMatrix`.
+
+#### `det_complex`
+
+```moonbit
+pub fn det_complex(
+  a : @matrix.ComplexMatrix,
+) -> @complex.Complex raise @numeric.NumericError
+```
+
+Computes the complex determinant $\det(A)$ via partial-pivoting complex LU (returns `0 + 0i` if singular). Raises `@numeric.InvalidDimension` if non-square.
+
+#### `cholesky_complex`
+
+```moonbit
+pub fn cholesky_complex(
+  a : @matrix.ComplexMatrix,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+Hermitian positive-definite Cholesky factorization $A = L L^H$ returning lower-triangular $L$ with strictly positive real diagonal. Raises `@numeric.InvalidDimension` or `@numeric.NotPositiveDefinite`.
+
+#### `qr_complex`
+
+```moonbit
+pub fn qr_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexQrResult raise @numeric.NumericError
+```
+
+Thin complex Householder QR decomposition $A = Q R$ ($Q^H Q = I_k$, $R$ upper triangular with real non-negative diagonal).
+
+#### `eigh_complex`
+
+```moonbit
+pub fn eigh_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexEighResult raise @numeric.NumericError
+```
+
+Hermitian eigendecomposition $A V = V \operatorname{diag}(\lambda)$ via complex Householder tridiagonalization, phase absorption, and direct real implicit-shift QL. Returns real eigenvalues sorted ascending and unitary eigenvectors. Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+#### `eigh_complex_generalized`
+
+```moonbit
+pub fn eigh_complex_generalized(
+  a : @matrix.ComplexMatrix,
+  b : @matrix.ComplexMatrix,
+) -> ComplexEighResult raise @numeric.NumericError
+```
+
+Generalized Hermitian eigendecomposition $A V = B V \operatorname{diag}(\lambda)$ for Hermitian `a` and Hermitian positive-definite `b` (e.g., non-orthogonal DFT / LCAO $H c = E S c$). Returns ascending real eigenvalues and $B$-orthonormal eigenvectors ($V^H B V = I$). Raises `@numeric.InvalidDimension`, `@numeric.NotPositiveDefinite`, or `@numeric.NonConvergence`.
+
+#### `svd_complex`
+
+```moonbit
+pub fn svd_complex(
+  a : @matrix.ComplexMatrix,
+) -> ComplexSvdResult raise @numeric.NumericError
+```
+
+Thin complex SVD $A = U \operatorname{diag}(s) V^H$ for any $m \times n$ complex matrix (tall or wide) via complex Householder bidiagonalization and direct real Golub–Kahan QR. Raises `@numeric.NonConvergence` if QR iterations fail to converge.
+
+#### `pinv_complex`
+
+```moonbit
+pub fn pinv_complex(
+  a : @matrix.ComplexMatrix,
+  rcond? : Double = 1.0e-12,
+) -> @matrix.ComplexMatrix raise @numeric.NumericError
+```
+
+Complex Moore–Penrose pseudoinverse $A^+ = V \Sigma^+ U^H$ via `svd_complex` inverting singular values $> \text{rcond} \cdot \sigma_{\max}$.
+
+#### `lstsq_complex`
+
+```moonbit
+pub fn lstsq_complex(
+  a : @matrix.ComplexMatrix,
+  b : Array[@complex.Complex],
+  rcond? : Double = 1.0e-12,
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Complex minimum-norm least-squares solution $\min_x \|Ax - b\|_2$ via `svd_complex`. Raises `@numeric.InvalidDimension` if `a.rows() != b.length()`.

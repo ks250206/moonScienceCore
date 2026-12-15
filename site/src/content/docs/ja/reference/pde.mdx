@@ -1,53 +1,667 @@
 ---
-title: pde — 差分法（FDM）・有限体積法（FVM）・2D P1 有限要素法（FEM）
-description: ks250206/moonScienceCore/pde の API リファレンス。1D/2D FDM Poisson・熱拡散・移流拡散、1D 保存型 FVM 不均一拡散、および 2D P1 三角形 Galerkin FEM（Dirichlet / Neumann / Robin 混合境界）。
+title: pde — 1D/2D/3D FDM・FVM・FEM・弾性・フェーズフィールド PDE ソルバ
+description: ks250206/moonScienceCore/pde パッケージの完全 API リファレンス。1D/2D/3D ポアソン・熱伝導ソルバ（三重対角 FDM、O(N log N) DST-I 高速ポアソン、P1 三角形・四面体 FEM、混合 Robin/Neumann 境界）、保存型 FVM 拡散、風上移流拡散、非線形 Picard 拡散、2D CST 線形弾性 FEM、Eyre 安定化スペクトル Cahn-Hilliard / Allen-Cahn。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/pde`
 
-`pde` パッケージは `@mesh` と `@sparse` の上に 3 大 PDE 離散化手法を統合実装しています。**FDM**（1D/2D Poisson、1D Crank–Nicolson および 2D 後退 Euler 熱/Fick 拡散、風上安定化移流拡散）、**FVM**（不均一拡散係数 $-\frac{d}{dx}(D(x)\frac{du}{dx}) = s(x)$ の保存型離散化）、および **FEM**（2D 1 次 $P_1$ 三角形 Galerkin 有限要素法）を提供します。
+`ks250206/moonScienceCore/pde` は、1 次元・2 次元・3 次元領域における有限差分法（FDM）・有限体積法（FVM）・線形 Galerkin 有限要素法（FEM）・フーリエスペクトル法による偏微分方程式ソルバ群を提供します。楕円型ポアソン問題（1D 三重対角、厳密 $\mathcal{O}(N \log N)$ 2D 第 1 種 DST 高速ポアソン、Dirichlet および混合 Robin/Neumann 辺対応の 2D P1 三角形 FEM、3D P1 四面体 FEM）、放物型拡散・熱伝導（1D 事前分解 Crank–Nicolson、1D 不均質拡散係数 FVM、1D 風上移流拡散、1D 非線形 Picard 拡散、2D 後退オイラー `IC(0)`-PCG、3D 整合質量後退オイラー FEM）、2D 線形等方弾性（定ひずみ三角形 CST FEM と von Mises 応力評価）、および 2D 周期 Eyre 安定化スペクトルフェーズフィールド（Cahn–Hilliard / Allen–Cahn）を網羅しています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 C FFI 不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理モデルとアルゴリズム概要
+
+### 楕円型・放物型離散化
+
+- **2D 高速ポアソン（`solve_poisson_2d_fdm`）:** 均一格子上の 5 点差分 $-\nabla^2 u = f$ に対し、非ゼロ Dirichlet 境界項を内部右辺へ畳み込んだうえで、`@fft.FftPlan`（非 2 冪サイズには Bluestein chirp-$z$ を自動適用）による 2D 第 1 種離散サイン変換（DST-I）で $\mathcal{O}(N \log N)$ 厳密対角化します。離散固有値は次式です。
+  $$
+  \lambda_{k_x, k_y} = \frac{4}{h_x^2}\sin^2\!\left(\frac{\pi k_x}{2(M_x+1)}\right) + \frac{4}{h_y^2}\sin^2\!\left(\frac{\pi k_y}{2(M_y+1)}\right)
+  $$
+- **P1 Galerkin FEM（2D・3D）:** 対称要素剛性行列 $K^e_{ab} = \int_e \nabla \phi_a \cdot \nabla \phi_b\, d\Omega$（2D は重心 1 点積分、3D は 4 点対称 Keast/Gauss 積分）を組み上げ、Dirichlet 境界を対称消去して SPD 性を保ったまま `@sparse.cg_ic0` または `@sparse.sparse_cholesky` で解きます。
+- **2D 線形弾性（`solve_elasticity_2d_fem`）:** 平面応力・平面ひずみ両対応の定ひずみ三角形（CST）要素 $K_e = A_e B^T D B$ を組み立て、`n_dof <= 2000` では疎コレスキー分解、それ以上では `IC(0)`-PCG（未収束時はコレスキーへフォールバック）で変位を求め、各要素のコーシー応力 $(\sigma_{xx}, \sigma_{yy}, \tau_{xy})$ および von Mises 相当応力 $\sigma_{\text{vM}}$ を算出します。
+
+### Eyre 安定化スペクトル・フェーズフィールド発展
+
+`solve_cahn_hilliard_2d` と `solve_allen_cahn_2d` は、2D 周期領域上で二重井戸型 Ginzburg–Landau 自由エネルギー
+$$
+\mathcal{F}[u] = \iint_{\Omega} \left[\frac{1}{4}\left(u^2 - 1\right)^2 + \frac{\kappa}{2}\lvert \nabla u \rvert^2\right] dx\, dy
+$$
+（Allen–Cahn では $\kappa = \varepsilon^2$）を、無条件エネルギー安定な凸分割（Eyre 安定化係数 $S$）半陰的 2D 実数・半複素フーリエスペクトル法で時間発展させます。
+
+- **Cahn–Hilliard:** $\hat{c}^{n+1}(\mathbf{k}) = \dfrac{\hat{c}^n - \Delta t M k^2 \widehat{(c^3 - (1+S)c)}^n}{1 + \Delta t M (S k^2 + \kappa k^4)}$（総質量 $\iint c\,dx\,dy$ を保存）。
+- **Allen–Cahn:** $\hat{\phi}^{n+1}(\mathbf{k}) = \dfrac{\hat{\phi}^n - \Delta t L \widehat{(\phi^3 - (1+S)\phi)}^n}{1 + \Delta t L (S + \varepsilon^2 k^2)}$（非保存勾配流）。
 
 ## クイックスタート
 
 ```moonbit
-fn pde_example() -> Unit raise @numeric.NumericError {
-  // 非構造三角形メッシュ上の 2D Poisson -nabla^2 u = f を P1 FEM + 疎行列 CG で求解
-  let mesh = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
-  let u = @pde.solve_poisson_2d_fem(
-    mesh,
-    fn(x, y) { 2.0 * y * (1.0 - y) + 2.0 * x * (1.0 - x) },
-    fn(_, _) { 0.0 },
+fn pde_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. 1D ポアソン -u'' = 2 on [0, 1], u(0) = 0, u(1) = 0 => u(x) = x(1 - x)
+  let g1 = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+  let rhs = Array::make(g1.len(), 2.0)
+  let u1 = @pde.solve_poisson_1d_fdm(
+    g1,
+    rhs,
+    @pde.BoundaryCond::Dirichlet(0.0),
+    @pde.BoundaryCond::Dirichlet(0.0),
   )
-  println("FEM nodes solved: \{u.length()}")
+
+  // 2. 2D P1 三角形 FEM によるポアソン方程式
+  let tri = @mesh.TriMesh2D::rectangle(0.0, 1.0, 12, 0.0, 1.0, 12)
+  let u2 = @pde.solve_poisson_2d_fem(
+    tri,
+    fn(x, y) { 2.0 * @numeric.PI * @numeric.PI * @math.sin(@numeric.PI * x) * @math.sin(@numeric.PI * y) },
+    fn(_x, _y) { 0.0 },
+  )
+
+  // 3. 2D 周期 Cahn-Hilliard スピノーダル分解
+  let c0 = Array::makei(32, fn(j) {
+    Array::makei(32, fn(i) { 0.1 * @math.sin(0.4 * i.to_double()) * @math.cos(0.4 * j.to_double()) })
+  })
+  let pf = @pde.solve_cahn_hilliard_2d(c0, 6.2831853, 6.2831853, 0.01, 20, kappa=0.02)
+
+  println("u1(0.5) = \{u1[25]}, n_nodes_2d = \{u2.length()}, final_energy = \{pf.final_energy}")
 }
 ```
 
-## ソルバ一覧
+---
 
-| 関数 | 離散化・支配方程式 |
-| --- | --- |
-| `solve_poisson_1d_fdm(grid, rhs, bc_left, bc_right)` | `Dirichlet` / `Neumann` 境界対応の 1D FDM $-u'' = f$（$O(N)$ 三重対角解法）。 |
-| `solve_heat_1d_crank_nicolson(grid, u0, alpha, dt, n_steps, u_left, u_right)` | 無条件安定・時間 2 次精度 Crank–Nicolson 法（$\partial_t u = \alpha \partial_{xx} u$）。 |
-| `solve_diffusion_1d_fvm(grid, diffusivity, source, u_left, u_right)` | 調和平均界面拡散係数による保存型 1D FVM（$-\frac{d}{dx}(D(x) u') = s(x)$）。 |
-| `solve_advection_diffusion_1d(grid, velocity, diffusivity, source, u_left, u_right)` | 高ペクレ数でも振動しない風上安定化 1D 移流拡散 FDM。 |
-| `solve_poisson_2d_fdm(grid, rhs_fn, bc_fn, tol?)` | 2D 5 点差分ステンシルを CSR に組立て `@sparse.cg` で求解。 |
-| `solve_heat_2d_fdm(grid, u0, alpha, dt, n_steps, bc_fn, tol?)` | `@sparse.cg` による 2D 非定常後退 Euler 熱・拡散ソルバ。 |
-| `solve_poisson_2d_fem` / `solve_poisson_2d_fem_mixed` | 純 Dirichlet 境界および Dirichlet + Neumann / Robin（`RobinEdge`）混合境界対応の 2D $P_1$ 三角形 Galerkin FEM。 |
-| `solve_poisson_3d_fem` / `solve_heat_3d_fem` | `TetMesh3D` 上の 3D 1 次 $P_1$ 四面体 Galerkin FEM（4 点 Keast/Gauss 四面体求積、疎 PCG Poisson 解法、および疎 Cholesky 再利用型 後退 Euler 3D 非定常熱拡散）。 |
+## 定数・エラー型
+
+このパッケージ独自の定数やエラー型はありません。すべてのソルバは `@numeric.NumericError` を送出します。
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| バリアント | `pde` での発生条件 |
+| :--- | :--- |
+| `InvalidDimension(String)` | 配列長と格子・セル数の不一致（`solve_poisson_1d_fdm`, `solve_diffusion_1d_fvm`）、セル数 3 未満（`solve_nonlinear_diffusion_1d`）、格子サイズ $2 \times 2$ 未満（`solve_cahn_hilliard_2d`, `solve_allen_cahn_2d`）、または空メッシュ（`solve_elasticity_2d_fem`）。 |
+| `InvalidInput(String)` | 非正の拡散係数・`alpha`・`dt`・`dx`・領域長 `lx`/`ly`・`mobility`、負の `n_steps`/`kappa`/`epsilon`、節点数 3 未満、または空の 3D メッシュ（`solve_poisson_3d_fem`）。 |
+| `OutOfRange(String)` | 弾性定数不正（`youngs_modulus <= 0.0`, `poisson_ratio <= -1.0`, `poisson_ratio >= 0.5`）または `solve_elasticity_2d_fem` で境界節点番号が範囲外。 |
+| `SingularMatrix(String)` | 3D FEM での体積ゼロ退化四面体、または特異な三重対角・疎線形系（例: 両端 Neumann の 1D ポアソン）。 |
+| `NotPositiveDefinite(String)` / `NonConvergence(String)` | 剛体変位モードが未拘束な弾性問題などで `@sparse.sparse_cholesky` や `@sparse.cg_ic0` から伝播します。 |
 
 ---
 
-## Phase-Field・非線形拡散・2D 弾性体 FEM（`v0.2.0`）
+## 型リファレンス
 
-| 関数 | 方程式・手法 | 戻り値 |
-| --- | --- | --- |
-| `solve_cahn_hilliard_2d(c0, lx, ly, dt, n_steps, mobility?, kappa?, stabilization?)` | 質量厳密保存 Eyre 安定化半陰的フーリエスペクトル Cahn–Hilliard ソルバ | `PhaseFieldResult` |
-| `solve_allen_cahn_2d(phi0, lx, ly, dt, n_steps, mobility?, epsilon?, stabilization?)` | 半陰的フーリエスペクトル Allen–Cahn 粒成長ソルバ | `PhaseFieldResult` |
-| `solve_nonlinear_diffusion_1d(u0, dx, dt, n_steps, diffusivity, left_dirichlet?, right_dirichlet?, picard_iters?)` | 保存型有限体積 Picard 陰解法による非線形 Fick 拡散 $\partial_t u = \partial_x(D(u)\partial_x u)$ | `Array[Double]` |
-| `solve_elasticity_2d_fem(mesh, youngs_modulus, poisson_ratio, dirichlet_bcs, nodal_loads?, body_force?, plane_stress?)` | 2 次元線形等方弾性体 P1 三角形 FEM（平面応力・平面ひずみ・von Mises 応力算出） | `Elasticity2DResult` |
+### `BoundaryCond`
+
+1D FDM ポアソン方程式の境界条件を指定する列挙型です。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum BoundaryCond {
+  Dirichlet(Double)
+  Neumann(Double)
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `Dirichlet(Double)` | 境界端での基本境界条件 $u = \text{value}$。 |
+| `Neumann(Double)` | 外向き法線流束条件 $\frac{\partial u}{\partial n} = \text{flux}$（左端では $-u'(a) = \text{flux}$、右端では $+u'(b) = \text{flux}$）。 |
+
+### `RobinEdge`
+
+混合境界 2D FEM（`solve_poisson_2d_fem_mixed`）で境界辺 `(n0, n1)` に $\frac{\partial u}{\partial n} + \gamma u = g$ を課すための構造体です。
+
+```moonbit
+#derive(Debug)
+pub(all) struct RobinEdge {
+  n0 : Int
+  n1 : Int
+  gamma : Double
+  flux : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `n0` | `Int` | `mesh.vertices` 上の第 1 端点インデックス。 |
+| `n1` | `Int` | `mesh.vertices` 上の第 2 端点インデックス。 |
+| `gamma` | `Double` | Robin 伝達係数 $\gamma$（`0.0` で純粋 Neumann 流束 $\frac{\partial u}{\partial n} = \text{flux}$）。 |
+| `flux` | `Double` | 辺上の規定流束・境界ソース項 $g$。 |
+
+### `PhaseFieldResult`
+
+`solve_cahn_hilliard_2d` および `solve_allen_cahn_2d` の出力構造体です。
+
+```moonbit
+#derive(Debug)
+pub struct PhaseFieldResult {
+  field : Array[Array[Double]]
+  final_energy : Double
+  total_mass : Double
+  n_steps : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `field` | `Array[Array[Double]]` | 最終 2D 秩序変数場 `field[j][i]`（`ny` 行 $\times$ `nx` 列）。 |
+| `final_energy` | `Double` | 最終離散周期 Ginzburg–Landau 自由エネルギー $\iint \left[\frac{1}{4}(u^2 - 1)^2 + \frac{\kappa}{2}\lvert\nabla u\rvert^2\right] dx\,dy$。 |
+| `total_mass` | `Double` | 空間積分 $\iint u\,dx\,dy$（Cahn–Hilliard では計算機精度で保存されます）。 |
+| `n_steps` | `Int` | 実行された時間ステップ数。 |
+
+### `Elasticity2DResult`
+
+`solve_elasticity_2d_fem` が返す節点変位および要素応力場です。
+
+```moonbit
+#derive(Debug)
+pub struct Elasticity2DResult {
+  ux : Array[Double]
+  uy : Array[Double]
+  sigma_xx : Array[Double]
+  sigma_yy : Array[Double]
+  tau_xy : Array[Double]
+  von_mises : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `ux` | `Array[Double]` | 節点 $x$ 方向変位 $u_x$（長さ `mesh.vertices.length()`）。 |
+| `uy` | `Array[Double]` | 節点 $y$ 方向変位 $u_y$（長さ `mesh.vertices.length()`）。 |
+| `sigma_xx` | `Array[Double]` | 各三角形要素の垂直応力 $\sigma_{xx}$（長さ `mesh.triangles.length()`）。 |
+| `sigma_yy` | `Array[Double]` | 各三角形要素の垂直応力 $\sigma_{yy}$（長さ `mesh.triangles.length()`）。 |
+| `tau_xy` | `Array[Double]` | 各三角形要素のせん断応力 $\tau_{xy}$（長さ `mesh.triangles.length()`）。 |
+| `von_mises` | `Array[Double]` | 各三角形要素の von Mises 相当応力 $\sigma_{\text{vM}}$（平面ひずみ時は $\sigma_{zz} = \nu(\sigma_{xx} + \sigma_{yy})$ を考慮）。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 1D FDM・FVM ソルバ
+
+#### `solve_poisson_1d_fdm`
+
+```moonbit
+pub fn solve_poisson_1d_fdm(
+  grid : @mesh.Grid1D,
+  rhs : Array[Double],
+  bc_left : BoundaryCond,
+  bc_right : BoundaryCond,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+均一な `@mesh.Grid1D` 上で 1D ポアソン方程式 $-u''(x) = f(x)$ を 2 次中心差分と $\mathcal{O}(N)$ 三重対角ソルバ（`@linalg.solve_tridiagonal`）で解きます。両端に任意の `Dirichlet` / `Neumann` 境界条件を指定できます（解の一意性のため少なくとも一方は `Dirichlet` が必要です）。
+
+- **引数:**
+  - `grid`: 節点数 `n >= 3` の均一 1D 格子。
+  - `rhs`: 長さ `grid.len()` のソース項配列 $f(x_i)$。
+  - `bc_left`, `bc_right`: 左端 `grid.x[0]`・右端 `grid.x[n - 1]` の境界条件。
+- **戻り値:** 長さ `grid.len()` の節点解配列 `u`。
+- **送出エラー:** `rhs.length() != n` または `n < 3` で `@numeric.InvalidDimension`、両端 Neumann 等で特異系になると `@numeric.SingularMatrix`。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 21)
+let f = Array::make(g.len(), 1.0)
+let u = @pde.solve_poisson_1d_fdm(g, f, @pde.Dirichlet(0.0), @pde.Neumann(0.0))
+```
+
+#### `solve_heat_1d_crank_nicolson`
+
+```moonbit
+pub fn solve_heat_1d_crank_nicolson(
+  grid : @mesh.Grid1D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+1D 熱伝導・フィック拡散方程式 $\frac{\partial u}{\partial t} = \alpha \frac{\partial^2 u}{\partial x^2}$ を、無条件安定な 2 次精度 Crank–Nicolson 法（定数 Dirichlet 境界 `u_left`, `u_right`）で `n_steps` ステップ進めます。定数対称三重対角行列を時間ループ前に 1 回だけ事前分解するため、ステップごとのヒープ確保はゼロです。
+
+- **引数:**
+  - `grid`: 均一 1D 格子（`n >= 3`）。
+  - `u0`: 長さ `grid.len()` の初期節点プロファイル。
+  - `alpha`, `dt`: 正の拡散係数および時間刻み（`> 0.0`）。
+  - `n_steps`: 進行ステップ数。
+  - `u_left`, `u_right`: 左右端の固定 Dirichlet 値。
+- **戻り値:** 時刻 $t = n_{\text{steps}} \Delta t$ の節点解配列。
+- **送出エラー:** `u0.length() != n`、`alpha <= 0.0`、`dt <= 0.0`、または `n < 3` で `@numeric.InvalidInput`。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 51)
+let u0 = g.x.map(fn(x) { @math.sin(@numeric.PI * x) })
+let u_final = @pde.solve_heat_1d_crank_nicolson(g, u0, 0.1, 0.01, 50, 0.0, 0.0)
+```
+
+#### `solve_diffusion_1d_fvm`
+
+```moonbit
+pub fn solve_diffusion_1d_fvm(
+  grid : @mesh.Grid1D,
+  diffusivity : Array[Double],
+  source : Array[Double],
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+空間変動する拡散係数を持つ 1D 定常保存拡散 $-\frac{d}{dx}\!\left(D(x)\frac{du}{dx}\right) = s(x)$ を、セル中心有限体積法（FVM、不等間隔格子対応）で解きます。セル界面の調和平均透過率 $T_{i+1/2} = \frac{2}{\Delta x_i / D_i + \Delta x_{i+1} / D_{i+1}}$ により、異種材料界面を跨いでも流束連続性を厳密に保存します。
+
+- **引数:**
+  - `grid`: `n_cells = grid.len() - 1` 個のセルを定義する 1D 格子（`n_cells >= 2`）。
+  - `diffusivity`: 長さ `n_cells` のセル拡散係数 $D_i$。
+  - `source`: 長さ `n_cells` のセル体積ソース項 $s_i$。
+  - `u_left`, `u_right`: 左右端の Dirichlet 境界値。
+- **戻り値:** 長さ `n_cells` のセル中心解配列（座標は `grid.cell_centers()` に対応）。
+- **送出エラー:** 配列長不一致または `n_cells < 2` のとき `@numeric.InvalidDimension`。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 41)
+let nc = g.len() - 1
+let d = Array::makei(nc, fn(i) { if i < nc / 2 { 1.0 } else { 10.0 } })
+let s = Array::make(nc, 0.0)
+let u_cells = @pde.solve_diffusion_1d_fvm(g, d, s, 0.0, 1.0)
+```
+
+#### `solve_advection_diffusion_1d`
+
+```moonbit
+pub fn solve_advection_diffusion_1d(
+  grid : @mesh.Grid1D,
+  velocity : Double,
+  diffusivity : Double,
+  source : Array[Double],
+  u_left : Double,
+  u_right : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+均一な `@mesh.Grid1D` 上の 1D 定常移流拡散方程式 $-D u''(x) + v u'(x) = s(x)$ を 1 次風上差分で安定化離散化して解きます。任意のセルペクレ数 $\text{Pe} = \frac{\lvert v \rvert h}{D}$ に対して非物理的な数値振動を抑止します。
+
+- **引数:**
+  - `grid`: 均一 1D 格子（`n >= 3`）。
+  - `velocity`: 移流速度 $v$（正負いずれも可）。
+  - `diffusivity`: 正の拡散係数 $D > 0$。
+  - `source`: 長さ `grid.len()` の節点ソース配列。
+  - `u_left`, `u_right`: 左右端の Dirichlet 境界値。
+- **戻り値:** 長さ `grid.len()` の節点解配列。
+- **送出エラー:** `source.length() != n`、`diffusivity <= 0.0`、または `n < 3` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let g = @mesh.Grid1D::uniform(0.0, 1.0, 101)
+let u = @pde.solve_advection_diffusion_1d(g, 20.0, 0.1, Array::make(g.len(), 0.0), 0.0, 1.0)
+```
+
+#### `solve_nonlinear_diffusion_1d`
+
+```moonbit
+pub fn solve_nonlinear_diffusion_1d(
+  u0 : Array[Double],
+  dx : Double,
+  dt : Double,
+  n_steps : Int,
+  diffusivity : (Double) -> Double,
+  left_dirichlet? : Double,
+  right_dirichlet? : Double,
+  picard_iters? : Int = 6,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+均一セル中心格子（間隔 `dx`）上の 1D 非線形フィック拡散方程式 $\frac{\partial u}{\partial t} = \frac{\partial}{\partial x}\!\left(D(u)\frac{\partial u}{\partial x}\right)$ を、保存型有限体積法と Picard 反復付き後退オイラー法（最大更新量 `< 1.0e-11` で早期収束）で時間発展させます。`left_dirichlet` / `right_dirichlet` が省略（`None`）された端にはゼロ流束（同次 Neumann）条件を課します。
+
+- **引数:**
+  - `u0`: 初期セル値配列（長さ `>= 3`）。
+  - `dx`, `dt`: 正のセル幅および時間刻み。
+  - `n_steps`: 時間ステップ数（`>= 0`）。
+  - `diffusivity`: 状態依存拡散係数コールバック $u \mapsto D(u)$。
+  - `left_dirichlet`, `right_dirichlet` *（省略可能）*: セル `0` およびセル `n - 1` の固定 Dirichlet 値。省略時はゼロ流束境界。
+  - `picard_iters` *（既定値 `6`）*: 1 時間ステップあたりの最大 Picard 不動点反復回数。
+- **戻り値:** 時刻 $t = n_{\text{steps}} \Delta t$ のセル中心解配列。
+- **送出エラー:** `u0.length() < 3` で `@numeric.InvalidDimension`、`dx <= 0.0`・`dt <= 0.0`・`n_steps < 0` で `@numeric.InvalidInput`。
+
+```moonbit
+// 濃度依存拡散係数 D(u) = 0.1 + 0.5 * u^2、両端断熱条件
+let u0 = Array::makei(40, fn(i) { if i < 20 { 1.0 } else { 0.0 } })
+let u_end = @pde.solve_nonlinear_diffusion_1d(
+  u0,
+  0.025,
+  0.005,
+  40,
+  fn(c) { 0.1 + 0.5 * c * c },
+)
+```
+
+---
+
+### 2D FDM・FEM ソルバ
+
+#### `solve_poisson_2d_fdm`
+
+```moonbit
+pub fn solve_poisson_2d_fdm(
+  grid : @mesh.Grid2D,
+  rhs_fn : (Double, Double) -> Double,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+均一な `@mesh.Grid2D` 上の 2D ポアソン方程式 $-\nabla^2 u = f(x, y)$（Dirichlet 境界 `bc_fn(x, y)`）を厳密 $\mathcal{O}(N \log N)$ 2D 第 1 種 DST 高速ポアソンソルバで解きます。5 点差分方程式の厳密解を計算機精度で直接算出します（`tol` は API 互換性のため受理されます）。
+
+- **引数:**
+  - `grid`: 均一 2D デカルト格子（`@mesh.Grid2D`）。
+  - `rhs_fn`: 内部ソース関数 $(x, y) \mapsto f(x, y)$。
+  - `bc_fn`: Dirichlet 境界値関数 $(x, y) \mapsto g(x, y)$。
+  - `tol` *（既定値 `1.0e-10`）*: 互換用引数（直接 DST-I 解法は反復不要で厳密です）。
+- **戻り値:** 行優先 1 次元配列 `u`（長さ `nx * ny`、`grid.node_index(ix, iy)` で参照）。
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 1.0, 33, 0.0, 1.0, 33)
+let u = @pde.solve_poisson_2d_fdm(
+  g,
+  fn(_x, _y) { -4.0 },
+  fn(x, y) { x * x + y * y },
+)
+```
+
+#### `solve_heat_2d_fdm`
+
+```moonbit
+pub fn solve_heat_2d_fdm(
+  grid : @mesh.Grid2D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+均一 `@mesh.Grid2D` 上の 2D 非定常熱伝導方程式 $\frac{\partial u}{\partial t} = \alpha \nabla^2 u$ を無条件安定な後退オイラー法で時間発展させます。定数 SPD 行列・境界持ち上げ項・`IC(0)` 前処理器をループ前に 1 回だけ構築し、各ステップをウォームスタート付き `@sparse.cg_with_ic0` で解きます。
+
+- **引数:**
+  - `grid`: 均一 2D 格子。
+  - `u0`: 長さ `grid.nx() * grid.ny()` の初期節点場。
+  - `alpha`, `dt`: 正の拡散係数および時間刻み（`> 0.0`）。
+  - `n_steps`: 後退オイラーステップ数（`0` で `u0` のコピーを返却）。
+  - `bc_fn`: 時間不変の Dirichlet 境界値関数 $(x, y) \mapsto g(x, y)$。
+  - `tol` *（既定値 `1.0e-10`）*: `IC(0)`-PCG の相対残差許容値。
+- **戻り値:** 時刻 $t = n_{\text{steps}} \Delta t$ の 1 次元節点場。
+- **送出エラー:** `u0.length() != nx * ny`、`alpha <= 0.0`、または `dt <= 0.0` のとき `@numeric.InvalidInput`。
+
+```moonbit
+let g = @mesh.Grid2D::uniform(0.0, 1.0, 21, 0.0, 1.0, 21)
+let u0 = Array::make(g.nx() * g.ny(), 1.0)
+let u = @pde.solve_heat_2d_fdm(g, u0, 0.1, 0.01, 20, fn(_x, _y) { 0.0 })
+```
+
+#### `solve_poisson_2d_fem`
+
+```moonbit
+pub fn solve_poisson_2d_fem(
+  mesh : @mesh.TriMesh2D,
+  rhs_fn : (Double, Double) -> Double,
+  bc_fn : (Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+非構造または構造 `@mesh.TriMesh2D` 上のポアソン方程式 $-\nabla^2 u = f(x, y)$ を線形 P1 三角形 Galerkin 有限要素法で解きます。`mesh.boundary_nodes` の全節点に `bc_fn(x, y)` を対称消去で課し、`@sparse.cg_ic0` により求解します。
+
+- **引数:**
+  - `mesh`: 2D 三角形メッシュ（`@mesh.TriMesh2D`）。
+  - `rhs_fn`: 三角形重心で評価されるソース関数 $(x, y) \mapsto f(x, y)$。
+  - `bc_fn`: `mesh.boundary_nodes` 上の Dirichlet 境界関数 $(x, y) \mapsto g(x, y)$。
+  - `tol` *（既定値 `1.0e-10`）*: PCG 相対残差許容値。
+- **戻り値:** 長さ `mesh.vertices.length()` の節点解配列。
+
+```moonbit
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 16, 0.0, 1.0, 16)
+let u = @pde.solve_poisson_2d_fem(m, fn(_x, _y) { 1.0 }, fn(_x, _y) { 0.0 })
+```
+
+#### `solve_poisson_2d_fem_mixed`
+
+```moonbit
+pub fn solve_poisson_2d_fem_mixed(
+  mesh : @mesh.TriMesh2D,
+  rhs_fn : (Double, Double) -> Double,
+  dirichlet_nodes : Array[Int],
+  dirichlet_fn : (Double, Double) -> Double,
+  robin_edges : Array[RobinEdge],
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`@mesh.TriMesh2D` 上のポアソン方程式 $-\nabla^2 u = f(x, y)$ を混合境界条件で解きます。`dirichlet_nodes` に基本境界条件を、`robin_edges` に自然境界条件 $\frac{\partial u}{\partial n} + \gamma u = \text{flux}$（整合辺質量 $\gamma L_e \begin{pmatrix} 1/3 & 1/6 \\ 1/6 & 1/3 \end{pmatrix}$ および辺荷重 $\frac{1}{2} L_e \cdot \text{flux}$）を適用します。明示指定されない境界辺は自動的に同次 Neumann（$\frac{\partial u}{\partial n} = 0$）となります。
+
+- **引数:**
+  - `mesh`: 2D 三角形メッシュ。
+  - `rhs_fn`: 体積ソース関数 $(x, y) \mapsto f(x, y)$。
+  - `dirichlet_nodes`: `dirichlet_fn` で固定する頂点インデックス配列。
+  - `dirichlet_fn`: Dirichlet 値コールバック。
+  - `robin_edges`: `RobinEdge` の配列（純粋 Neumann 流束は `gamma: 0.0`）。
+  - `tol` *（既定値 `1.0e-10`）*: PCG 相対残差許容値。
+- **戻り値:** 長さ `mesh.vertices.length()` の節点解配列。
+
+```moonbit
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 10, 0.0, 1.0, 10)
+let left_nodes = m.boundary_nodes.filter(fn(id) { m.vertices[id].x < 1.0e-12 })
+let robin = [{ n0: 10, n1: 21, gamma: 2.0, flux: 1.0 }]
+let u = @pde.solve_poisson_2d_fem_mixed(
+  m,
+  fn(_x, _y) { 0.0 },
+  left_nodes,
+  fn(_x, _y) { 0.0 },
+  robin,
+)
+```
+
+#### `solve_elasticity_2d_fem`
+
+```moonbit
+pub fn solve_elasticity_2d_fem(
+  mesh : @mesh.TriMesh2D,
+  youngs_modulus : Double,
+  poisson_ratio : Double,
+  dirichlet_bcs : Array[(Int, Double?, Double?)],
+  nodal_loads? : Array[(Int, Double, Double)] = [],
+  body_force? : (Double, Double) = (0.0, 0.0),
+  plane_stress? : Bool = true,
+) -> Elasticity2DResult raise @numeric.NumericError
+```
+
+`@mesh.TriMesh2D` 上の 2D 線形等方弾性問題 $-\nabla \cdot \boldsymbol{\sigma}(\mathbf{u}) = \mathbf{b}$ を定ひずみ三角形（CST）P1 要素で解きます。平面応力（`plane_stress=true`）と平面ひずみ（`plane_stress=false`）の両方に対応し、対称 Dirichlet 消去後の SPD 全体剛性行列を自由度数 `2 * n_nodes <= 2000` では `@sparse.sparse_cholesky_solve`、それ以上では `@sparse.cg_ic0`（未収束時はコレスキーにフォールバック）で解きます。
+
+- **引数:**
+  - `mesh`: 空でない `@mesh.TriMesh2D`。
+  - `youngs_modulus`: ヤング率 $E > 0$。
+  - `poisson_ratio`: ポアソン比 $-1 < \nu < 0.5$。
+  - `dirichlet_bcs`: `(node_index, ux_opt, uy_opt)` の配列（`None` は自由度非拘束）。剛体移動・回転を拘束する必要があります。
+  - `nodal_loads` *（既定値 `[]`）*: 集中節点荷重 `(node_index, fx, fy)` の配列。
+  - `body_force` *（既定値 `(0.0, 0.0)`）*: 一様体積力 $(b_x, b_y)$（各三角形の 3 頂点へ $A_e / 3$ ずつ等配分）。
+  - `plane_stress` *（既定値 `true`）*: `true` で平面応力、`false` で平面ひずみ。
+- **戻り値:** 節点変位と要素応力・von Mises 応力を収めた `Elasticity2DResult`。
+- **送出エラー:** $E \le 0$・$\nu \notin (-1, 0.5)$・境界節点番号範囲外で `@numeric.OutOfRange`、空メッシュで `@numeric.InvalidDimension`、剛体モード未拘束で `@numeric.NotPositiveDefinite`。
+
+```moonbit
+// 単位正方形の一軸引張: x=0 の u_x を固定（原点は u_y も固定）、x=1 に引張荷重
+let m = @mesh.TriMesh2D::rectangle(0.0, 1.0, 8, 0.0, 1.0, 8)
+let bcs : Array[(Int, Double?, Double?)] = []
+let loads : Array[(Int, Double, Double)] = []
+for id = 0; id < m.vertices.length(); id = id + 1 {
+  let p = m.vertices[id]
+  if p.x < 1.0e-12 {
+    bcs.push((id, Some(0.0), if p.y < 1.0e-12 { Some(0.0) } else { None }))
+  } else if (p.x - 1.0).abs() < 1.0e-12 {
+    let w = if p.y < 1.0e-12 || (p.y - 1.0).abs() < 1.0e-12 { 0.5 } else { 1.0 }
+    loads.push((id, 100.0 * w / 8.0, 0.0))
+  }
+}
+let res = @pde.solve_elasticity_2d_fem(m, 1.0e5, 0.3, bcs, nodal_loads=loads)
+```
+
+---
+
+### 3D 四面体 FEM ソルバ
+
+#### `solve_poisson_3d_fem`
+
+```moonbit
+pub fn solve_poisson_3d_fem(
+  mesh : @mesh.TetMesh3D,
+  rhs_fn : (Double, Double, Double) -> Double,
+  bc_fn : (Double, Double, Double) -> Double,
+  tol? : Double = 1.0e-10,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+3D 四面体メッシュ `@mesh.TetMesh3D` 上のポアソン方程式 $-\nabla^2 u = f(x, y, z)$ を、`mesh.boundary_nodes[i] == true` の境界節点へ Dirichlet 条件 `bc_fn(x, y, z)` を課して P1 Galerkin FEM で解きます。非ボックス化 P1 勾配計算・4 点対称 Keast/Gauss 四面体数値積分・内部節点への対称 Dirichlet 縮約・`@sparse.cg_ic0`（最大 5000 反復）を使用します。
+
+- **引数:**
+  - `mesh`: 空でない `@mesh.TetMesh3D`。
+  - `rhs_fn`: ソース関数 $(x, y, z) \mapsto f(x, y, z)$。
+  - `bc_fn`: Dirichlet 境界関数 $(x, y, z) \mapsto g(x, y, z)$。
+  - `tol` *（既定値 `1.0e-10`）*: `IC(0)`-PCG 相対残差許容値。
+- **戻り値:** 長さ `mesh.points.length()` の節点解配列。
+- **送出エラー:** メッシュが空のとき `@numeric.InvalidInput`、体積ゼロの退化四面体を含むとき `@numeric.SingularMatrix`。
+
+```moonbit
+let tet = @mesh.TetMesh3D::box(0.0, 1.0, 6, 0.0, 1.0, 6, 0.0, 1.0, 6)
+let u = @pde.solve_poisson_3d_fem(
+  tet,
+  fn(_x, _y, _z) { -6.0 },
+  fn(x, y, z) { x * x + y * y + z * z },
+)
+```
+
+#### `solve_heat_3d_fem`
+
+```moonbit
+pub fn solve_heat_3d_fem(
+  mesh : @mesh.TetMesh3D,
+  u0 : Array[Double],
+  alpha : Double,
+  dt : Double,
+  n_steps : Int,
+  bc_fn : (Double, Double, Double) -> Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+`@mesh.TetMesh3D` 上の 3D 非定常熱・拡散方程式 $\frac{\partial u}{\partial t} = \alpha \nabla^2 u$ を整合 P1 質量行列（対角 $V/10$・非対角 $V/20$）と後退オイラー法 $(M + \alpha \Delta t K) u^{n+1} = M u^n$ で時間積分します。内部節点数 `n_int <= 400` では疎コレスキー分解（`@sparse.sparse_cholesky`）を全ステップで再利用し、大規模メッシュでは `IC(0)` を 1 回だけ構築してウォームスタート付き `@sparse.cg_with_ic0`（`tol=1.0e-11`）で高速に求解します。
+
+- **引数:**
+  - `mesh`: 3D 四面体メッシュ。
+  - `u0`: 長さ `mesh.points.length()` の初期節点値。
+  - `alpha`, `dt`: 正の拡散係数および時間刻み。
+  - `n_steps`: 後退オイラー時間ステップ数（`>= 0`）。
+  - `bc_fn`: 固定 Dirichlet 境界値関数 $(x, y, z) \mapsto g(x, y, z)$。
+- **戻り値:** 時刻 $t = n_{\text{steps}} \Delta t$ の節点解配列。
+- **送出エラー:** `u0.length() != mesh.points.length()`、`alpha <= 0.0`、`dt <= 0.0`、または `n_steps < 0` で `@numeric.InvalidInput`、退化四面体で `@numeric.SingularMatrix`。
+
+```moonbit
+let tet = @mesh.TetMesh3D::box(0.0, 1.0, 5, 0.0, 1.0, 5, 0.0, 1.0, 5)
+let u0 = tet.points.map(fn(p) {
+  @math.sin(@numeric.PI * p.x) * @math.sin(@numeric.PI * p.y) * @math.sin(@numeric.PI * p.z)
+})
+let u = @pde.solve_heat_3d_fem(tet, u0, 0.1, 0.02, 10, fn(_x, _y, _z) { 0.0 })
+```
+
+---
+
+### 2D 周期スペクトル・フェーズフィールドソルバ
+
+#### `solve_cahn_hilliard_2d`
+
+```moonbit
+pub fn solve_cahn_hilliard_2d(
+  c0 : Array[Array[Double]],
+  lx : Double,
+  ly : Double,
+  dt : Double,
+  n_steps : Int,
+  mobility? : Double = 1.0,
+  kappa? : Double = 0.01,
+  stabilization? : Double = 2.0,
+) -> PhaseFieldResult raise @numeric.NumericError
+```
+
+質量保存型の 2D 周期 Cahn–Hilliard 方程式 $\frac{\partial c}{\partial t} = M \nabla^2\!\left(c^3 - c - \kappa \nabla^2 c\right)$ を $[0, L_x) \times [0, L_y)$ 上で無条件エネルギー安定な Eyre 安定化半陰的フーリエスペクトル法により解きます。事前計算した 2 冪 `@fft.FftPlan` または Bluestein chirp-$z$ プランにより任意の格子サイズ `(ny, nx)`（`>= 2`）に対応し、時間ループ内はヒープ確保ゼロで動作します。
+
+- **引数:**
+  - `c0`: 初期 2D 濃度場 `c0[j][i]`（`ny >= 2`, `nx >= 2`）。
+  - `lx`, `ly`: 正の周期領域サイズ。
+  - `dt`: 正の時間刻み幅。
+  - `n_steps`: 時間ステップ数（`>= 0`）。
+  - `mobility` *（既定値 `1.0`）*: 正の移動度 $M > 0$。
+  - `kappa` *（既定値 `0.01`）*: 勾配エネルギー係数 $\kappa \ge 0$。
+  - `stabilization` *（既定値 `2.0`）*: Eyre 凸分割安定化定数 $S$（$\lvert c \rvert \le 1$ で `2.0` がエネルギー単調減少を保証）。
+- **戻り値:** 発展後の `field`、`final_energy`、保存された `total_mass`、`n_steps` を含む `PhaseFieldResult`。
+- **送出エラー:** `ny < 2` または `nx < 2` で `@numeric.InvalidDimension`、`lx <= 0.0`・`ly <= 0.0`・`dt <= 0.0`・`n_steps < 0`・`mobility <= 0.0`・`kappa < 0.0` で `@numeric.InvalidInput`。
+
+```moonbit
+let c0 = Array::makei(32, fn(j) {
+  Array::makei(32, fn(i) { 0.05 * @math.cos(0.5 * (i + j).to_double()) })
+})
+let res = @pde.solve_cahn_hilliard_2d(c0, 10.0, 10.0, 0.05, 50, kappa=0.05)
+```
+
+#### `solve_allen_cahn_2d`
+
+```moonbit
+pub fn solve_allen_cahn_2d(
+  phi0 : Array[Array[Double]],
+  lx : Double,
+  ly : Double,
+  dt : Double,
+  n_steps : Int,
+  mobility? : Double = 1.0,
+  epsilon? : Double = 0.05,
+  stabilization? : Double = 2.0,
+) -> PhaseFieldResult raise @numeric.NumericError
+```
+
+非保存型の 2D 周期 Allen–Cahn 粒成長・界面運動方程式 $\frac{\partial \phi}{\partial t} = -L\!\left(\phi^3 - \phi - \varepsilon^2 \nabla^2 \phi\right)$ を $[0, L_x) \times [0, L_y)$ 上で Eyre 安定化半陰的 2D フーリエスペクトル法により時間発展させます。
+
+- **引数:**
+  - `phi0`: 初期 2D 秩序変数場 `phi0[j][i]`（`ny >= 2`, `nx >= 2`）。
+  - `lx`, `ly`: 正の周期領域サイズ。
+  - `dt`: 正の時間刻み幅。
+  - `n_steps`: 時間ステップ数（`>= 0`）。
+  - `mobility` *（既定値 `1.0`）*: 正の速度論係数 $L > 0$。
+  - `epsilon` *（既定値 `0.05`）*: 界面幅パラメータ $\varepsilon \ge 0$（勾配エネルギー係数は $\kappa = \varepsilon^2$）。
+  - `stabilization` *（既定値 `2.0`）*: Eyre 安定化定数 $S$。
+- **戻り値:** 発展後の `field`、`final_energy`、`total_mass`、`n_steps` を含む `PhaseFieldResult`。
+- **送出エラー:** `ny < 2` または `nx < 2` で `@numeric.InvalidDimension`、`lx <= 0.0`・`ly <= 0.0`・`dt <= 0.0`・`n_steps < 0`・`mobility <= 0.0`・`epsilon < 0.0` で `@numeric.InvalidInput`。
+
+```moonbit
+let phi0 = Array::makei(32, fn(j) {
+  Array::makei(32, fn(i) {
+    let dx = (i - 16).to_double() / 32.0
+    let dy = (j - 16).to_double() / 32.0
+    if dx * dx + dy * dy < 0.09 { 1.0 } else { -1.0 }
+  })
+})
+let res = @pde.solve_allen_cahn_2d(phi0, 1.0, 1.0, 0.01, 30, epsilon=0.04)
+```

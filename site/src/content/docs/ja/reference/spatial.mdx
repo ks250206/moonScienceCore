@@ -1,48 +1,407 @@
 ---
-title: spatial — 周期境界 KD-Tree・凸包・Delaunay・Voronoi
-description: ks250206/moonScienceCore/spatial の API リファレンス。開放/周期/一般三斜晶格子対応 N 次元 KD-Tree（knn, radius_search）、Andrew 2D 凸包、Bowyer-Watson Delaunay 三角形分割、2D Voronoi 図。
+title: spatial — 周期 KD-Tree・2次元/3次元計算幾何・距離行列・カーネル行列
+description: ks250206/moonScienceCore/spatial パッケージの完全 API リファレンス。LLL 基底簡約による三斜晶周期格子対応 N次元 KD-Tree、2次元/3次元凸包、2次元/3次元 Delaunay 分割、2次元 Voronoi 図、および v0.3.0 BLAS 高速化 pdist・cdist・正定値 kernel_matrix。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/spatial`
 
-`spatial` パッケージは空間インデックスと計算幾何プリミティブを提供します。結晶構造の近接原子探索・配位多面体・動径分布関数（RDF）に直結する **$N$ 次元周期境界 KD-Tree**（`BoxSize::Open | Uniform(L) | Orthogonal(Ls) | Lattice(Mat3)`）に加え、2D 凸包、Bowyer–Watson Delaunay 三角形分割、および双対 Voronoi 図を備えています。
+`ks250206/moonScienceCore/spatial` は、純粋 MoonBit で実装された空間インデックス・2次元/3次元計算幾何・高速距離／カーネル行列パッケージです。
+- **周期境界対応 $N$ 次元 KD-Tree（`KdTree`）**: 開空間・立方/直交周期ボックスに加え、**LLL 格子基底簡約**により全 230 空間群・三斜晶を含む任意の **3 次元非直交結晶格子**（`BoxSize::Lattice(Mat3)`）の最小像近傍探索に対応。ゼロコピー平坦構築 `KdTree::from_flat`、`knn`、`radius_search`、`radius_search_indices` を備えます。
+- **2次元・3次元計算幾何**: Andrew 単調鎖による `convex_hull_2d`、Quickhull による `convex_hull_3d`（表面積・体積算出付き）、スイープライン枝刈り Bowyer–Watson 法の `delaunay_2d`・`delaunay_3d`、および双対 `voronoi_2d`。
+- **距離行列・カーネル行列（v0.3.0）**: `Matrix::mat_mul` 高速化を備えた `pdist`・`cdist`（`Euclidean`, `SqEuclidean`, `Manhattan`, `Chebyshev`, `Cosine`, `Mahalanobis`）と、ガウス過程・SVM・カーネルリッジ回帰向けの正定値 `kernel_matrix`（`Rbf`, `Matern32`, `Matern52`, `Linear`, `Polynomial`, `Laplacian`）。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部依存なし） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数学モデル・アルゴリズム概要
+
+- **LLL 簡約付き周期格子探索（`BoxSize::Lattice`）**: 大きくせん断された三斜晶単位胞 $H = [\mathbf{a}, \mathbf{b}, \mathbf{c}] \in \mathbb{R}^{3 \times 3}$ では、単純な `(-1, 0, +1)^3` の 27 像探索だけでは真の最小像を見落とす場合があります。`KdTree` は構築時に 3 次元 **Lenstra–Lenstra–Lovász（LLL）** ユニモジュラ基底簡約（$\delta = 0.99$）を自動適用し、同一ブラベー格子を張るほぼ直交な基底 $H_{\text{red}}$ 上で AABB 枝刈り付き 27 像探索を行うことで厳密な最小像を保証します。
+- **GEMM 高速化距離計算（`pdist`, `cdist`）**: `Euclidean`, `SqEuclidean`, `Mahalanobis` では平均中心化で桁落ちを防いだ上で次の恒等式を行列積で一括評価します。
+  $$
+  \|x_i - y_j\|_M^2 = x_i^T M x_i + y_j^T M y_j - 2 x_i^T M y_j
+  $$
+  微小な負の丸め誤差は `0.0` にクランプし、不定値なマハラノビス精度行列には `@numeric.NotPositiveDefinite` を送出します。
 
 ## クイックスタート
 
 ```moonbit
 fn spatial_example() -> Unit raise @numeric.NumericError {
-  // 単位立方体の周期境界 KD-Tree（最小像規約）
-  let pts = [[0.05, 0.05, 0.05], [0.95, 0.05, 0.05], [0.5, 0.5, 0.5]]
-  let tree = @spatial.KdTree::new(pts, boxsize=@spatial.BoxSize::Uniform(1.0))
-  let nn = tree.knn([0.05, 0.05, 0.05], 2) // インデックス 1 が周期距離 0.1 でヒット
-  let within = tree.radius_search([0.05, 0.05, 0.05], 0.15)
-  println("nearest dist = \{nn[1].distance}, within r=0.15: \{within.length()}")
+  // 1. 一辺 10 Å の立方周期ボックスにおける 3 次元 KD-Tree 近傍探索
+  let atoms = [[0.2, 0.2, 0.2], [9.8, 0.1, 0.2], [5.0, 5.0, 5.0]]
+  let tree = @spatial.KdTree::new(atoms, boxsize=@spatial.BoxSize::Uniform(10.0))
+  let nn = tree.knn([0.0, 0.0, 0.0], 2)
+
+  // 2. 3 次元凸包の体積・表面積
+  let cube_pts = [
+    @vector.Vec3::new(0.0, 0.0, 0.0), @vector.Vec3::new(1.0, 0.0, 0.0),
+    @vector.Vec3::new(0.0, 1.0, 0.0), @vector.Vec3::new(0.0, 0.0, 1.0),
+    @vector.Vec3::new(1.0, 1.0, 1.0),
+  ]
+  let hull = @spatial.convex_hull_3d(cube_pts)
+
+  // 3. ペア距離行列および Matérn-5/2 カーネル行列（v0.3.0）
+  let x = @matrix.Matrix::from_2d([[0.0, 0.0], [1.0, 0.0], [0.0, 2.0]])
+  let dists = @spatial.pdist(x, metric=@spatial.DistanceMetric::Euclidean)
+  let gram = @spatial.kernel_matrix(x, x, @spatial.KernelKind::Matern52(1.5))
+
+  println("最近傍=\{nn[0].index}, 凸包体積=\{hull.volume}, d(0,1)=\{dists.get(0, 1)}, K(0,1)=\{gram.get(0, 1)}")
 }
 ```
 
-## 型・関数リファレンス
+---
 
-| シンボル | 説明 |
-| --- | --- |
-| `KdTree::new(points, boxsize?, leaf_size?)` | フラット座標バッファ方式の $N$ 次元 KD-Tree を構築。`Open`、`Uniform(L)`、`Orthogonal(Ls)` に加え、三斜晶・単斜晶・六方晶セルの厳密 27 像最小像探索を行う 3 次元一般結晶格子 `Lattice(Mat3)` に対応。 |
-| `KdTree::from_flat(coords, dim, boxsize?, leaf_size?)` | 行優先のフラット座標配列（長さ `n * dim`）からネスト配列確保なしで直接構築。 |
-| `KdTree::knn(query, k)` | 距離昇順で $k$ 近傍の `Neighbor { index, distance }` を返却。 |
-| `KdTree::radius_search(query, radius)` | 最小像距離が `radius` 以内の全近傍を距離昇順で返却。 |
-| `KdTree::radius_search_indices(query, radius)` | ソートや `Neighbor` ボクシングを省略した高速インデックス返却版レンジ探索。 |
-| `convex_hull_2d(points : Array[Vec2]) -> Array[Int]` | Andrew の $O(N\log N)$ 単調鎖法による反時計回り凸包頂点インデックス。 |
-| `delaunay_2d(points : Array[Vec2]) -> Array[(Int, Int, Int)]` | Bowyer–Watson 逐次法による 2D Delaunay 三角形分割。 |
-| `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | 外心頂点および有限稜線からなる双対 2D Voronoi 図。 |
-| `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | 逐次ホライズン法による 3D 凸包（外向き三角形面・凸包頂点・表面積・体積を返却）。 |
-| `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | 3D Bowyer–Watson 法による Delaunay 四面体分割（正体積向き四面体リスト）。 |
+## 定数・エラー型
+
+`spatial` パッケージ固有の定数・エラー型はなく、失敗し得るすべての関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `spatial` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | 空行列・不揃いな点次元、`dim <= 0`、`raw_coords` 長が `dim` の倍数でない、クエリ次元不一致、3 次元以外での `BoxSize::Lattice`、`cdist`/`kernel_matrix` の列数不一致、非 `d x d` マハラノビス精度行列。 |
+| `@numeric.InvalidInput(String)` | 空点群、`leaf_size <= 0`、非正の周期ボックス長、点数不足（2D 分割 `< 3`、3D 凸包/分割 `< 4`）、または退化・共線・共面な 3 次元点群。 |
+| `@numeric.OutOfRange(String)` | `Rbf`/`Matern32`/`Matern52`/`Laplacian` の非正 `length_scale`、または負の多項式次数 `degree`。 |
+| `@numeric.NotPositiveDefinite(String)` | マハラノビス精度行列 `VI` が半正定値でない場合。 |
+| `@numeric.SingularMatrix(String)` | `BoxSize::Lattice` に特異な格子行列を渡した場合。 |
 
 ---
 
-## 3D LLL 格子基底簡約（`v0.2.0`）
+## 型リファレンス
 
-`KdTree::new` / `KdTree::from_flat` に `BoxSize::Lattice(h)` を指定すると、内部で自動的に 3 次元 Lenstra–Lenstra–Lovász（LLL）ユニモジュラ基底簡約を適用します。大きく歪んだ三斜晶セルでも厳密かつ高速な周期最小イメージ近傍探索を保証します。
+### `BoxSize`
+
+`KdTree` の周期境界条件指定です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum BoxSize {
+  Open
+  Uniform(Double)
+  Orthogonal(Array[Double])
+  Lattice(@matrix.Mat3)
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `Open` | 非周期の開ユークリッド空間 $\mathbb{R}^D$。 |
+| `Uniform(Double)` | 全軸共通の辺長 $L > 0$ を持つ超立方周期ボックス。 |
+| `Orthogonal(Array[Double])` | 各軸の辺長 $[L_0, \dots, L_{D-1}]$（$L_d > 0$）を持つ直交周期ボックス。 |
+| `Lattice(@matrix.Mat3)` | 列ベクトルが格子ベクトル $(\mathbf{a}, \mathbf{b}, \mathbf{c})$ である一般 3 次元結晶格子（内部で LLL 基底簡約を自動適用）。 |
+
+### `DistanceMetric`
+
+`pdist` および `cdist` で使用する距離計量です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum DistanceMetric {
+  Euclidean
+  SqEuclidean
+  Manhattan
+  Chebyshev
+  Cosine
+  Mahalanobis(@matrix.Matrix)
+}
+```
+
+| バリアント | 定義式 $d(u, v)$ | 備考 |
+| :--- | :--- | :--- |
+| `Euclidean` | $\|u - v\|_2 = \sqrt{\sum_k (u_k - v_k)^2}$ | 平均中心化＋GEMM 高速化。 |
+| `SqEuclidean` | $\|u - v\|_2^2 = \sum_k (u_k - v_k)^2$ | `sqrt` 不要、RBF カーネル等に最適。 |
+| `Manhattan` | $\|u - v\|_1 = \sum_k \lvert u_k - v_k \rvert$ | マンハッタン（$\ell_1$）距離。 |
+| `Chebyshev` | $\|u - v\|_\infty = \max_k \lvert u_k - v_k \rvert$ | チェビシェフ（$\ell_\infty$）距離。 |
+| `Cosine` | $1 - \frac{u \cdot v}{\|u\|_2 \|v\|_2} \in [0, 2]$ | ゼロベクトル同士は `0.0`、ゼロと非ゼロは `1.0`。 |
+| `Mahalanobis(@matrix.Matrix)` | $\sqrt{(u - v)^T V_I (u - v)}$ | $d \times d$ 対称半正定値精度行列 $V_I = \Sigma^{-1}$ を指定。 |
+
+### `KernelKind`
+
+`kernel_matrix` で評価する正定値カーネル関数です。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum KernelKind {
+  Rbf(Double)
+  Matern32(Double)
+  Matern52(Double)
+  Linear
+  Polynomial(Int, Double)
+  Laplacian(Double)
+}
+```
+
+| バリアント | 引数 | 定義式 $k(x, y)$ |
+| :--- | :--- | :--- |
+| `Rbf(Double)` | `(length_scale)` | $\exp\!\left(-\frac{\|x - y\|_2^2}{2 \ell^2}\right)$ |
+| `Matern32(Double)` | `(length_scale)` | $\left(1 + \frac{\sqrt{3} r}{\ell}\right) \exp\!\left(-\frac{\sqrt{3} r}{\ell}\right)$, $r = \|x - y\|_2$ |
+| `Matern52(Double)` | `(length_scale)` | $\left(1 + \frac{\sqrt{5} r}{\ell} + \frac{5 r^2}{3 \ell^2}\right) \exp\!\left(-\frac{\sqrt{5} r}{\ell}\right)$ |
+| `Linear` | — | $x \cdot y$ |
+| `Polynomial(Int, Double)` | `(degree, coef0)` | $(x \cdot y + \text{coef0})^{\text{degree}}$（`degree >= 0`） |
+| `Laplacian(Double)` | `(length_scale)` | $\exp\!\left(-\frac{\|x - y\|_1}{\ell}\right)$ |
+
+### `Neighbor`
+
+近傍探索または半径探索の 1 ヒットです。
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Neighbor {
+  index : Int
+  distance : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `index` | `Int` | 元の点群配列における 0 始まり添字。 |
+| `distance` | `Double` | クエリ点からのユークリッド（または周期最小像）距離。 |
+
+### `KdTree`
+
+周期ボックスおよび三斜晶結晶格子に対応したキャッシュ局所型 $N$ 次元 KD-Tree です。
+
+```moonbit
+pub struct KdTree {
+  points : Array[Array[Double]]
+  dim : Int
+  box : Array[Double]?
+  lattice : @matrix.Mat3?
+  lattice_inv : @matrix.Mat3?
+  // 非公開フィールド: n_points, coords_perm, perm, box_flat, node_*, bbox_*
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `points` | `Array[Array[Double]]` | 周期ラップ済み点座標（`KdTree::from_flat` 構築時は空配列 `[]`）。 |
+| `dim` | `Int` | 空間次元 $D$。 |
+| `box` | `Array[Double]?` | 直交周期ボックス辺長（`Uniform`/`Orthogonal` のみ `Some`）。 |
+| `lattice` | `@matrix.Mat3?` | `BoxSize::Lattice` 時の LLL 簡約済み 3 次元格子行列 $H_{\text{red}}$。 |
+| `lattice_inv` | `@matrix.Mat3?` | デカルト座標から分率座標への逆行列 $H_{\text{red}}^{-1}$。 |
+
+### `Voronoi2D`
+
+2 次元 Delaunay 三角分割の双対 Voronoi 図です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Voronoi2D {
+  vertices : Array[@vector.Vec2]
+  ridges : Array[(Int, Int)]
+  triangles : Array[(Int, Int, Int)]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `vertices` | `Array[@vector.Vec2]` | 各 Delaunay 三角形の外心（Voronoi 頂点）。 |
+| `ridges` | `Array[(Int, Int)]` | `vertices` の添字ペアで表される有限 Voronoi 稜線。 |
+| `triangles` | `Array[(Int, Int, Int)]` | 基底となる反時計回り Delaunay 三角形配列。 |
+
+### `ConvexHull3D`
+
+3 次元凸包の計算結果です。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ConvexHull3D {
+  vertices : Array[Int]
+  faces : Array[(Int, Int, Int)]
+  area : Double
+  volume : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `vertices` | `Array[Int]` | 凸包上の昇順一意頂点添字配列。 |
+| `faces` | `Array[(Int, Int, Int)]` | 外向き法線方向を持つ三角形面 `(i, j, k)`。 |
+| `area` | `Double` | 凸包の総表面積。 |
+| `volume` | `Double` | 凸包が囲む正の 3 次元体積。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### `KdTree` メソッド
+
+#### `KdTree::new`
+
+```moonbit
+pub fn KdTree::new(
+  points : Array[Array[Double]],
+  boxsize? : BoxSize = BoxSize::Open,
+  leaf_size? : Int = 16,
+) -> KdTree raise @numeric.NumericError
+```
+
+インプレース Quickselect（3 次元では SoA 高速パス）を用いて `points` 上に平衡 KD-Tree を構築し、葉順序に並べ替えた連続 `FixedArray[Double]` へ格納します。周期境界指定時は基本セル内へ座標をラップします。
+
+#### `KdTree::from_flat`
+
+```moonbit
+pub fn KdTree::from_flat(
+  raw_coords : FixedArray[Double],
+  dim : Int,
+  boxsize? : BoxSize = BoxSize::Open,
+  leaf_size? : Int = 16,
+) -> KdTree raise @numeric.NumericError
+```
+
+長さ `n * dim` の平坦パック済み `FixedArray[Double]` から直接 KD-Tree を構築します（点ごとの配列確保を回避し結晶スーパーセル・MD 計算に最適）。構築後の `tree.points` は空配列 `[]` となります。
+
+#### `KdTree::knn`
+
+```moonbit
+pub fn KdTree::knn(
+  self : KdTree,
+  query : Array[Double],
+  k : Int,
+) -> Array[Neighbor] raise @numeric.NumericError
+```
+
+`query` に近い上位 `min(k, n_points)` 個の近傍点を距離昇順で返します（`k <= 0` では空配列）。
+
+#### `KdTree::radius_search`
+
+```moonbit
+pub fn KdTree::radius_search(
+  self : KdTree,
+  query : Array[Double],
+  radius : Double,
+) -> Array[Neighbor] raise @numeric.NumericError
+```
+
+`query` から距離 `<= radius` 以内の全点を距離昇順で返します（格子周期シフト間の重複を自動除去、`radius < 0.0` では空配列）。
+
+#### `KdTree::radius_search_indices`
+
+```moonbit
+pub fn KdTree::radius_search_indices(
+  self : KdTree,
+  query : Array[Double],
+  radius : Double,
+) -> Array[Int] raise @numeric.NumericError
+```
+
+`sqrt` および距離ソートを省略して半径内の点添字のみを高速返却します（格子シフト時は重複除去）。動径分布関数（RDF）や結合列挙など後段で厳密変位ベクトルを計算する用途に最適です。
+
+```moonbit
+let coords = FixedArray::from_array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+let tree = @spatial.KdTree::from_flat(coords, 3, boxsize=@spatial.BoxSize::Open)
+let nearest = tree.knn([0.1, 0.1, 0.0], 2)
+let within = tree.radius_search([0.0, 0.0, 0.0], 1.1)
+let idx_only = tree.radius_search_indices([0.0, 0.0, 0.0], 1.1)
+```
+
+---
+
+### 2次元・3次元計算幾何
+
+#### `convex_hull_2d`
+
+```moonbit
+pub fn convex_hull_2d(points : Array[@vector.Vec2]) -> Array[Int]
+```
+
+Andrew の単調鎖法（$O(N \log N)$）により 2 次元凸包頂点添字を反時計回り順で返します。
+
+#### `delaunay_2d`
+
+```moonbit
+pub fn delaunay_2d(
+  points : Array[@vector.Vec2],
+) -> Array[(Int, Int, Int)] raise @numeric.NumericError
+```
+
+スイープライン枝刈り＋平坦 SoA Bowyer–Watson 法により 2 次元 Delaunay 三角分割を計算し、反時計回り三角形 `(i, j, k)` の配列を返します（点数 `< 3` で `@numeric.InvalidInput`）。
+
+#### `voronoi_2d`
+
+```moonbit
+pub fn voronoi_2d(
+  points : Array[@vector.Vec2],
+) -> Voronoi2D raise @numeric.NumericError
+```
+
+`delaunay_2d` の双対として 2 次元 Voronoi 図（外心頂点および $O(T \log T)$ 共有辺抽出による有限双対稜線）を構築します。
+
+#### `convex_hull_3d`
+
+```moonbit
+pub fn convex_hull_3d(
+  points : Array[@vector.Vec3],
+) -> ConvexHull3D raise @numeric.NumericError
+```
+
+コンフリクトリスト付き Quickhull（キャッシュ済み面平面＋$O(E \log E)$ 地平線辺検出）により 3 次元凸包の頂点・外向き面・表面積・体積を算出します。点数 `< 4` または退化・共線・共面時に `@numeric.InvalidInput`。
+
+#### `delaunay_3d`
+
+```moonbit
+pub fn delaunay_3d(
+  points : Array[@vector.Vec3],
+) -> Array[(Int, Int, Int, Int)] raise @numeric.NumericError
+```
+
+決定論的微小ジッタおよびゼロ体積スライバ除去を備えたスイープライン Bowyer–Watson 法により、正の向きを持つ 3 次元 Delaunay 四面体 `(i, j, k, l)` を返します。
+
+```moonbit
+let hull2 = @spatial.convex_hull_2d(pts_2d)
+let vor = @spatial.voronoi_2d(pts_2d)
+let hull3 = @spatial.convex_hull_3d(pts_3d)
+let tets = @spatial.delaunay_3d(pts_3d)
+```
+
+---
+
+### ペア距離行列・正定値カーネル行列（v0.3.0）
+
+#### `pdist`
+
+```moonbit
+pub fn pdist(
+  points : @matrix.Matrix,
+  metric? : DistanceMetric = Euclidean,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+行ベクトル群 `points`（$n \times d$）間の対称 $n \times n$ ペア距離行列（対角成分厳密 `0.0`）を計算します。
+
+#### `cdist`
+
+```moonbit
+pub fn cdist(
+  xa : @matrix.Matrix,
+  xb : @matrix.Matrix,
+  metric? : DistanceMetric = Euclidean,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+`xa`（$n_a \times d$）と `xb`（$n_b \times d$）の行間の $n_a \times n_b$ 交差距離行列を計算します。
+
+#### `kernel_matrix`
+
+```moonbit
+pub fn kernel_matrix(
+  xa : @matrix.Matrix,
+  xb : @matrix.Matrix,
+  kernel : KernelKind,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+ガウス過程・カーネルリッジ回帰・カーネル法向けの $n_a \times n_b$ グラム／カーネル行列 $K_{ij} = k(\text{xa}[i], \text{xb}[j])$ を計算します。
+
+```moonbit
+let xa = @matrix.Matrix::from_2d([[0.0, 0.0], [1.0, 1.0]])
+let xb = @matrix.Matrix::from_2d([[1.0, 0.0], [2.0, 2.0], [0.0, 1.0]])
+let d_ab = @spatial.cdist(xa, xb, metric=@spatial.DistanceMetric::Cosine)
+let k_rbf = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Rbf(1.0))
+let k_poly = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Polynomial(2, 1.0))
+```

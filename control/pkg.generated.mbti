@@ -1,0 +1,120 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ks250206/moonScienceCore/control"
+
+import {
+  "ks250206/moonScienceCore/complex",
+  "ks250206/moonScienceCore/matrix",
+  "ks250206/moonScienceCore/numeric",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bode_response(StateSpace, Array[Double], input_idx? : Int32, output_idx? : Int32) -> BodeResult raise @numeric.NumericError
+
+pub fn c2d_tustin(StateSpace, Double) -> StateSpace raise @numeric.NumericError
+
+pub fn c2d_zoh(StateSpace, Double) -> StateSpace raise @numeric.NumericError
+
+pub fn controllability_matrix(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn dlqr(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+
+pub fn is_controllable(@matrix.Matrix, @matrix.Matrix, tol? : Double) -> Bool raise @numeric.NumericError
+
+pub fn is_observable(@matrix.Matrix, @matrix.Matrix, tol? : Double) -> Bool raise @numeric.NumericError
+
+pub fn lqe(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+
+pub fn lqr(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> (@matrix.Matrix, @matrix.Matrix) raise @numeric.NumericError
+
+pub fn observability_matrix(@matrix.Matrix, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn rts_smoother(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix, Array[Double], @matrix.Matrix, Array[Array[Double]], b? : @matrix.Matrix, controls? : Array[Array[Double]]) -> RtsResult raise @numeric.NumericError
+
+pub fn step_response(StateSpace, Double, Int32, input_idx? : Int32) -> (Array[Double], Array[Array[Double]]) raise @numeric.NumericError
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub struct BodeResult {
+  omegas : Array[Double]
+  mag_db : Array[Double]
+  phase_rad : Array[Double]
+  response : Array[@complex.Complex]
+}
+
+pub struct ExtendedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+pub fn ExtendedKalmanFilter::covariance(Self) -> @matrix.Matrix
+pub fn ExtendedKalmanFilter::new(Array[Double], @matrix.Matrix) -> Self raise @numeric.NumericError
+pub fn ExtendedKalmanFilter::predict(Self, (Array[Double]) -> Array[Double], @matrix.Matrix, f_jac? : (Array[Double]) -> @matrix.Matrix) -> Unit raise @numeric.NumericError
+pub fn ExtendedKalmanFilter::state(Self) -> Array[Double]
+pub fn ExtendedKalmanFilter::update(Self, (Array[Double]) -> Array[Double], Array[Double], @matrix.Matrix, h_jac? : (Array[Double]) -> @matrix.Matrix) -> Unit raise @numeric.NumericError
+
+pub struct KalmanFilter {
+  f : @matrix.Matrix
+  h : @matrix.Matrix
+  q : @matrix.Matrix
+  r : @matrix.Matrix
+  b : @matrix.Matrix?
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+}
+pub fn KalmanFilter::covariance(Self) -> @matrix.Matrix
+pub fn KalmanFilter::new(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix, Array[Double], @matrix.Matrix, b? : @matrix.Matrix) -> Self raise @numeric.NumericError
+pub fn KalmanFilter::predict(Self, u? : Array[Double]) -> Unit raise @numeric.NumericError
+pub fn KalmanFilter::state(Self) -> Array[Double]
+pub fn KalmanFilter::update(Self, Array[Double]) -> Unit raise @numeric.NumericError
+
+pub struct PidController {
+  kp : Double
+  ki : Double
+  kd : Double
+  out_min : Double?
+  out_max : Double?
+  tau_d : Double
+  anti_windup : Bool
+  mut integral : Double
+  mut prev_measurement : Double?
+  mut d_filtered : Double
+}
+pub fn PidController::integral(Self) -> Double
+pub fn PidController::new(Double, Double, Double, out_min? : Double, out_max? : Double, tau_d? : Double, anti_windup? : Bool) -> Self raise @numeric.NumericError
+pub fn PidController::reset(Self, measurement? : Double, output? : Double, setpoint? : Double) -> Unit
+pub fn PidController::step(Self, Double, Double, Double) -> Double
+
+#derive(@debug.Debug)
+pub struct RtsResult {
+  smoothed_states : Array[Array[Double]]
+  smoothed_covs : Array[@matrix.Matrix]
+}
+
+#derive(@debug.Debug)
+pub struct StateSpace {
+  a : @matrix.Matrix
+  b : @matrix.Matrix
+  c : @matrix.Matrix
+  d : @matrix.Matrix
+}
+pub fn StateSpace::new(@matrix.Matrix, @matrix.Matrix, @matrix.Matrix, @matrix.Matrix) -> Self raise @numeric.NumericError
+
+pub struct UnscentedKalmanFilter {
+  mut x : Array[Double]
+  mut p : @matrix.Matrix
+  n : Int32
+  lambda : Double
+  wm : FixedArray[Double]
+  wc : FixedArray[Double]
+}
+pub fn UnscentedKalmanFilter::covariance(Self) -> @matrix.Matrix
+pub fn UnscentedKalmanFilter::new(Array[Double], @matrix.Matrix, alpha? : Double, beta? : Double, kappa? : Double) -> Self raise @numeric.NumericError
+pub fn UnscentedKalmanFilter::predict(Self, (Array[Double]) -> Array[Double], @matrix.Matrix) -> Unit raise @numeric.NumericError
+pub fn UnscentedKalmanFilter::state(Self) -> Array[Double]
+pub fn UnscentedKalmanFilter::update(Self, (Array[Double]) -> Array[Double], Array[Double], @matrix.Matrix) -> Unit raise @numeric.NumericError
+
+// Type aliases
+
+// Traits

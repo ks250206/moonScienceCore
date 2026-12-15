@@ -1,54 +1,678 @@
 ---
-title: autodiff — 前進モード Dual 数・後進モード Wengert Tape
-description: ks250206/moonScienceCore/autodiff の API リファレンス。前進モード Dual 数による勾配・ヤコビアン・ヘッシアン計算、および後進モード Wengert Tape 誤差逆伝播。
+title: autodiff — 前進・逆方向自動微分・疎ヤコビアン・テンソル逆伝播 AD
+description: ks250206/moonScienceCore/autodiff パッケージの完全 API リファレンス。前進モード二重数（Dual）、厳密勾配・ヤコビアン・ヘシアン、行列フリー JVP/VJP、Curtis-Powell-Reid グラフ彩色疎ヤコビアン、スカラ Wengert テープ、およびブロードキャスト・畳み込み・プーリング・正規化・損失関数対応 N 次元逆方向 TensorTape。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/autodiff`
 
-`autodiff` パッケージは **前進モード（Forward Mode: `Dual`）** と **後進モード（Reverse Mode: `Tape`, `Var`）** の双方の自動微分を機械精度で実装しています。数値差分の打ち切り誤差なしに厳密な勾配・ヤコビアン・ヘッシアンを計算でき、最適化・フィッティング・逆問題解析で共通活用できます。
+`ks250206/moonScienceCore/autodiff` は、3 つの補完的なエンジンにより厳密な **自動微分（AD）** を提供するパッケージです。
 
-## 対応ターゲット・OS
+1. **前進モード二重数（`Dual`）**: 厳密なスカラ微分、低次元勾配、密ヤコビアン、厳密勾配ベースの対称ヘシアン、行列フリーヤコビアン・ベクトル積（`jvp`）、および $O(n_{\text{colors}})$ 回評価のグラフ彩色 **疎ヤコビアン（`sparse_jacobian`）**。
+2. **スカラ逆方向 Wengert テープ（`Tape`, `Var`）**: 高次元スカラ目的関数に対する $O(1)$ パス勾配（`reverse_gradient`）およびベクトル・ヤコビアン積（`vjp`）。
+3. **N 次元テンソル逆方向 AD エンジン（`TensorTape`, `TensorVar`）**: `@tensor.Tensor` 計算グラフ全体の厳密な誤差逆伝播。自動ブロードキャスト縮約（`unbroadcast`）、バッチ行列積、活性化関数、LayerNorm、1D/2D 畳み込み（`conv1d`/`conv2d`）、2D プーリング（`max_pool2d`/`avg_pool2d`）、および各種損失関数（`mse_loss`, `huber_loss`, `cross_entropy_loss`）に対応します。
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+## 対応ターゲット・対応 OS
+
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit、外部 AD ランタイム不要） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム仕様
+
+- **二重数（Dual Numbers）**: $\mathbb{R}[\varepsilon]/(\varepsilon^2)$ の元 $a + b\varepsilon$ は $f(x + \varepsilon) = f(x) + f'(x)\varepsilon$ を満たし、打ち切り誤差なしで機械精度の導関数を計算します。
+- **ヘシアン（`hessian`）**: 前進モード厳密勾配に中心差分を適用し、対称性 $H_{ij} = H_{ji}$ の利用と単一 `Array[Dual]` バッファの再利用により評価回数を約半分に削減しています。
+- **圧縮疎ヤコビアン（`graph_color_columns`, `sparse_jacobian`）**: 2 ホップ二部グラフ走査（`col_to_rows` と `row_pattern`）およびタイムスタンプ付き禁止配列による貪欲距離 2 列彩色（Curtis–Powell–Reid 法）を行い、$n$ 回ではなくわずか $n_{\text{colors}}$ 回の前進評価で `@sparse.CsrMatrix` 形式の疎ヤコビアンを求めます。
+- **逆方向テンソル AD（`TensorTape`）**: N 次元テンソル演算の DAG を記録し、逆トポロジカル順に余接テンソル $\bar{y} = \partial L / \partial y$ を伝播します。ブロードキャスト演算の勾配は `unbroadcast` で自動縮約され、畳み込み VJP は `@matrix.dgemm_raw`（im2col / col2im）を用いて高速化されています。
 
 ## クイックスタート
 
 ```moonbit
-fn autodiff_example() -> Unit raise @numeric.NumericError {
-  // Dual 数による前進モード厳密勾配
-  let (val, grad_f) = @autodiff.forward_gradient(
-    fn(v) { (v[0] * v[1]).exp() + v[0].sin() * (v[1] * v[1]) },
-    [1.2, -0.7],
+fn autodiff_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. 前進モードによる厳密スカラ微分と勾配
+  let (val, der) = @autodiff.forward_diff(fn(x) { x.sin() * x.exp() }, 1.2)
+  let (_, grad_f) = @autodiff.forward_gradient(
+    fn(v) { v[0] * v[0] + v[0] * v[1].cos() },
+    [2.0, 0.5],
   )
-  // Wengert Tape による O(1) パス後進モード勾配
+
+  // 2. 逆方向モードによる 1 パス勾配計算
   let (_, grad_r) = @autodiff.reverse_gradient(
-    fn(t, v) { t.add(t.exp(t.mul(v[0], v[1])), t.mul(t.sin(v[0]), t.mul(v[1], v[1]))) },
-    [1.2, -0.7],
+    fn(t, v) { t.add(t.mul(v[0], v[0]), t.mul(v[0], t.cos(v[1]))) },
+    [2.0, 0.5],
   )
-  let h = @autodiff.hessian(
-    fn(v) { v[0] * v[0] + (v[0] * v[1]).scale(3.0) + (v[1] * v[1]).scale(4.0) },
-    [1.0, 2.0],
+
+  // 3. N 次元テンソル逆方向自動微分（線形層 + GELU + MSE）
+  let x = @tensor.Tensor::new([2, 2], [1.0, -0.5, 0.2, 0.8])
+  let w = @tensor.Tensor::new([2, 2], [0.5, -0.3, 0.4, 0.7])
+  let b = @tensor.Tensor::new([1, 2], [0.1, -0.2])
+  let target = @tensor.Tensor::new([2, 2], [1.0, 0.0, 0.0, 1.0])
+
+  let (loss, grads) = @autodiff.tensor_value_and_grad(
+    fn(tape, params) {
+      let x_const = tape.const_tensor(x)
+      let y_const = tape.const_tensor(target)
+      let h = tape.gelu(tape.add(tape.matmul(x_const, params[0]), params[1]))
+      tape.mse_loss(h, y_const)
+    },
+    [w, b],
   )
-  println("val = \{val}, df/dx (fwd/rev) = \{grad_f[0]} / \{grad_r[0]}, H[0,1] = \{h.get(0, 1)}")
+
+  println(
+    "f=\{val}, f'=\{der}, grad_f=\{grad_f}, grad_r=\{grad_r}, loss=\{loss}, dW shape=\{grads[0].shape}",
+  )
 }
 ```
 
-## リファレンス
+---
 
-| モード | シンボル |
-| --- | --- |
-| **前進モード（`Dual`）** | `Dual { val, der }`（`Add`/`Sub`/`Mul`/`Div`/`Neg`, `scale`, `sqrt`, `exp`, `ln`, `pow_const`, `sin`, `cos`, `tan`, `tanh`）, `forward_diff`, `forward_gradient`, `forward_jacobian`, `hessian` |
-| **後進モード（`Tape`）** | `Tape::new()`, `variable`, `add`, `sub`, `mul`, `div`, `scale`, `add_const`, `exp`, `ln`, `sqrt`, `sin`, `cos`, `pow_const`, `backward(output)`, `reverse_gradient` |
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を定義せず、失敗し得る関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `autodiff` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `jvp`/`vjp` のベクトル長不一致、`sparse_jacobian` の空次元・出力長不一致、`TensorTape::backward` / `tensor_value_and_grad` への非スカラ損失（`size != 1`）、またはテンソル演算（`matmul`, `conv1d`, `conv2d`, `add` 等）の形状不一致。 |
+| `@numeric.InvalidInput(String)` | `graph_color_columns` の負の `n_cols`、または `@tensor` へ委譲されたカーネル・ストライド・パディング・`delta` 引数の不正。 |
+| `@numeric.OutOfRange(String)` | `graph_color_columns` / `sparse_jacobian` の `row_pattern` における範囲外列インデックス、またはテンソル演算の範囲外 `axis`。 |
+| `@numeric.BoundsError(String)` | `TensorTape::backward` または `TensorTape::grad` へ範囲外の `TensorVar.id` を渡した場合。 |
 
 ---
 
-## 行列フリー・疎ヤコビアン自動微分（`v0.2.0`）
+## トレイト
 
-| 関数 | 概要 |
-| --- | --- |
-| `jvp(f, x, v)` | 1 パスの前進モードヤコビアン・ベクトル積 `(f(x), J(x) * v)` |
-| `vjp(f, x, w)` | 1 パスの後進モードベクトル・ヤコビアン積 `(f(x), w^T * J(x))` |
-| `graph_color_columns(n_cols, row_pattern)` | Curtis–Powell–Reid 距離 2 列グラフ彩色 `(n_colors, colors)` |
-| `sparse_jacobian(f, x, row_pattern)` | 圧縮前進モード AD による厳密疎ヤコビアン `(f(x), @sparse.CsrMatrix)`（わずか `n_colors` 回評価） |
+`Dual` は前進モード自動微分用の標準算術演算子トレイトを実装しています。
+
+| トレイト | 演算子 | 値（`val`） | 導関数（`der`） |
+| :--- | :---: | :--- | :--- |
+| `Add` | `a + b` | $a + b$ | $a' + b'$ |
+| `Sub` | `a - b` | $a - b$ | $a' - b'$ |
+| `Neg` | `-a` | $-a$ | $-a'$ |
+| `Mul` | `a * b` | $ab$ | $a' b + a b'$ |
+| `Div` | `a / b` | $a / b$ | $(a' b - a b') / b^2$ |
+
+---
+
+## 型リファレンス
+
+### `Dual`
+
+主値と方向微分（接線成分）を保持する二重数 `val + der * epsilon`（$\varepsilon^2 = 0$）です。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct Dual {
+  val : Double
+  der : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `val` | `Double` | 主値 $f(x)$。 |
+| `der` | `Double` | 1 階導関数／方向微分 $f'(x) \cdot v$。 |
+
+### `Tape`
+
+初等スカラ演算と局所偏導関数を記録し、1 パスで随伴勾配を求める逆方向 Wengert テープです。
+
+```moonbit
+pub struct Tape {
+  // private fields
+}
+```
+
+### `Var`
+
+`Tape` 上のノードを参照する追跡スカラ変数ハンドルです。
+
+```moonbit
+#derive(Eq, Debug)
+pub struct Var {
+  id : Int
+  val : Double
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `id` | `Int` | 所属 `Tape` 内の 0 始まりノード番号（`Tape::backward` の返却配列への添字）。 |
+| `val` | `Double` | このノードにおける評価済み主値。 |
+
+### `TensorTape`
+
+N 次元 `@tensor.Tensor` 演算（ブロードキャスト・畳み込み・プーリング・正規化・損失関数を含む）を記録し、厳密なベクトル・ヤコビアン積の逆伝播を実行する逆方向テープです。
+
+```moonbit
+pub struct TensorTape {
+  // private fields
+}
+```
+
+### `TensorVar`
+
+`TensorTape` 上のノードを参照する追跡テンソル変数ハンドルです。
+
+```moonbit
+#derive(Eq, Debug)
+pub struct TensorVar {
+  id : Int
+  value : @tensor.Tensor
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `id` | `Int` | 所属 `TensorTape` 内の 0 始まりノード番号。 |
+| `value` | `@tensor.Tensor` | このノードにおける評価済み主値テンソル。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### 前進モード `Dual` コンストラクタ・初等関数
+
+#### `Dual::new`
+
+```moonbit
+pub fn Dual::new(val : Double, der : Double) -> Dual
+```
+
+主値 `val` と微分値 `der` を明示して `Dual` を構築します。
+
+#### `Dual::const_val`
+
+```moonbit
+pub fn Dual::const_val(val : Double) -> Dual
+```
+
+微分値 `der = 0.0` の定数 `Dual` を構築します。
+
+#### `Dual::var_val`
+
+```moonbit
+pub fn Dual::var_val(val : Double) -> Dual
+```
+
+微分値 `der = 1.0` の微分対象変数 `Dual` を構築します。
+
+#### `Dual::scale`
+
+```moonbit
+pub fn Dual::scale(self : Dual, s : Double) -> Dual
+```
+
+`val` と `der` の両方をスカラ定数 `s` 倍します。
+
+#### `Dual::sqrt` / `Dual::exp` / `Dual::ln` / `Dual::pow_const`
+
+```moonbit
+pub fn Dual::sqrt(self : Dual) -> Dual
+pub fn Dual::exp(self : Dual) -> Dual
+pub fn Dual::ln(self : Dual) -> Dual
+pub fn Dual::pow_const(self : Dual, p : Double) -> Dual
+```
+
+厳密な初等二重数演算（$\sqrt{x}$, $e^x$, $\ln x$, 定数べき乗 $x^p$。`p == 0.0` では厳密に `der = 0.0`）。
+
+#### `Dual::sin` / `Dual::cos` / `Dual::tan` / `Dual::tanh`
+
+```moonbit
+pub fn Dual::sin(self : Dual) -> Dual
+pub fn Dual::cos(self : Dual) -> Dual
+pub fn Dual::tan(self : Dual) -> Dual
+pub fn Dual::tanh(self : Dual) -> Dual
+```
+
+厳密な三角関数・双曲線正接の二重数演算です。
+
+```moonbit
+let x = @autodiff.Dual::var_val(0.5)
+let y = x.tanh() + x.pow_const(2.0).scale(3.0)
+```
+
+---
+
+### 前進モードドライバ・ヘシアン・疎／行列フリー AD
+
+#### `forward_diff`
+
+```moonbit
+pub fn forward_diff(f : (Dual) -> Dual, x : Double) -> (Double, Double)
+```
+
+スカラ関数 $f : \mathbb{R} \to \mathbb{R}$ の厳密な `(f(x), f'(x))` を返します。
+
+```moonbit
+let (v, dv) = @autodiff.forward_diff(fn(x) { x.exp() * x.cos() }, 0.3)
+```
+
+#### `forward_gradient`
+
+```moonbit
+pub fn forward_gradient(
+  f : (Array[Dual]) -> Dual,
+  x : Array[Double],
+) -> (Double, Array[Double])
+```
+
+$f : \mathbb{R}^n \to \mathbb{R}$ の厳密な `(f(x), grad(x))` を $n$ 回の前進評価で計算します。
+
+```moonbit
+let (val, g) = @autodiff.forward_gradient(
+  fn(v) { v[0] * v[0] + v[1] * v[1] * v[1] },
+  [2.0, 3.0],
+)
+```
+
+#### `forward_jacobian`
+
+```moonbit
+pub fn forward_jacobian(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+) -> (Array[Double], @matrix.Matrix) raise @numeric.NumericError
+```
+
+$f : \mathbb{R}^n \to \mathbb{R}^m$ の厳密な `(f(x), J)`（$J_{ij} = \partial f_i / \partial x_j$ を持つ $m \times n$ `@matrix.Matrix`）を返します。
+
+```moonbit
+let (fv, jac) = @autodiff.forward_jacobian(
+  fn(v) { [v[0] * v[1], v[0].sin() + v[1]] },
+  [1.0, 2.0],
+)
+```
+
+#### `hessian`
+
+```moonbit
+pub fn hessian(
+  f : (Array[Dual]) -> Dual,
+  x : Array[Double],
+  rel_step? : Double = @numeric.SQRT_EPS,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+厳密前進モード勾配に対する中心差分（対称性 $i \ge j$ を利用し、座標ごとの刻み幅 $\text{rel\_step} \cdot \max(1, \lvert x_j \rvert)$ を適用）により $n \times n$ 対称ヘシアン行列 $H_{ij} = \partial^2 f / (\partial x_i \partial x_j)$ を計算します。
+
+```moonbit
+let h = @autodiff.hessian(
+  fn(v) { v[0].pow_const(3.0) + v[0] * v[1] * v[1] },
+  [1.0, 2.0],
+)
+```
+
+#### `jvp`
+
+```moonbit
+pub fn jvp(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+  v : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+ヤコビアン行列を明示構築せず、**1 回**の前進評価で `(f(x), J(x) * v)` を返します。
+
+- **送出エラー:** `x.length() != v.length()` の場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let (y, jv) = @autodiff.jvp(
+  fn(u) { [u[0] * u[1], u[1].exp()] },
+  [2.0, 0.5],
+  [1.0, -1.0],
+)
+```
+
+#### `vjp`
+
+```moonbit
+pub fn vjp(
+  f : (Tape, Array[Var]) -> Array[Var],
+  x : Array[Double],
+  w : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+スカラ内積 $\sum_i w_i f_i(x)$ に対して `Tape::backward` を **1 回** 実行し、逆方向ベクトル・ヤコビアン積 `(f(x), w^T * J(x))` を返します。
+
+- **送出エラー:** `w.length()` が `f` の出力長と一致しない場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let (y, wtj) = @autodiff.vjp(
+  fn(t, u) { [t.mul(u[0], u[1]), t.exp(u[1])] },
+  [2.0, 0.5],
+  [1.0, 3.0],
+)
+```
+
+#### `graph_color_columns`
+
+```moonbit
+pub fn graph_color_columns(
+  n_cols : Int,
+  row_pattern : Array[Array[Int]],
+) -> (Int, Array[Int]) raise @numeric.NumericError
+```
+
+行ごとの非零列インデックス一覧 `row_pattern` に対し、同一行を共有する 2 列が異なる色になるよう貪欲距離 2 列グラフ彩色（Curtis–Powell–Reid 法）を行います。`(n_colors, colors)`（`colors[j]` は `0 .. n_colors - 1`）を返します。
+
+- **送出エラー:** `n_cols < 0` で `@numeric.InvalidInput`、範囲外の列インデックスで `@numeric.OutOfRange`。
+
+#### `sparse_jacobian`
+
+```moonbit
+pub fn sparse_jacobian(
+  f : (Array[Dual]) -> Array[Dual],
+  x : Array[Double],
+  row_pattern : Array[Array[Int]],
+) -> (Array[Double], @sparse.CsrMatrix) raise @numeric.NumericError
+```
+
+`row_pattern` の距離 2 列彩色に基づく圧縮前進モード AD により、厳密な疎ヤコビアン `J(x)` を `@sparse.CsrMatrix` として計算します（行内の重複列は自動除去）。`f` の評価回数を `x.length()` 回から `n_colors` 回へ圧縮します。
+
+- **送出エラー:** `row_pattern` や `x` が空、または `f` の出力長が `row_pattern.length()` と不一致の場合 `@numeric.InvalidDimension`。列インデックス範囲外で `@numeric.OutOfRange`。
+
+```moonbit
+let pattern = Array::makei(4, fn(i) {
+  let row : Array[Int] = []
+  if i > 0 { row.push(i - 1) }
+  row.push(i)
+  if i + 1 < 4 { row.push(i + 1) }
+  row
+})
+let (fval, csr_j) = @autodiff.sparse_jacobian(
+  fn(u) {
+    Array::makei(4, fn(i) {
+      let mut acc = u[i] * u[i]
+      if i > 0 { acc = acc - u[i - 1] }
+      if i + 1 < 4 { acc = acc + u[i + 1] }
+      acc
+    })
+  },
+  [1.0, 2.0, 3.0, 4.0],
+  pattern,
+)
+```
+
+---
+
+### スカラ逆方向 Wengert テープ（`Tape`・`reverse_gradient`）
+
+#### `Tape::new` / `Tape::variable`
+
+```moonbit
+pub fn Tape::new() -> Tape
+pub fn Tape::variable(self : Tape, val : Double) -> Var
+```
+
+空のスカラテープを生成し、入力変数を登録します。
+
+#### `Tape` 算術・初等演算
+
+```moonbit
+pub fn Tape::add(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::sub(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::mul(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::div(self : Tape, a : Var, b : Var) -> Var
+pub fn Tape::scale(self : Tape, a : Var, c : Double) -> Var
+pub fn Tape::add_const(self : Tape, a : Var, c : Double) -> Var
+pub fn Tape::exp(self : Tape, a : Var) -> Var
+pub fn Tape::ln(self : Tape, a : Var) -> Var
+pub fn Tape::sqrt(self : Tape, a : Var) -> Var
+pub fn Tape::sin(self : Tape, a : Var) -> Var
+pub fn Tape::cos(self : Tape, a : Var) -> Var
+pub fn Tape::pow_const(self : Tape, a : Var, p : Double) -> Var
+```
+
+各メソッドは主値を計算するとともに、親変数に対する局所偏導関数をテープへ記録します。
+
+#### `Tape::backward`
+
+```moonbit
+pub fn Tape::backward(self : Tape, output : Var) -> Array[Double]
+```
+
+スカラ出力ノード `output` に随伴値 `1.0` を設定して逆伝播を行い、`Var.id` で添字付けられた全ノードの勾配配列を返します。
+
+#### `reverse_gradient`
+
+```moonbit
+pub fn reverse_gradient(
+  f : (Tape, Array[Var]) -> Var,
+  x : Array[Double],
+) -> (Double, Array[Double])
+```
+
+`Tape` 構築、入力登録、`f(tape, vars)` 評価、`tape.backward` を一括実行し、1 回の逆伝播パスで `(f(x), grad(x))` を返します。
+
+```moonbit
+let (val, grad) = @autodiff.reverse_gradient(
+  fn(t, v) { t.exp(t.add(t.mul(v[0], v[1]), t.sin(v[2]))) },
+  [1.0, 2.0, 0.5],
+)
+```
+
+---
+
+### N 次元テンソル逆方向 AD（`TensorVar`, `TensorTape`・ドライバ）
+
+#### `TensorVar::val` / `TensorVar::shape`
+
+```moonbit
+pub fn TensorVar::val(self : TensorVar) -> @tensor.Tensor
+pub fn TensorVar::shape(self : TensorVar) -> Array[Int]
+```
+
+内部の主値 `@tensor.Tensor` または形状配列のコピーを返します。
+
+#### `unbroadcast`
+
+```moonbit
+pub fn unbroadcast(
+  grad : @tensor.Tensor,
+  target_shape : Array[Int],
+) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+ブロードキャストされた勾配テンソル `grad` を `target_shape` へ縮約します。先頭に追加された軸を総和除去し、`target_shape[d] == 1` かつ `grad.shape[d] > 1` の軸を `keepdims=true` で総和します。`target_shape = []`（0 次元スカラ）の場合は `grad.sum()` を持つスカラテンソルを返します。
+
+```moonbit
+let g = @tensor.Tensor::ones([4, 3])
+let db = @autodiff.unbroadcast(g, [1, 3]) // 形状 [1, 3]、要素 [4.0, 4.0, 4.0]
+```
+
+#### `TensorTape::new` / `TensorTape::variable` / `TensorTape::const_tensor`
+
+```moonbit
+pub fn TensorTape::new() -> TensorTape
+pub fn TensorTape::variable(self : TensorTape, t : @tensor.Tensor) -> TensorVar
+pub fn TensorTape::const_tensor(self : TensorTape, t : @tensor.Tensor) -> TensorVar
+```
+
+新しい `TensorTape` を作成し、微分対象リーフ変数（`requires_grad = true`）または非微分定数テンソル（`requires_grad = false`、逆伝播をスキップして零勾配を割り当て）を登録します。
+
+#### `TensorTape::backward` / `TensorTape::grad`
+
+```moonbit
+pub fn TensorTape::backward(
+  self : TensorTape,
+  loss : TensorVar,
+) -> Array[@tensor.Tensor] raise @numeric.NumericError
+
+pub fn TensorTape::grad(
+  grads : Array[@tensor.Tensor],
+  v : TensorVar,
+) -> @tensor.Tensor raise @numeric.NumericError
+```
+
+`TensorTape::backward` はスカラ損失 `loss`（`loss.value.size() == 1`）から厳密な逆伝播を実行し、各ノードに対応する勾配テンソル配列を返します（未到達・非微分ノードは零テンソル）。`TensorTape::grad(grads, v)` は境界チェック付きで `grads[v.id]` を取得します。
+
+- **送出エラー:** `loss.id` や `v.id` が範囲外の場合 `@numeric.BoundsError`、`loss.value.size() != 1` の場合 `@numeric.InvalidDimension`。
+
+#### `tensor_value_and_grad`
+
+```moonbit
+pub fn tensor_value_and_grad(
+  f : (TensorTape, Array[TensorVar]) -> TensorVar raise @numeric.NumericError,
+  inputs : Array[@tensor.Tensor],
+) -> (Double, Array[@tensor.Tensor]) raise @numeric.NumericError
+```
+
+`TensorTape` を生成して `inputs` をすべて `variable` 登録し、スカラ目的関数 `f(tape, vars)` の値と全入力テンソルに対する勾配 `(loss_scalar, input_grads)` を 1 回の逆伝播で返します。
+
+- **送出エラー:** `loss.value.size() != 1` の場合 `@numeric.InvalidDimension`、および `f` 内で発生した `@numeric.NumericError`。
+
+---
+
+### `TensorTape` 演算リファレンス
+
+#### 四則演算・行列積・形状変換
+
+```moonbit
+pub fn TensorTape::add(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sub(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mul(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::div(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::neg(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::scale(self : TensorTape, a : TensorVar, c : Double) -> TensorVar
+pub fn TensorTape::matmul(self : TensorTape, a : TensorVar, b : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::transpose(self : TensorTape, a : TensorVar, axes? : Array[Int]) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::reshape(self : TensorTape, a : TensorVar, new_shape : Array[Int]) -> TensorVar raise @numeric.NumericError
+```
+
+- `add`, `sub`, `mul`, `div` は NumPy 互換ブロードキャストと逆伝播時の自動 `unbroadcast` 縮約に対応します。
+- `matmul` は 1D 内積、2D 行列積、およびブロードキャスト付きバッチ N 次元行列積に対応します。
+- `transpose` は `axes` 省略時に全軸反転し、逆置換を記録して勾配を正確に戻します。
+- `reshape` は総要素数検証を行い、逆伝播時に元の形状へ復元します。
+
+#### 縮約演算
+
+```moonbit
+pub fn TensorTape::sum(self : TensorTape, a : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::sum_axis(self : TensorTape, a : TensorVar, axis : Int, keepdims? : Bool = false) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean(self : TensorTape, a : TensorVar) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::mean_axis(self : TensorTape, a : TensorVar, axis : Int, keepdims? : Bool = false) -> TensorVar raise @numeric.NumericError
+```
+
+全要素縮約（`sum`, `mean`）は 0 次元スカラ（形状 `[]`）を返し、そのまま `TensorTape::backward` に渡せます。軸縮約は `keepdims` に対応します。
+
+#### 要素別数学関数
+
+```moonbit
+pub fn TensorTape::exp(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::ln(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::sqrt(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::pow_const(self : TensorTape, a : TensorVar, p : Double) -> TensorVar
+pub fn TensorTape::sin(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::cos(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::tanh(self : TensorTape, a : TensorVar) -> TensorVar
+```
+
+指数・自然対数・平方根・定数べき乗（$x^p$）・三角関数・双曲線正接の要素別前進および厳密 VJP を実装します。
+
+#### ニューラルネットワーク活性化関数・正規化
+
+```moonbit
+pub fn TensorTape::relu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::leaky_relu(self : TensorTape, a : TensorVar, alpha? : Double = 0.01) -> TensorVar
+pub fn TensorTape::sigmoid(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::softplus(self : TensorTape, a : TensorVar, beta? : Double = 1.0) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::gelu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::silu(self : TensorTape, a : TensorVar) -> TensorVar
+pub fn TensorTape::softmax(self : TensorTape, a : TensorVar, axis : Int) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::log_softmax(self : TensorTape, a : TensorVar, axis : Int) -> TensorVar raise @numeric.NumericError
+pub fn TensorTape::layer_norm(self : TensorTape, a : TensorVar, axis : Int, eps? : Double = 1.0e-5) -> TensorVar raise @numeric.NumericError
+```
+
+- `gelu` は厳密なガウス累積分布 $\Phi(x)$ と厳密導関数 $\Phi(x) + x\phi(x)$ を使用します。
+- `silu`（$x\sigma(x)$）は厳密導関数 $\sigma(x)(1 + x(1 - \sigma(x)))$ を使用します。
+- `softmax` と `log_softmax` は任意軸 `axis` 上で数値安定な VJP（$y \odot (g - \langle g, y \rangle)$ および $g - e^y \sum g$）を計算します。
+- `layer_norm` は安定化定数 `eps` を含む平均・分散統計量を通して厳密に微分します。
+
+#### 畳み込み・空間プーリング
+
+```moonbit
+pub fn TensorTape::conv1d(
+  self : TensorTape,
+  input : TensorVar,
+  weight : TensorVar,
+  bias? : TensorVar,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::conv2d(
+  self : TensorTape,
+  input : TensorVar,
+  weight : TensorVar,
+  bias? : TensorVar,
+  stride? : Int = 1,
+  padding? : Int = 0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::max_pool2d(
+  self : TensorTape,
+  input : TensorVar,
+  kernel_size : Int,
+  stride? : Int,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::avg_pool2d(
+  self : TensorTape,
+  input : TensorVar,
+  kernel_size : Int,
+  stride? : Int,
+) -> TensorVar raise @numeric.NumericError
+```
+
+- `conv1d`: `[N, C_in, L]` 入力・`[C_out, C_in, K]` 重み・任意 `[C_out]` バイアスに対し、逆伝播で厳密な `d_input`, `d_weight`, `d_bias` を計算します（`requires_grad = false` のオペランドは自動スキップ）。
+- `conv2d`: `[N, C_in, H, W]` 入力・`[C_out, C_in, K_h, K_w]` 重み・任意 `[C_out]` バイアスに対し、im2col/col2im と `@matrix.dgemm_raw` で逆伝播を計算します。
+- `max_pool2d`・`avg_pool2d`: `[N, C, H, W]` 入力、`stride` 省略時は `kernel_size` を使用。`max_pool2d` は前進時に argmax 位置を記録し、逆伝播時に最大要素へ直接勾配を散布します。
+
+#### 損失関数
+
+```moonbit
+pub fn TensorTape::mse_loss(
+  self : TensorTape,
+  pred : TensorVar,
+  target : TensorVar,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::huber_loss(
+  self : TensorTape,
+  pred : TensorVar,
+  target : TensorVar,
+  delta? : Double = 1.0,
+) -> TensorVar raise @numeric.NumericError
+
+pub fn TensorTape::cross_entropy_loss(
+  self : TensorTape,
+  logits : TensorVar,
+  targets : Array[Int],
+) -> TensorVar raise @numeric.NumericError
+```
+
+すべての損失関数は 0 次元スカラ `TensorVar`（形状 `[]`）を返します。
+- `mse_loss`: 平均二乗誤差 $\frac{1}{N}\sum(p_i - t_i)^2$（`pred`, `target` 双方に対して微分可能）。
+- `huber_loss`: 閾値 `delta > 0` で滑らかに L2/L1 を切り替える Huber 損失（`pred`, `target` 双方に対して微分可能）。
+- `cross_entropy_loss`: `[batch, n_classes]` の `logits` とクラス添字 `targets` に対する融合 log-softmax 交差エントロピー損失（融合 VJP $\frac{1}{B}(\operatorname{softmax}(\text{logits}) - \mathbf{1}_{\text{target}})$）。
+
+```moonbit
+// CNN + Cross-Entropy の一括勾配計算例
+let tape = @autodiff.TensorTape::new()
+let img = tape.const_tensor(@tensor.Tensor::ones([2, 1, 6, 6]))
+let w = tape.variable(@tensor.Tensor::full([3, 1, 3, 3], 0.1))
+let b = tape.variable(@tensor.Tensor::zeros([3]))
+let feat = tape.relu(tape.conv2d(img, w, bias=b, stride=1, padding=1))
+let pooled = tape.avg_pool2d(feat, 2)
+let logits = tape.mean_axis(tape.reshape(pooled, [2, 3, 9]), 2)
+let loss = tape.cross_entropy_loss(logits, [0, 2])
+let grads = tape.backward(loss)
+let dw = @autodiff.TensorTape::grad(grads, w)
+let db = @autodiff.TensorTape::grad(grads, b)
+```

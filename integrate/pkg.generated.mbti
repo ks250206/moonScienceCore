@@ -7,11 +7,27 @@ import {
 }
 
 // Values
+pub fn clenshaw_curtis((Double) -> Double, Double, Double, Int32) -> Double raise @numeric.NumericError
+
+pub fn clenshaw_curtis_nodes(Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
 pub fn dblquad((Double, Double) -> Double, Double, Double, Double, Double, n? : Int32) -> Double raise @numeric.NumericError
+
+pub fn gauss_hermite((Double) -> Double, Int32) -> Double raise @numeric.NumericError
+
+pub fn gauss_hermite_nodes(Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn gauss_laguerre((Double) -> Double, Int32, alpha? : Double) -> Double raise @numeric.NumericError
+
+pub fn gauss_laguerre_nodes(Int32, alpha? : Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
 pub fn gauss_legendre((Double) -> Double, Double, Double, n? : Int32) -> Double raise @numeric.NumericError
 
 pub fn gauss_legendre_nodes(Int32) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+
+pub fn integrate_sphere_lebedev((Double, Double, Double) -> Double, order? : Int32) -> Double raise @numeric.NumericError
+
+pub fn lebedev_grid(Int32) -> Array[LebedevPoint] raise @numeric.NumericError
 
 pub fn quad((Double) -> Double, Double, Double, epsabs? : Double, epsrel? : Double, max_subdivisions? : Int32) -> QuadResult
 
@@ -22,6 +38,14 @@ pub fn simpson_fn((Double) -> Double, Double, Double, Int32) -> Double raise @nu
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct LebedevPoint {
+  x : Double
+  y : Double
+  z : Double
+  weight : Double
+}
+
 #derive(@debug.Debug)
 pub struct QuadResult {
   value : Double

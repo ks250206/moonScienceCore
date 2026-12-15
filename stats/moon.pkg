@@ -4,6 +4,8 @@ import {
   "ks250206/moonScienceCore/linalg",
   "ks250206/moonScienceCore/special",
   "ks250206/moonScienceCore/spatial",
+  "ks250206/moonScienceCore/optimize",
+  "ks250206/moonScienceCore/random",
   "moonbitlang/core/cmp",
   "moonbitlang/core/math",
 }

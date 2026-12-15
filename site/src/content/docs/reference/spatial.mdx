@@ -1,48 +1,429 @@
 ---
-title: spatial — Periodic KD-Tree, Convex Hull, Delaunay & Voronoi
-description: API reference for ks250206/moonScienceCore/spatial covering N-dimensional open/periodic KD-Tree (knn, radius_search), Andrew's 2D Convex Hull, Bowyer-Watson Delaunay triangulation, and 2D Voronoi diagram.
+title: spatial — Periodic KD-Tree, 2D/3D Computational Geometry, Distances & Kernels
+description: Complete API reference for ks250206/moonScienceCore/spatial covering N-D KD-Tree with LLL-reduced triclinic periodic lattice support, 2D/3D Convex Hull, 2D/3D Delaunay triangulation & tetrahedralization, 2D Voronoi diagrams, and v0.3.0 BLAS-accelerated pdist, cdist, and positive-definite kernel_matrix.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/spatial`
 
-The `spatial` package provides spatial indexing and computational geometry primitives, including an $N$-dimensional **periodic-boundary KD-Tree** (`BoxSize::Open | Uniform(L) | Orthogonal(Ls)`) suitable for crystallographic neighbor lists, coordination polyhedra, and radial distribution functions — alongside 2D Convex Hull, Bowyer–Watson Delaunay triangulation, and Voronoi diagrams.
+The `spatial` package provides pure MoonBit spatial indexing, 2D/3D computational geometry, and high-throughput pairwise distance and kernel matrices:
+- **Periodic $N$-D KD-Tree (`KdTree`)**: flat cache-local tree supporting open space, cubic/orthogonal periodic boxes, and arbitrary **3D non-orthogonal triclinic crystallographic lattices** (`BoxSize::Lattice(Mat3)`) via automatic **LLL lattice basis reduction** (all 230 space groups), plus zero-overhead flat construction (`KdTree::from_flat`) and `knn` / `radius_search` / `radius_search_indices`.
+- **2D & 3D Computational Geometry**: Andrew's monotone-chain `convex_hull_2d`, Quickhull `convex_hull_3d` (surface area & enclosed volume), sweepline-pruned Bowyer–Watson `delaunay_2d` and `delaunay_3d`, and dual `voronoi_2d`.
+- **Pairwise Distances & Kernel Matrices (v0.3.0)**: `Matrix::mat_mul`-accelerated `pdist` and `cdist` (`Euclidean`, `SqEuclidean`, `Manhattan`, `Chebyshev`, `Cosine`, `Mahalanobis`) and positive-definite `kernel_matrix` (`Rbf`, `Matern32`, `Matern52`, `Linear`, `Polynomial`, `Laplacian`) for Gaussian Processes, SVMs, and Kernel Ridge Regression.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, zero external dependencies) |
+| **`wasm` (linear)** | ✅ Supported | All linear-memory WebAssembly runtimes |
+| **`js`** | ✅ Supported | Browser / Node.js / Deno / Bun |
+| **`native`** | ✅ Supported | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## Mathematical & Algorithmic Notes
+
+- **LLL-Reduced Periodic Lattice Search (`BoxSize::Lattice`)**: For sheared triclinic unit cells $H = [\mathbf{a}, \mathbf{b}, \mathbf{c}] \in \mathbb{R}^{3 \times 3}$, naive `(-1, 0, +1)^3` image searches can miss the true minimum image. `KdTree` automatically applies 3D **Lenstra–Lenstra–Lovász (LLL)** unimodular basis reduction ($\delta = 0.99$) to produce a nearly orthogonal equivalent basis $H_{\text{red}}$ spanning the exact same Bravais lattice, then prunes shifted images via AABB distance checks.
+- **Matrix-Accelerated Distances (`pdist`, `cdist`)**: For `Euclidean`, `SqEuclidean`, and `Mahalanobis`, inputs are first mean-centered to prevent catastrophic cancellation and then evaluated via GEMM identity
+  $$
+  \|x_i - y_j\|_M^2 = x_i^T M x_i + y_j^T M y_j - 2 x_i^T M y_j
+  $$
+  with negative round-off clamped to `0.0` (and indefinite Mahalanobis precision matrices rejected with `@numeric.NotPositiveDefinite`).
 
 ## Quick Start
 
 ```moonbit
 fn spatial_example() -> Unit raise @numeric.NumericError {
-  // Periodic unit-cube KD-Tree (minimum-image convention)
-  let pts = [[0.05, 0.05, 0.05], [0.95, 0.05, 0.05], [0.5, 0.5, 0.5]]
-  let tree = @spatial.KdTree::new(pts, boxsize=@spatial.BoxSize::Uniform(1.0))
-  let nn = tree.knn([0.05, 0.05, 0.05], 2) // index 1 at periodic distance 0.1
-  let within = tree.radius_search([0.05, 0.05, 0.05], 0.15)
-  println("nearest dist = \{nn[1].distance}, within r=0.15: \{within.length()}")
+  // 1. Periodic 3D KD-Tree neighbor search in a cubic 10 Å box
+  let atoms = [[0.2, 0.2, 0.2], [9.8, 0.1, 0.2], [5.0, 5.0, 5.0]]
+  let tree = @spatial.KdTree::new(atoms, boxsize=@spatial.BoxSize::Uniform(10.0))
+  let nn = tree.knn([0.0, 0.0, 0.0], 2)
+
+  // 2. 3D Convex Hull volume & surface area
+  let cube_pts = [
+    @vector.Vec3::new(0.0, 0.0, 0.0), @vector.Vec3::new(1.0, 0.0, 0.0),
+    @vector.Vec3::new(0.0, 1.0, 0.0), @vector.Vec3::new(0.0, 0.0, 1.0),
+    @vector.Vec3::new(1.0, 1.0, 1.0),
+  ]
+  let hull = @spatial.convex_hull_3d(cube_pts)
+
+  // 3. Pairwise distance matrix & Matérn-5/2 kernel matrix (v0.3.0)
+  let x = @matrix.Matrix::from_2d([[0.0, 0.0], [1.0, 0.0], [0.0, 2.0]])
+  let dists = @spatial.pdist(x, metric=@spatial.DistanceMetric::Euclidean)
+  let gram = @spatial.kernel_matrix(x, x, @spatial.KernelKind::Matern52(1.5))
+
+  println("Nearest idx=\{nn[0].index}, hull vol=\{hull.volume}, d(0,1)=\{dists.get(0, 1)}, K(0,1)=\{gram.get(0, 1)}")
 }
 ```
 
-## Types & Functions Reference
+---
 
-| Symbol | Description |
-| --- | --- |
-| `KdTree::new(points, boxsize?, leaf_size?)` | Builds flat-buffer $N$-D KD-Tree supporting `Open`, `Uniform(L)`, `Orthogonal(Ls)`, and general 3D non-orthogonal crystal `Lattice(Mat3)` (exact 27-image minimum-image search for triclinic/monoclinic/hexagonal cells). |
-| `KdTree::from_flat(coords, dim, boxsize?, leaf_size?)` | Zero-nested-allocation constructor directly from a row-major flat coordinate array of length `n * dim`. |
-| `KdTree::knn(query, k)` | Returns $k$ nearest `Neighbor { index, distance }` sorted ascending. |
-| `KdTree::radius_search(query, radius)` | Returns all neighbors within minimum-image `radius` sorted ascending by distance. |
-| `KdTree::radius_search_indices(query, radius)` | Unsorted fast radius query returning matching point indices without per-query sorting or `Neighbor` boxing. |
-| `convex_hull_2d(points : Array[Vec2]) -> Array[Int]` | Andrew's $O(N\log N)$ monotone-chain counter-clockwise hull indices. |
-| `delaunay_2d(points : Array[Vec2]) -> Array[(Int, Int, Int)]` | Bowyer–Watson incremental 2D Delaunay triangulation. |
-| `voronoi_2d(points : Array[Vec2]) -> Voronoi2D` | Dual Voronoi circumcenter vertices and finite ridges. |
-| `convex_hull_3d(points : Array[Vec3]) -> ConvexHull3D` | Exact incremental 3D Convex Hull returning outward-oriented triangular faces, hull vertices, surface area, and enclosed volume. |
-| `delaunay_3d(points : Array[Vec3]) -> Array[(Int, Int, Int, Int)]` | Bowyer–Watson 3D Delaunay tetrahedralization returning positively oriented tetrahedra. |
+## Constants & Errors
+
+The `spatial` package defines no package-local constants or error types. All fallible functions raise `@numeric.NumericError`:
+
+| Variant | When Raised in `spatial` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Empty or ragged points, `dim <= 0`, `raw_coords` length not divisible by `dim`, query dimension mismatch, `BoxSize::Lattice` used with `dim != 3`, mismatched column counts in `cdist`/`kernel_matrix`, or non-`d x d` Mahalanobis precision matrix. |
+| `@numeric.InvalidInput(String)` | Empty point set, `leaf_size <= 0`, non-positive periodic box lengths, fewer than 3 points (`delaunay_2d`/`voronoi_2d`) or 4 points (`convex_hull_3d`/`delaunay_3d`), or degenerate/collinear/coplanar 3D inputs. |
+| `@numeric.OutOfRange(String)` | Non-positive `length_scale` for `Rbf`/`Matern32`/`Matern52`/`Laplacian`, or negative `degree` for `Polynomial`. |
+| `@numeric.NotPositiveDefinite(String)` | Indefinite Mahalanobis precision matrix `VI` producing negative quadratic distances. |
+| `@numeric.SingularMatrix(String)` | Singular 3D lattice matrix passed to `BoxSize::Lattice`. |
 
 ---
 
-## 3D LLL Lattice Reduction (`v0.2.0`)
+## Complete Types Reference
 
-When `BoxSize::Lattice(h)` is supplied to `KdTree::new` or `KdTree::from_flat`, `spatial` automatically applies 3D Lenstra–Lenstra–Lovász (LLL) unimodular basis reduction to `h`, ensuring fast, exact periodic minimum-image searches even on highly skewed triclinic crystal cells.
+### `BoxSize`
+
+Periodic boundary condition specification for `KdTree`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum BoxSize {
+  Open
+  Uniform(Double)
+  Orthogonal(Array[Double])
+  Lattice(@matrix.Mat3)
+}
+```
+
+| Variant | Description |
+| :--- | :--- |
+| `Open` | Open non-periodic Euclidean space $\mathbb{R}^D$. |
+| `Uniform(Double)` | Cubic/hypercubic periodic box of equal side length $L > 0$ along every axis. |
+| `Orthogonal(Array[Double])` | Axis-aligned periodic box of side lengths $[L_0, \dots, L_{D-1}]$ ($L_d > 0$). |
+| `Lattice(@matrix.Mat3)` | General 3D crystallographic Bravais lattice where the columns of `Mat3` are lattice vectors $(\mathbf{a}, \mathbf{b}, \mathbf{c})$; automatically LLL-reduced internally. |
+
+### `DistanceMetric`
+
+Metric selection enum for `pdist` and `cdist`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum DistanceMetric {
+  Euclidean
+  SqEuclidean
+  Manhattan
+  Chebyshev
+  Cosine
+  Mahalanobis(@matrix.Matrix)
+}
+```
+
+| Variant | Formula $d(u, v)$ | Notes |
+| :--- | :--- | :--- |
+| `Euclidean` | $\|u - v\|_2 = \sqrt{\sum_k (u_k - v_k)^2}$ | Mean-centered GEMM accelerated. |
+| `SqEuclidean` | $\|u - v\|_2^2 = \sum_k (u_k - v_k)^2$ | Avoids `sqrt`; ideal for RBF kernels. |
+| `Manhattan` | $\|u - v\|_1 = \sum_k \lvert u_k - v_k \rvert$ | City-block / $\ell_1$ distance. |
+| `Chebyshev` | $\|u - v\|_\infty = \max_k \lvert u_k - v_k \rvert$ | Sup-norm / $\ell_\infty$ distance. |
+| `Cosine` | $1 - \frac{u \cdot v}{\|u\|_2 \|v\|_2} \in [0, 2]$ | Zero vectors have distance `0.0` to zero vectors and `1.0` to non-zero vectors. |
+| `Mahalanobis(@matrix.Matrix)` | $\sqrt{(u - v)^T V_I (u - v)}$ | Takes $d \times d$ symmetric positive-semidefinite precision matrix $V_I = \Sigma^{-1}$. |
+
+### `KernelKind`
+
+Positive-definite kernel functions for `kernel_matrix`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum KernelKind {
+  Rbf(Double)
+  Matern32(Double)
+  Matern52(Double)
+  Linear
+  Polynomial(Int, Double)
+  Laplacian(Double)
+}
+```
+
+| Variant | Payload | Formula $k(x, y)$ |
+| :--- | :--- | :--- |
+| `Rbf(Double)` | `(length_scale)` | $\exp\!\left(-\frac{\|x - y\|_2^2}{2 \ell^2}\right)$ |
+| `Matern32(Double)` | `(length_scale)` | $\left(1 + \frac{\sqrt{3} r}{\ell}\right) \exp\!\left(-\frac{\sqrt{3} r}{\ell}\right)$, $r = \|x - y\|_2$ |
+| `Matern52(Double)` | `(length_scale)` | $\left(1 + \frac{\sqrt{5} r}{\ell} + \frac{5 r^2}{3 \ell^2}\right) \exp\!\left(-\frac{\sqrt{5} r}{\ell}\right)$ |
+| `Linear` | — | $x \cdot y$ |
+| `Polynomial(Int, Double)` | `(degree, coef0)` | $(x \cdot y + \text{coef0})^{\text{degree}}$ (`degree >= 0`) |
+| `Laplacian(Double)` | `(length_scale)` | $\exp\!\left(-\frac{\|x - y\|_1}{\ell}\right)$ |
+
+### `Neighbor`
+
+A single nearest-neighbor or radius-search match.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) struct Neighbor {
+  index : Int
+  distance : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `index` | `Int` | Original 0-based index into the input point array/buffer. |
+| `distance` | `Double` | Euclidean (or periodic minimum-image) distance to the query point. |
+
+### `KdTree`
+
+Cache-local $N$-dimensional KD-Tree with periodic box and triclinic lattice support.
+
+```moonbit
+pub struct KdTree {
+  points : Array[Array[Double]]
+  dim : Int
+  box : Array[Double]?
+  lattice : @matrix.Mat3?
+  lattice_inv : @matrix.Mat3?
+  // private fields: n_points, coords_perm, perm, box_flat, node_*, bbox_*
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `points` | `Array[Array[Double]]` | Wrapped point coordinates (empty when built via zero-copy `KdTree::from_flat`). |
+| `dim` | `Int` | Spatial dimension $D$. |
+| `box` | `Array[Double]?` | Orthogonal periodic box lengths (`Some(L)` for `Uniform`/`Orthogonal`, `None` for `Open`/`Lattice`). |
+| `lattice` | `@matrix.Mat3?` | LLL-reduced 3D lattice matrix $H_{\text{red}}$ when `BoxSize::Lattice` is active. |
+| `lattice_inv` | `@matrix.Mat3?` | Inverse reduced lattice matrix $H_{\text{red}}^{-1}$ mapping Cartesian to fractional coordinates. |
+
+### `Voronoi2D`
+
+2D Voronoi diagram dual to a 2D Delaunay triangulation.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct Voronoi2D {
+  vertices : Array[@vector.Vec2]
+  ridges : Array[(Int, Int)]
+  triangles : Array[(Int, Int, Int)]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `vertices` | `Array[@vector.Vec2]` | Voronoi vertices (circumcenter of each Delaunay triangle). |
+| `ridges` | `Array[(Int, Int)]` | Finite dual Voronoi edges as pairs of indices into `vertices`. |
+| `triangles` | `Array[(Int, Int, Int)]` | Underlying counter-clockwise Delaunay triangulation index triples. |
+
+### `ConvexHull3D`
+
+Result of 3D convex hull computation.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct ConvexHull3D {
+  vertices : Array[Int]
+  faces : Array[(Int, Int, Int)]
+  area : Double
+  volume : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `vertices` | `Array[Int]` | Sorted unique input point indices lying on the convex hull. |
+| `faces` | `Array[(Int, Int, Int)]` | Outward-oriented triangular faces as index triples `(i, j, k)`. |
+| `area` | `Double` | Total surface area of the hull. |
+| `volume` | `Double` | Enclosed positive 3D volume of the hull. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### `KdTree` Methods
+
+#### `KdTree::new`
+
+```moonbit
+pub fn KdTree::new(
+  points : Array[Array[Double]],
+  boxsize? : BoxSize = BoxSize::Open,
+  leaf_size? : Int = 16,
+) -> KdTree raise @numeric.NumericError
+```
+
+Constructs a balanced KD-Tree over `points` using in-place Quickselect (SoA fast path in 3D) and reorders leaf coordinates into a flat contiguous `FixedArray[Double]` for cache-local queries. Periodic inputs are wrapped into the primary unit cell.
+
+- **Parameters:** `points` — non-empty array of equal-length coordinate arrays; `boxsize?` — boundary specification (default `Open`); `leaf_size?` — maximum points per leaf node (default `16`).
+- **Errors:** Raises `@numeric.InvalidInput`, `@numeric.InvalidDimension`, or `@numeric.SingularMatrix`.
+
+#### `KdTree::from_flat`
+
+```moonbit
+pub fn KdTree::from_flat(
+  raw_coords : FixedArray[Double],
+  dim : Int,
+  boxsize? : BoxSize = BoxSize::Open,
+  leaf_size? : Int = 16,
+) -> KdTree raise @numeric.NumericError
+```
+
+Zero-overhead constructor building a `KdTree` directly from a packed flat `FixedArray[Double]` of length `n * dim` without allocating `n` separate point arrays (ideal for crystal supercells and MD trajectories). Note: `tree.points` is left empty `[]`.
+
+#### `KdTree::knn`
+
+```moonbit
+pub fn KdTree::knn(
+  self : KdTree,
+  query : Array[Double],
+  k : Int,
+) -> Array[Neighbor] raise @numeric.NumericError
+```
+
+Finds up to `min(k, n_points)` nearest neighbors to `query` sorted by ascending Euclidean (or periodic minimum-image) distance. Returns `[]` if `k <= 0`.
+
+#### `KdTree::radius_search`
+
+```moonbit
+pub fn KdTree::radius_search(
+  self : KdTree,
+  query : Array[Double],
+  radius : Double,
+) -> Array[Neighbor] raise @numeric.NumericError
+```
+
+Returns all points within distance `<= radius` of `query`, sorted by ascending distance (deduplicated across periodic lattice shifts). Returns `[]` if `radius < 0.0`.
+
+#### `KdTree::radius_search_indices`
+
+```moonbit
+pub fn KdTree::radius_search_indices(
+  self : KdTree,
+  query : Array[Double],
+  radius : Double,
+) -> Array[Int] raise @numeric.NumericError
+```
+
+Fast unsorted radius query returning only matching point indices within `radius` (skips `sqrt` and distance sorting; deduplicated for lattice shifts). Ideal for RDF/bond enumeration where exact displacement vectors are computed afterwards.
+
+```moonbit
+let coords = FixedArray::from_array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+let tree = @spatial.KdTree::from_flat(coords, 3, boxsize=@spatial.BoxSize::Open)
+let nearest = tree.knn([0.1, 0.1, 0.0], 2)
+let within = tree.radius_search([0.0, 0.0, 0.0], 1.1)
+let idx_only = tree.radius_search_indices([0.0, 0.0, 0.0], 1.1)
+```
+
+---
+
+### 2D & 3D Computational Geometry
+
+#### `convex_hull_2d`
+
+```moonbit
+pub fn convex_hull_2d(points : Array[@vector.Vec2]) -> Array[Int]
+```
+
+Computes the 2D convex hull in $O(N \log N)$ time using Andrew's monotone chain algorithm. Returns indices into `points` ordered counter-clockwise.
+
+```moonbit
+let hull = @spatial.convex_hull_2d([
+  @vector.Vec2::new(0.0, 0.0),
+  @vector.Vec2::new(2.0, 0.0),
+  @vector.Vec2::new(1.0, 0.5),
+  @vector.Vec2::new(1.0, 2.0),
+])
+```
+
+#### `delaunay_2d`
+
+```moonbit
+pub fn delaunay_2d(
+  points : Array[@vector.Vec2],
+) -> Array[(Int, Int, Int)] raise @numeric.NumericError
+```
+
+Computes the 2D Delaunay triangulation via sweepline-pruned Bowyer–Watson insertion on flat SoA arrays, returning counter-clockwise triangle index triples `(i, j, k)`. Raises `@numeric.InvalidInput` if `points.length() < 3`.
+
+#### `voronoi_2d`
+
+```moonbit
+pub fn voronoi_2d(
+  points : Array[@vector.Vec2],
+) -> Voronoi2D raise @numeric.NumericError
+```
+
+Computes the 2D Voronoi diagram dual to `delaunay_2d`, identifying shared triangle edges in $O(T \log T)$ time to construct finite dual ridges and circumcenter vertices.
+
+```moonbit
+let tris = @spatial.delaunay_2d(pts_2d)
+let vor = @spatial.voronoi_2d(pts_2d)
+```
+
+#### `convex_hull_3d`
+
+```moonbit
+pub fn convex_hull_3d(
+  points : Array[@vector.Vec3],
+) -> ConvexHull3D raise @numeric.NumericError
+```
+
+Computes the 3D convex hull via Quickhull with conflict lists, cached face planes, and $O(E \log E)$ horizon edge detection. Returns outward-oriented triangular faces, sorted hull vertex indices, surface area, and enclosed volume. Raises `@numeric.InvalidInput` if fewer than 4 points or points are degenerate/collinear/coplanar.
+
+#### `delaunay_3d`
+
+```moonbit
+pub fn delaunay_3d(
+  points : Array[@vector.Vec3],
+) -> Array[(Int, Int, Int, Int)] raise @numeric.NumericError
+```
+
+Computes the 3D Delaunay tetrahedralization via sweepline-pruned Bowyer–Watson incremental insertion with deterministic symbolic jitter and sliver filtering, returning positively oriented tetrahedra `(i, j, k, l)`. Raises `@numeric.InvalidInput` if fewer than 4 points or all points coincide.
+
+```moonbit
+let hull3 = @spatial.convex_hull_3d(pts_3d)
+let tets = @spatial.delaunay_3d(pts_3d)
+```
+
+---
+
+### Pairwise Distances & Positive-Definite Kernels (v0.3.0)
+
+#### `pdist`
+
+```moonbit
+pub fn pdist(
+  points : @matrix.Matrix,
+  metric? : DistanceMetric = Euclidean,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Computes the symmetric $n \times n$ pairwise distance matrix between rows of `points` ($n \times d$) with exact zero diagonal.
+
+- **Parameters:** `points` — non-empty $n \times d$ row-wise coordinate matrix; `metric?` — `DistanceMetric` (default `Euclidean`).
+- **Errors:** Raises `@numeric.InvalidDimension` on empty matrix or mismatched Mahalanobis precision matrix; `@numeric.NotPositiveDefinite` if `VI` is indefinite.
+
+#### `cdist`
+
+```moonbit
+pub fn cdist(
+  xa : @matrix.Matrix,
+  xb : @matrix.Matrix,
+  metric? : DistanceMetric = Euclidean,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Computes the $n_a \times n_b$ cross-distance matrix between rows of `xa` ($n_a \times d$) and `xb` ($n_b \times d$).
+
+- **Errors:** Raises `@numeric.InvalidDimension` if either input is empty or `xa.cols() != xb.cols()`; `@numeric.NotPositiveDefinite` if Mahalanobis `VI` is indefinite.
+
+#### `kernel_matrix`
+
+```moonbit
+pub fn kernel_matrix(
+  xa : @matrix.Matrix,
+  xb : @matrix.Matrix,
+  kernel : KernelKind,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Evaluates the $n_a \times n_b$ Gram / kernel matrix $K_{ij} = k(\text{xa}[i], \text{xb}[j])$ for Gaussian Processes, Kernel Ridge Regression, and kernel methods.
+
+- **Errors:** Raises `@numeric.InvalidDimension` on empty or column-mismatched inputs; `@numeric.OutOfRange` on non-positive `length_scale` or negative polynomial `degree`.
+
+```moonbit
+let xa = @matrix.Matrix::from_2d([[0.0, 0.0], [1.0, 1.0]])
+let xb = @matrix.Matrix::from_2d([[1.0, 0.0], [2.0, 2.0], [0.0, 1.0]])
+let d_ab = @spatial.cdist(xa, xb, metric=@spatial.DistanceMetric::Cosine)
+let k_rbf = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Rbf(1.0))
+let k_poly = @spatial.kernel_matrix(xa, xb, @spatial.KernelKind::Polynomial(2, 1.0))
+```

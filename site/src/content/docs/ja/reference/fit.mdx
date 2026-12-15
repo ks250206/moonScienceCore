@@ -1,122 +1,699 @@
 ---
-title: fit — lmfit 風の統一合成フィッティングエンジン
-description: ks250206/moonScienceCore/fit の API リファレンス。+ / * によるモデル合成、上下限・固定・拘束式 expr 付き Parameters、複数データセット同時・複素 EIS フィッティング、共分散・AIC/BIC・信頼区間・Bootstrap・MCMC 不確かさ評価。
+title: fit — 合成モデルフィッティング・制約式・ブートストラップ・MCMC・HMC・NUTS
+description: ks250206/moonScienceCore/fit パッケージの完全 API リファレンス。代数制約式（expr）付き Parameter/Parameters、+ と * の合成モデル代数、解析ヤコビアン内蔵の 11 種分光・科学モデル、実数・複素（EIS）・複数データセット・高速配列・自動微分フィッティング、Student-t / プロファイル尤度信頼区間、残差ブートストラップ、Metropolis-Hastings、Goodman-Weare アンサンブル MCMC、HMC、NUTS。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/fit`
 
-`fit` パッケージは Python の `lmfit` に着想を得た統一カーブフィッティングエンジンです。XPS ピーク分離、XRR 多層膜精密化、EIS 複素インピーダンス解析、XRD プロファイル / リートベルト精密化をすべて一貫した API で扱えます。
+`ks250206/moonScienceCore/fit` は、`lmfit` に着想を得た統一的な非線形曲線フィッティングおよびベイズ事後推論エンジンです。境界・代表スケール・固定・共有および事前コンパイル済み代数 **制約式（`expr`）** を備えたパラメータ管理（`Parameter`, `Parameters`）、解析的／成分疎ヤコビアンを自動保持する **合成モデル代数**（`gaussian_model() + lorentzian_model() + linear_model()`）、**実数・複数データセット・複素数（EIS）・位置配列・厳密 `@autodiff` フィッティング**、SVD 平衡化共分散・相関・$\chi^2$・$\chi^2_\nu$・$R^2$・RMSE・AIC・BIC の診断統計量、さらに Student-$t$ および非対称プロファイル尤度信頼区間、残差ブートストラップ、Cholesky 前処理付き Metropolis–Hastings、Goodman–Weare アフィン不変アンサンブル MCMC（`emcee` 方式）、**ハミルトニアン・モンテカルロ（`hmc_sample`）**、および **No-U-Turn サンプラ（`nuts_sample`）** を網羅しています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム仕様
+
+- **列平衡化 SVD 共分散**: パラメータ共分散 $\Sigma = \chi_\nu^2 (J^\top J)^{-1}$ は、列平衡化ヤコビアン $J_{\text{eq}} = J \operatorname{diag}(1/\|J_{:,j}\|_2)$ の SVD（$n_{\text{data}} > 2 n_{\text{vary}}$ では薄型 Householder QR を併用）から $J^\top J$ を陽に組まずに直接計算し、条件数の二乗悪化を防ぎます。`expr` 制約パラメータの不確かさは $\operatorname{Var}(g) = \nabla g^\top \Sigma \nabla g$ で自動伝播されます。
+- **解析・成分疎ヤコビアン**: 内蔵モデル（`constant`, `linear`, `polynomial`, `gaussian`, `lorentzian`, `pseudo_voigt`, `exponential`）は厳密な解析ヤコビアン累積器を持ち、加算合成 `m1 + m2` では全項が解析的かつ `expr` なしなら完全解析ヤコビアン、混在モデルではハイブリッド成分疎ヤコビアンを自動適用します。
+- **バイトコードコンパイル済み制約式**: `expr` 制約は最適化・MCMC ループ前に Kahn のトポロジカル順で RPN バイトコードへ 1 回だけコンパイルされ、ループ内ゼロアロケーションで評価されます。
+- **勾配ベース MCMC（`hmc_sample` / `nuts_sample`）**: ハミルトニアン $H(q, p) = -\ln \pi(q) + \frac{1}{2}\|p\|_2^2$ 上でシンプレクティック Leapfrog 積分を行い、ウォームアップ中に Nesterov 双対平均法でステップ幅 $\varepsilon$ を自動調整します。`nuts_sample` は Hoffman & Gelman (2014) Algorithm 6 に基づき、再帰二分木倍増・スライス変数軌道遷移・U ターン判定・発散検出（$\Delta H > 1000$）を実装しています。
 
 ## クイックスタート
 
 ```moonbit
-fn fit_example() -> Unit raise @numeric.NumericError {
-  let x = @numeric.linspace(0.0, 20.0, 121)
-  let y = x.map(fn(t) {
-    @signal.gaussian(t, 40.0, 8.0, 1.0) +
-    @signal.lorentzian(t, 20.0, 11.0, 0.8) +
-    0.2 * t + 1.5
-  })
-
-  // 代数的なモデル合成（+ / *）
-  let model = @fit.gaussian_model(prefix="g_") +
-    @fit.lorentzian_model(prefix="l_") +
+fn fit_quickstart() -> Unit raise @numeric.NumericError {
+  // 1. 2 つのガウスピーク + 線形バックグラウンドをパラメータ制約付きで合成
+  let model = @fit.gaussian_model(prefix="p1_") +
+    @fit.gaussian_model(prefix="p2_") +
     @fit.linear_model(prefix="bg_")
 
-  // 上下限・拘束式（expr）付きパラメータ設定
   let params = @fit.Parameters::new()
-  params.add("g_amplitude", 30.0, min=0.0)
-  params.add("g_center", 7.6, min=5.0, max=10.0)
-  params.add("g_sigma", 1.3, min=0.1)
-  params.add("l_amplitude", 15.0, expr="0.5 * g_amplitude")
-  params.add("l_center", 10.6, expr="g_center + 3.0")
-  params.add("l_gamma", 1.0, min=0.1)
+  params.add("p1_amplitude", 8.0, min=0.0)
+  params.add("p1_center", 2.0, min=0.0, max=5.0)
+  params.add("p1_sigma", 0.5, min=0.05)
+  params.add("p2_amplitude", 4.0, min=0.0)
+  params.add("p2_center", 5.0, expr="p1_center + 3.0") // ピーク間隔を拘束
+  params.add("p2_sigma", 0.6, min=0.05)
   params.add("bg_slope", 0.0)
-  params.add("bg_intercept", 1.0)
+  params.add("bg_intercept", 0.5)
 
-  let res = @fit.fit(model, x, y, params, solver=@fit.FitMethod::LevenbergMarquardt)
+  let x = @numeric.linspace(-2.0, 10.0, 121)
+  let truth = params.resolve(params.free_names(), [10.0, 2.2, 0.45, 5.5, 0.7, 0.05, 0.8])
+  let y = model.eval(x, truth)
+
+  let res = @fit.fit(model, x, y, params)
+  let ci = @fit.confidence_intervals(res, level=0.95)
   let comps = model.eval_components(x, res.best_values)
-  let ci95 = @fit.confidence_intervals(res, level=0.95)
-  println("chi^2 = \{res.chi_sq}, AIC = \{res.aic}, BIC = \{res.bic}, comps = \{comps.length()}, ci = \{ci95.length()}")
+
+  // 2. 2 次元相関ガウス事後分布の NUTS サンプリング
+  let nuts = @fit.nuts_sample(
+    fn(q) {
+      let lp = -0.5 * (q[0] * q[0] + 4.0 * (q[1] - 0.5 * q[0]) * (q[1] - 0.5 * q[0]))
+      let g0 = -q[0] + 2.0 * (q[1] - 0.5 * q[0])
+      let g1 = -4.0 * (q[1] - 0.5 * q[0])
+      (lp, [g0, g1])
+    },
+    [0.0, 0.0],
+    n_samples=300,
+    n_warmup=150,
+  )
+
+  println(
+    "converged=\{res.converged}, R^2=\{res.r_squared}, p1_center CI=\{ci.get(\"p1_center\")}, comps=\{comps.length()}, NUTS accept=\{nuts.accept_rate}",
+  )
 }
 ```
 
 ---
 
-## パラメータ管理（`Parameter`, `Parameters`）
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を持たず、失敗し得る関数は `@numeric.NumericError` を送出します。
+
+| バリアント | `fit` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | `x`, `y`, `weights`, `out`（`Model::eval_into`）の長さ不一致、空データ配列、または `hmc_sample`/`nuts_sample` の空 `init`。 |
+| `@numeric.InvalidInput(String)` | `Model::eval` での必須パラメータ欠落、`eval_expr` の構文不正・未知関数・未知パラメータ、`fit_multi` の空データセット一覧、`fit_array` の空残差または非有限重み、`fit_with_autodiff` の自由パラメータ 0 個、`bootstrap_uncertainty` の `n_samples < 5`、MCMC の `n_steps <= burn_in`、または HMC/NUTS 初期対数確率・勾配の非有限・長さ不一致。 |
+| `@numeric.OutOfRange(String)` | `(0, 1)` 外の信頼水準 `level`、`mcmc_uncertainty` の `sigma_obs <= 0.0`、または `hmc_sample`/`nuts_sample` の不正なサンプル数・ウォームアップ数・`step_size`・`n_leapfrog`・`max_tree_depth`・`target_accept`。 |
+
+---
+
+## トレイト
+
+`Model` はモデル代数のための `Add` と `Mul` トレイトを実装しています。
+
+| トレイト | 演算子 | 動作 |
+| :--- | :---: | :--- |
+| `Add` | `m1 + m2` | 加算合成。`eval_components` の成分個別評価、`eval_into` による in-place 累積、および解析／成分疎ヤコビアンを自動維持します。 |
+| `Mul` | `m1 * m2` | 乗算変調（`m1(x) * m2(x)`）。重複を除いたパラメータ名リストを統合します。 |
+
+---
+
+## 型リファレンス
+
+### `Parameter`
+
+境界・代表スケール・固定フラグ・代数制約式を持つ単一パラメータです。
 
 ```moonbit
-params.add(
-  name,
-  value,
-  min?=...,    // 任意の下限
-  max?=...,    // 任意の上限
-  scale?=...,  // 有限差分刻み・ヤコビアンスケーリング用の代表スケール
-  vary=true,   // false でパラメータ固定
-  expr?=...,   // 代数拘束式（例: "0.5 * p1_amplitude"）
+#derive(Debug)
+pub struct Parameter {
+  name : String
+  value : Double
+  min : Double?
+  max : Double?
+  scale : Double?
+  vary : Bool
+  expr : String?
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `name` | `String` | 一意のパラメータ名。 |
+| `value` | `Double` | 初期値（固定時は固定値）。 |
+| `min` / `max` | `Double?` | 任意の下限・上限（最適化境界および `expr` 評価後のクランプに適用）。 |
+| `scale` | `Double?` | パラメータ平衡化および有限差分刻み幅に用いる代表スケール。 |
+| `vary` | `Bool` | 最適化で自由に変化させる場合 `true`（`expr` 指定時は自動的に `false`）。 |
+| `expr` | `String?` | 他パラメータから値を決定する代数制約式（例: `"2.0 * a + sqrt(b)"`）。 |
+
+### `Parameters`
+
+挿入順を保持する名前付き `Parameter` コレクションです。
+
+```moonbit
+#derive(Debug)
+pub struct Parameters {
+  order : Array[String]
+  items : Map[String, Parameter]
+}
+```
+
+### `Model`
+
+`+` / `*` 合成、ゼロアロケーション `eval_into`、成分分離、および内部解析／疎ヤコビアンを備えた 1 次元パラメトリックモデルです。
+
+```moonbit
+pub struct Model {
+  name : String
+  param_names : Array[String]
+  eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+  eval_into_fn : (Array[Double], Map[String, Double], Array[Double], Bool) -> Unit raise @numeric.NumericError
+  components : Array[(String, (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError)]
+  // private fields
+}
+```
+
+### `FitMethod`
+
+フィッティングに使用する最適化ソルバを選択します。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum FitMethod {
+  LevenbergMarquardt
+  TrustRegion
+  NelderMead
+  Bfgs
+}
+```
+
+| バリアント | 説明 |
+| :--- | :--- |
+| `LevenbergMarquardt` | 境界付き減衰 Gauss–Newton（`@optimize.levenberg_marquardt`、既定値）。一般的な非線形最小二乗に最適。 |
+| `TrustRegion` | Trust-Region Reflective（`@optimize.trust_region_reflective`）。厳しいボックス制約がある問題に好適。 |
+| `NelderMead` | ロバスト損失スカラ値に対する導関数フリー単体法（`@optimize.nelder_mead`）。非滑らかな残差向け。 |
+| `Bfgs` | 境界付き準ニュートン L-BFGS-B（`@optimize.l_bfgs_b`）。 |
+
+### `Dataset`
+
+`fit_multi` で用いる単一データセット定義です。
+
+```moonbit
+pub struct Dataset {
+  model : Model
+  x : Array[Double]
+  y : Array[Double]
+  weights : Array[Double]?
+}
+```
+
+### `FitResult`
+
+最適値・標準誤差・共分散・相関・残差・適合度指標・情報量規準をまとめた完全なフィッティング結果です。
+
+```moonbit
+#derive(Debug)
+pub struct FitResult {
+  best_values : Map[String, Double]
+  std_errors : Map[String, Double]
+  free_names : Array[String]
+  covariance : @matrix.Matrix?
+  correlation : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  r_squared : Double
+  rmse : Double
+  aic : Double
+  bic : Double
+  n_data : Int
+  n_vary : Int
+  dof : Int
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `best_values` | `Map[String, Double]` | 全パラメータ（自由・固定・`expr` 派生）の最適値。 |
+| `std_errors` | `Map[String, Double]` | 自由・`expr` パラメータの 1-$\sigma$ 標準誤差（固定パラメータは `0.0`）。 |
+| `free_names` | `Array[String]` | `covariance` / `correlation` の行列順序に対応する自由パラメータ名配列。 |
+| `covariance` / `correlation` | `@matrix.Matrix?` | $k \times k$ 共分散行列 $\chi_\nu^2 (J^\top J)^{-1}$ および $[-1, 1]$ 相関行列（未収束・劣決定・ランク落ち時は `None`）。 |
+| `residuals` | `Array[Double]` | 最終（重み付き）残差ベクトル。 |
+| `chi_sq` / `reduced_chi_sq` | `Double` | 残差二乗和 $\chi^2 = \sum r_i^2$ および換算カイ二乗 $\chi_\nu^2 = \chi^2 / \text{dof}$。 |
+| `r_squared` / `rmse` | `Double` | 非重み付き決定係数 $R^2$（参照 `y` がある場合）と二乗平均平方根誤差。 |
+| `aic` / `bic` | `Double` | 赤池・ベイズ情報量規準（$N \ln(\chi^2/N) + 2k$, $N \ln(\chi^2/N) + k \ln N$）。 |
+| `n_data` / `n_vary` / `dof` | `Int` | 残差数、自由パラメータ数、自由度 $\max(1, n_{\text{data}} - n_{\text{vary}})$。 |
+| `n_iter` / `n_fev` / `converged` | `Int`, `Int`, `Bool` | 反復回数、関数評価回数、収束フラグ。 |
+
+### `ArrayFitResult`
+
+`fit_array` が返す `Map` オーバーヘッドなしの結果型です（固定パラメータ位置には標準誤差・共分散 `0.0` を展開）。
+
+```moonbit
+#derive(Debug)
+pub struct ArrayFitResult {
+  values : Array[Double]
+  std_errors : Array[Double]
+  covariance : @matrix.Matrix?
+  residuals : Array[Double]
+  chi_sq : Double
+  reduced_chi_sq : Double
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+}
+```
+
+### `BootstrapStats`
+
+単一パラメータの経験ブートストラップ／事後分布要約統計量です。
+
+```moonbit
+#derive(Debug)
+pub struct BootstrapStats {
+  mean : Double
+  std_dev : Double
+  ci_low : Double
+  ci_high : Double
+}
+```
+
+### `McmcResult`
+
+`mcmc_uncertainty` および `ensemble_mcmc` の返り値です。
+
+```moonbit
+#derive(Debug)
+pub struct McmcResult {
+  stats : Map[String, BootstrapStats]
+  acceptance_rate : Double
+  n_samples : Int
+}
+```
+
+### `HmcResult`
+
+`hmc_sample` および `nuts_sample` が返す事後チェーン結果です。
+
+```moonbit
+#derive(Debug)
+pub struct HmcResult {
+  samples : Array[Array[Double]]
+  log_probs : Array[Double]
+  accept_rate : Double
+  step_size : Double
+  n_divergences : Int
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `samples` | `Array[Array[Double]]` | ウォームアップ後の事後サンプル列（長さ `n_samples`、各ベクトル長 `d`）。 |
+| `log_probs` | `Array[Double]` | 各サンプルにおける目標対数密度 $\ln \pi(q)$。 |
+| `accept_rate` | `Double` | ウォームアップ後の平均採択率（HMC）または平均木採択統計量 $\bar{\alpha}$（NUTS）。 |
+| `step_size` | `Double` | サンプリング期に使用された最終 Leapfrog ステップ幅 $\varepsilon$。 |
+| `n_divergences` | `Int` | サンプリング期に数値的ハミルトニアン発散（$\Delta H > 1000$ または非有限状態）が発生した反復数。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### パラメータ管理・代数制約式
+
+#### `Parameter::new`
+
+```moonbit
+pub fn Parameter::new(
+  name : String,
+  value : Double,
+  min? : Double,
+  max? : Double,
+  scale? : Double,
+  vary? : Bool = true,
+  expr? : String,
+) -> Parameter
+```
+
+`Parameter` を生成します。`expr` が `Some(_)` の場合は自動的に `vary = false` になります。
+
+#### `Parameters::new` / `Parameters::add` / `Parameters::get` / `Parameters::free_names` / `Parameters::resolve`
+
+```moonbit
+pub fn Parameters::new() -> Parameters
+pub fn Parameters::add(
+  self : Parameters,
+  name : String,
+  value : Double,
+  min? : Double,
+  max? : Double,
+  scale? : Double,
+  vary? : Bool = true,
+  expr? : String,
+) -> Unit
+pub fn Parameters::get(self : Parameters, name : String) -> Parameter?
+pub fn Parameters::free_names(self : Parameters) -> Array[String]
+pub fn Parameters::resolve(
+  self : Parameters,
+  free_names : Array[String],
+  x : Array[Double],
+) -> Map[String, Double] raise @numeric.NumericError
+```
+
+- `add`: 挿入順を保ったまま名前付きパラメータを追加または上書きします。
+- `free_names`: `vary == true && expr is None` のパラメータ名を順序付きで返します。
+- `resolve`: 自由ベクトル `x` を完全なパラメータ `Map` へ解決し、すべての `expr` 制約を収束するまで評価して `[min, max]` へクランプします。
+
+#### `eval_expr`
+
+```moonbit
+pub fn eval_expr(
+  expr : String,
+  env : Map[String, Double],
+) -> Double raise @numeric.NumericError
+```
+
+パラメータ環境 `env` のもとで代数式を評価します。`+`, `-`, `*`, `/`, 右結合 `^`, 括弧, 単項 `+/-`, 定数 `pi`/`PI`/`e`/`E`, および関数 `sqrt`, `exp`, `ln`, `log`, `abs`, `sin`, `cos`, `tan` をサポートします。
+
+```moonbit
+let v = @fit.eval_expr("sqrt(a^2 + b^2) * 0.5", Map([("a", 3.0), ("b", 4.0)])) // 2.5
+```
+
+---
+
+### モデル構築・評価
+
+#### `Model::eval` / `Model::eval_into` / `Model::eval_components`
+
+```moonbit
+pub fn Model::eval(self : Model, x : Array[Double], values : Map[String, Double]) -> Array[Double] raise @numeric.NumericError
+pub fn Model::eval_into(self : Model, x : Array[Double], values : Map[String, Double], out : Array[Double], accumulate? : Bool = false) -> Unit raise @numeric.NumericError
+pub fn Model::eval_components(self : Model, x : Array[Double], values : Map[String, Double]) -> Map[String, Array[Double]] raise @numeric.NumericError
+```
+
+- `eval`: `x` 上のモデル予測値を新しい配列で返します。
+- `eval_into`: 呼び出し側バッファ `out`（`out.length() == x.length()`）へ直接書き込み（`accumulate=true` で加算累積）します。
+- `eval_components`: 加算合成モデルの各構成成分を個別に評価して `Map` で返します。
+
+#### `custom_model`
+
+```moonbit
+pub fn custom_model(
+  name : String,
+  param_names : Array[String],
+  eval_fn : (Array[Double], Map[String, Double]) -> Array[Double] raise @numeric.NumericError,
+) -> Model
+```
+
+任意のユーザ定義関数を合成可能な `Model` としてラップします。
+
+#### 内蔵科学・分光モデル（11 種）
+
+すべての内蔵モデルは任意の `prefix? : String = ""` を取り、複数ピークの加算合成時にパラメータ名の衝突を防げます。
+
+```moonbit
+pub fn constant_model(prefix? : String = "") -> Model
+pub fn linear_model(prefix? : String = "") -> Model
+pub fn polynomial_model(degree : Int, prefix? : String = "") -> Model
+pub fn gaussian_model(prefix? : String = "") -> Model
+pub fn lorentzian_model(prefix? : String = "") -> Model
+pub fn voigt_model(prefix? : String = "") -> Model
+pub fn pseudo_voigt_model(prefix? : String = "") -> Model
+pub fn exponential_model(prefix? : String = "") -> Model
+pub fn doniach_sunjic_model(prefix? : String = "") -> Model
+pub fn power_law_model(prefix? : String = "") -> Model
+pub fn step_model(prefix? : String = "") -> Model
+```
+
+| モデル | パラメータ（`prefix` 付与） | 数式 | 解析ヤコビアン |
+| :--- | :--- | :--- | :---: |
+| `constant_model` | `c` | $f(x) = c$ | ✅ |
+| `linear_model` | `slope`, `intercept` | $f(x) = \text{slope}\cdot x + \text{intercept}$ | ✅ |
+| `polynomial_model(d)` | `c0`, ..., `c{d}` | $f(x) = \sum_{k=0}^d c_k x^k$（Horner 法） | ✅ |
+| `gaussian_model` | `amplitude`, `center`, `sigma` | $\frac{A}{\sigma\sqrt{2\pi}} \exp\!\bigl(-\frac{(x-c)^2}{2\sigma^2}\bigr)$ | ✅ |
+| `lorentzian_model` | `amplitude`, `center`, `gamma` | $\frac{A\gamma}{\pi((x-c)^2 + \gamma^2)}$ | ✅ |
+| `voigt_model` | `amplitude`, `center`, `sigma`, `gamma` | `@signal.voigt` による厳密 Voigt 関数 | FD / ハイブリッド |
+| `pseudo_voigt_model` | `amplitude`, `center`, `sigma`, `fraction` | $(1-f)G(x; \sigma/\sqrt{2\ln 2}) + f L(x; \sigma)$ | ✅ |
+| `exponential_model` | `amplitude`, `decay` | $A \exp(-x / \text{decay})$ | ✅ |
+| `doniach_sunjic_model` | `amplitude`, `center`, `gamma`, `alpha` | `@signal.doniach_sunjic` による金属 XPS 非対称ピーク | FD / ハイブリッド |
+| `power_law_model` | `amplitude`, `exponent` | $A x^{\text{exponent}}$ | FD / ハイブリッド |
+| `step_model` | `amplitude`, `center`, `sigma` | $\frac{A}{2}\bigl(1 + \operatorname{erf}(\frac{x - c}{\sigma\sqrt{2}})\bigr)$ | FD / ハイブリッド |
+
+---
+
+### フィッティングエンジン
+
+#### `fit`
+
+```moonbit
+pub fn fit(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+合成モデル `model` を 1 次元データ `(x, y)` に適合し、$\sum_i \rho\bigl((w_i (m(x_i) - y_i))^2\bigr)$ を最小化します。条件に応じて完全解析ヤコビアン、ハイブリッド成分疎ヤコビアン、または事前コンパイル RPN バイトコード有限差分ヤコビアンを自動選択します。
+
+#### `fit_residuals`
+
+```moonbit
+pub fn fit_residuals(
+  residual_fn : (Map[String, Double]) -> Array[Double] raise @numeric.NumericError,
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+  y_ref? : Array[Double],
+) -> FitResult raise @numeric.NumericError
+```
+
+任意の残差関数（複数データセット、Rietveld、反射率、ODE 逆問題など）に対する汎用フィッティングエンジンです。`y_ref` を渡すと $R^2$ も算出します。
+
+#### `Dataset::new` / `fit_multi`
+
+```moonbit
+pub fn Dataset::new(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  weights? : Array[Double],
+) -> Dataset
+
+pub fn fit_multi(
+  datasets : Array[Dataset],
+  params : Parameters,
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+単一の `Parameters` を共有して複数の `Dataset` を同時フィッティングします（グローバル共有パラメータおよびデータセット横断 `expr` 拘束に対応）。
+
+#### `fit_complex`
+
+```moonbit
+pub fn fit_complex(
+  model_fn : (Array[Double], Map[String, Double]) -> Array[@complex.Complex] raise @numeric.NumericError,
+  x : Array[Double],
+  y : Array[@complex.Complex],
+  params : Parameters,
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+複素インピーダンス分光（EIS: $Z(\omega) = Z' + i Z''$）などの複素データに対し、実部・虚部残差を結合（長さ `2 * n`）して $\sum_i w_i^2 \lvert m(x_i) - y_i \rvert^2$ を最小化します。
+
+#### `fit_array`
+
+```moonbit
+pub fn fit_array(
+  params : Array[Parameter],
+  residual_fn : (Array[Double]) -> Array[Double],
+  weights? : Array[Double],
+  solver? : FitMethod = FitMethod::LevenbergMarquardt,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> ArrayFitResult raise @numeric.NumericError
+```
+
+`Map` 検索コストのない高速位置配列フィッティングエンジンです。固定パラメータ（`vary=false`）を内部で自動除外して最適化し、結果の `std_errors` と `covariance` を全パラメータ長へ展開して返します。
+
+#### `fit_with_autodiff`
+
+```moonbit
+pub fn fit_with_autodiff(
+  dual_model : (Array[Double], Array[@autodiff.Dual]) -> Array[@autodiff.Dual],
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  loss? : @optimize.LossFunction = @optimize.LossFunction::Linear,
+  max_iter? : Int = 500,
+) -> FitResult raise @numeric.NumericError
+```
+
+`@autodiff.Dual` で記述されたカスタムモデルに対し、`@autodiff.forward_jacobian` による厳密ヤコビアン（有限差分誤差ゼロ）を用いて非線形最小二乗フィッティングを実行します。自由パラメータは `params.free_names()` 順に渡されます。
+
+```moonbit
+let params = @fit.Parameters::new()
+params.add("a", 1.0)
+params.add("k", 0.5, min=0.0)
+let res = @fit.fit_with_autodiff(
+  fn(xs, p) { xs.map(fn(xi) { p[0] * (p[1].scale(-xi)).exp() }) },
+  x,
+  y,
+  params,
 )
 ```
 
-内蔵の再帰下降数式評価器（`eval_expr`）は `+`, `-`, `*`, `/`, `^`、括弧、単項符号、パラメータ参照、定数（`pi`, `e`）、および関数（`sqrt`, `exp`, `ln`/`log`, `abs`, `sin`, `cos`, `tan`）をサポートします。`expr` で従属させたパラメータの標準誤差も、自由パラメータの共分散行列 $\Sigma$ から $\operatorname{Var}(g) = \nabla g^T \Sigma \nabla g$ により自動伝播されます。
-
 ---
 
-## 合成可能モデルライブラリ（`Model`）
+### 信頼区間・ブートストラップ・MCMC・HMC・NUTS
 
-モデルは `m1 + m2`（加算合成、`model.eval_components(x, best_values)` で各成分を分離取得可能）および `m1 * m2`（乗算合成）で自由に組み合わせられます。
+#### `confidence_intervals`
 
-| コンストラクタ | パラメータ（`prefix` 付加） | 数式 |
-| --- | --- | --- |
-| `constant_model(prefix?)` | `c` | $c$ |
-| `linear_model(prefix?)` | `slope`, `intercept` | $m x + b$ |
-| `polynomial_model(degree, prefix?)` | `c0` .. `c{d}` | $\sum_{k=0}^d c_k x^k$ |
-| `gaussian_model(prefix?)` | `amplitude`, `center`, `sigma` | 単位面積正規化ガウス関数 |
-| `lorentzian_model(prefix?)` | `amplitude`, `center`, `gamma` | 単位面積正規化ローレンツ関数 |
-| `voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `gamma` | Faddeeva $w(z)$ による厳密フォークト関数 |
-| `pseudo_voigt_model(prefix?)` | `amplitude`, `center`, `sigma`, `fraction` | $(1-\eta)G + \eta L$ |
-| `exponential_model(prefix?)` | `amplitude`, `decay` | $A e^{-x/\tau}$ |
-| `doniach_sunjic_model(prefix?)` | `amplitude`, `center`, `gamma`, `alpha` | 金属 XPS 向け非対称 Doniach–Šunjić 線型 |
-| `power_law_model(prefix?)` | `amplitude`, `exponent` | $A x^p$ |
-| `step_model(prefix?)` | `amplitude`, `center`, `sigma` | 滑らかな誤差関数ステップモデル |
-| `custom_model(name, param_names, eval_fn)` | ユーザ定義 | 任意の物理モデル |
+```moonbit
+pub fn confidence_intervals(
+  result : FitResult,
+  level? : Double = 0.95,
+) -> Map[String, (Double, Double)] raise @numeric.NumericError
+```
 
----
+`result.best_values` の全パラメータに対して両側漸近 Student-$t$ 信頼区間 $\hat{\theta}_j \pm t_{\alpha/2, \text{dof}}\cdot\text{SE}_j$ を返します。`level` が `(0, 1)` 外の場合 `@numeric.OutOfRange` を送出します。
 
-## フィッティング関数と不確かさ評価
+#### `profile_confidence_intervals`
 
-| 関数 | 用途 |
-| --- | --- |
-| `fit(model, x, y, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | 単一 1D データセットの重み付き・ロバスト損失（`Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan`）フィッティング。 |
-| `fit_with_autodiff(dual_model, x, y, params, loss?, max_iter?)` | `@autodiff` 前進モード厳密ヤコビアンを用いる LM フィッティング。 |
-| `fit_multi(datasets, params, solver?, loss?, max_iter?)` | パラメータ共有・拘束付きの複数データセット（`Dataset`）同時フィッティング。 |
-| `fit_complex(model_fn, x, y_complex, params, weights?, solver?, loss?, max_iter?)` | EIS 複素インピーダンス解析向けの複素数残差最小化。 |
-| `fit_residuals(residual_fn, params, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | マップキー形式の独自順モデル向け汎用残差エンジン。 |
-| `fit_array(params, residual_fn, weights?, solver?, loss?, max_iter?, ftol?, xtol?, gtol?)` | パラメータ数上限なし・位置配列ベースの高スループット非線形最小二乗エンジン（`ArrayFitResult`、固定パラメータ自動縮約・共分散/ESD 算出対応。XRD リートベルト / Le Bail、XRR、XPS、Raman、XAFS、EIS 向け）。 |
-| `confidence_intervals(result, level?)` | 厳密 `@special.betainc` 分位点による両側 Student-$t$ 信頼区間。 |
-| `profile_confidence_intervals(model, x, y, params, level?, weights?)` | 非対称プロファイル尤度 $F$ 検定信頼区間（`lmfit.conf_interval` 相当）。 |
-| `bootstrap_uncertainty(model, x, y, params, n_samples?, seed?, weights?)` | 決定論的残差 Bootstrap（`BootstrapStats { mean, std_dev, ci_low, ci_high }`）。 |
-| `mcmc_uncertainty(model, x, y, params, n_steps?, burn_in?, sigma_obs?, seed?)` | Cholesky 前処理付き Metropolis–Hastings MCMC 事後分布サンプリング。 |
-| `ensemble_mcmc(model, x, y, params, n_walkers?, n_steps?, burn_in?, seed?)` | 強いパラメータ相関にも対応する Goodman–Weare アフィン不変アンサンブル MCMC（`emcee` 方式）。 |
+```moonbit
+pub fn profile_confidence_intervals(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  level? : Double = 0.95,
+  weights? : Array[Double],
+) -> Map[String, (Double, Double)] raise @numeric.NumericError
+```
 
-## 統計診断情報（`FitResult`）
+各自由パラメータを両方向に走査しつつ残りの妨害パラメータを再最適化し、$\chi^2(p) = \chi^2_{\min}(1 + t_{\text{crit}}^2 / \text{dof})$ となる **非対称** プロファイル尤度信頼区間（`lmfit` F 検定アルゴリズム）を求めます。
 
-すべてのフィッティング結果には以下が含まれます。
+#### `bootstrap_uncertainty`
 
-- `best_values`, `std_errors`（`expr` 拘束パラメータを含む全パラメータ）
-- `covariance`（SVD 擬似逆行列による $\hat{\sigma}^2 (J^T J)^+$）と `correlation`（$\rho_{ij} = \Sigma_{ij}/\sqrt{\Sigma_{ii}\Sigma_{jj}}$）
-- $\chi^2 = \sum r_i^2$、自由度補正 $\chi_\nu^2 = \chi^2 / \nu$、決定係数 $R^2$、$\text{RMSE}$
-- 情報量規準 $\text{AIC} = N \ln(\chi^2 / N) + 2 k$、$\text{BIC} = N \ln(\chi^2 / N) + k \ln N$
-- `n_data`, `n_vary`, `dof`, `n_iter`, `n_fev`, `converged`
+```moonbit
+pub fn bootstrap_uncertainty(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_samples? : Int = 100,
+  seed? : UInt64 = 42UL,
+  weights? : Array[Double],
+) -> Map[String, BootstrapStats] raise @numeric.NumericError
+```
 
----
+初期フィット周りの残差を決定論的に `n_samples` 回リサンプリングしてウォームスタート再適合し、全パラメータ（`expr` 派生を含む）の平均・標準偏差・95% 信頼区間を推定します。`n_samples < 5` で `@numeric.InvalidInput` を送出します。
 
-## v0.2.0 機能強化
+#### `mcmc_uncertainty`
 
-- `fit_array` が全 4 種の `FitMethod`（`LevenbergMarquardt`, `TrustRegion`, `NelderMead`, `Bfgs`）を境界制約付きでディスパッチするようになりました。
-- `fit_multi`・`fit_complex` でも収束許容誤差 `ftol?`, `xtol?`, `gtol?` を直接指定できます。
+```moonbit
+pub fn mcmc_uncertainty(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_steps? : Int = 2000,
+  burn_in? : Int = 500,
+  sigma_obs? : Double,
+  proposal_scale? : Double = 1.0,
+  seed? : UInt64 = 42UL,
+) -> McmcResult raise @numeric.NumericError
+```
+
+LM 最適解から開始し、ガウス尤度 $\mathcal{N}(m(x), \sigma_{\text{obs}}^2)$（省略時は $\sqrt{\chi_\nu^2}$）と `Parameter.min`/`max` 一様事前分布のもとで、フィット共分散の Cholesky 因子に Roberts–Gelman 最適スケール $2.38 / \sqrt{k} \cdot \text{proposal\_scale}$ を掛けた多変量ランダムウォーク Metropolis–Hastings サンプリングを行います。
+
+#### `ensemble_mcmc`
+
+```moonbit
+pub fn ensemble_mcmc(
+  model : Model,
+  x : Array[Double],
+  y : Array[Double],
+  params : Parameters,
+  n_walkers? : Int,
+  n_steps? : Int = 400,
+  burn_in? : Int = 100,
+  sigma_obs? : Double,
+  stretch_a? : Double = 2.0,
+  seed? : UInt64 = 42UL,
+) -> McmcResult raise @numeric.NumericError
+```
+
+Goodman–Weare アフィン不変アンサンブル MCMC（`emcee` 方式ストレッチムーブ）。既定ウォーカー数は $\max(2k + 4, 12)$、`stretch_a = 2.0` で、Voigt の $\sigma$–$\gamma$ 相関のような強い相関・非ガウス事後分布に高い効率を発揮します。
+
+#### `hmc_sample`
+
+```moonbit
+pub fn hmc_sample(
+  log_prob_and_grad : (Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError,
+  init : Array[Double],
+  n_samples? : Int = 500,
+  n_warmup? : Int = 250,
+  step_size? : Double = 0.1,
+  n_leapfrog? : Int = 10,
+  adapt_step_size? : Bool = true,
+  seed? : UInt64 = 42UL,
+) -> HmcResult raise @numeric.NumericError
+```
+
+任意の微分可能な非正規化対数密度 `log_prob_and_grad(q) -> (log_p, grad_log_p)`（`@autodiff.reverse_gradient` とそのまま連携可能）に対する標準 **ハミルトニアン・モンテカルロ（HMC）** サンプラです。各提案で `n_leapfrog` ステップの Leapfrog 積分を実行し、`adapt_step_size=true` では `n_warmup` 中に目標採択率 `0.65` に向けて Nesterov 双対平均法でステップ幅を調整します。
+
+- **送出エラー:** 空 `init` で `@numeric.InvalidDimension`、不正回数・非正または非有限 `step_size` で `@numeric.OutOfRange`、初期対数密度または勾配の非有限・長さ不一致で `@numeric.InvalidInput`。
+
+```moonbit
+let hmc = @fit.hmc_sample(
+  fn(q) { (-0.5 * (q[0] * q[0] + q[1] * q[1]), [-q[0], -q[1]]) },
+  [0.5, -0.5],
+  n_samples=400,
+  n_warmup=200,
+  step_size=0.2,
+  n_leapfrog=12,
+)
+```
+
+#### `nuts_sample`
+
+```moonbit
+pub fn nuts_sample(
+  log_prob_and_grad : (Array[Double]) -> (Double, Array[Double]) raise @numeric.NumericError,
+  init : Array[Double],
+  n_samples? : Int = 500,
+  n_warmup? : Int = 250,
+  init_step_size? : Double = 0.1,
+  max_tree_depth? : Int = 8,
+  target_accept? : Double = 0.8,
+  seed? : UInt64 = 42UL,
+) -> HmcResult raise @numeric.NumericError
+```
+
+Hoffman & Gelman (2014) Algorithm 6 に基づく **No-U-Turn サンプラ（NUTS）** です。最大深さ `max_tree_depth`（最大 $2^{\text{max\_tree\_depth}}$ Leapfrog ステップ）までの再帰二分木倍増、自動 U ターン打ち切り、スライス変数軌道サンプリング、発散カウント、および `(0, 1)` 内の `target_accept` へ収束させる Nesterov 双対平均ウォームアップを備えています。
+
+- **送出エラー:** 空 `init` で `@numeric.InvalidDimension`、不正回数・非正 `init_step_size`・`(0, 1)` 外の `target_accept` で `@numeric.OutOfRange`、初期値評価の非有限・長さ不一致で `@numeric.InvalidInput`。
+
+```moonbit
+let res = @fit.nuts_sample(
+  fn(q) {
+    @autodiff.reverse_gradient(
+      fn(t, v) { t.scale(t.add(t.mul(v[0], v[0]), t.mul(v[1], v[1])), -0.5) },
+      q,
+    )
+  },
+  [1.0, -1.0],
+  n_samples=500,
+  n_warmup=250,
+  target_accept=0.8,
+)
+```

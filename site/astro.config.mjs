@@ -14,7 +14,7 @@ export default defineConfig({
     starlight({
       title: 'moonScienceCore',
       description:
-        'Pure MoonBit scientific computing foundation (29 packages): mathematical data types, real/complex linear algebra, sparse solvers & eigsh/svds, optimization (CMA-ES/NSGA-II), FFT/DCT/DST/CZT, signal processing, ND interpolation, quadrature, polynomials & roots, spatial geometry, statistics & clustering, sparse autodiff, multi-objective Bayesian optimization, ODE/Radau/BVP/DAE, PDE/phase-field/elasticity FEM, graph algorithms, N-D tensors, and NumPy .npy / CSV I/O.',
+        'Pure MoonBit scientific computing foundation (30 packages): mathematical data types, real/complex linear algebra & Riccati/Lyapunov/logm/polar, sparse solvers & matrix-free LOBPCG/Davidson, optimization (LM/TRF/BFGS/AdamW/CMA-ES/NSGA-II), 1D/2D/3D FFT/RFFT3/DCT/DST/CZT, real-time SOS/Lock-In/Hampel signal processing, ND interpolation, Gauss-Laguerre/Hermite/Lebedev quadrature, SCF Anderson/Broyden mixing, spatial geometry & distance/kernel matrices, ML & multivariate stats (NMF/ICA/KRR/Logistic), Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, ODE/Radau/BVP/DAE, PDE/FEM, graph algorithms, control (PID/Kalman/EKF/UKF/RTS/LQR/DLQR/LQE), N-D tensors, and NumPy .npy / CSV I/O.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -97,8 +97,8 @@ export default defineConfig({
           translations: { ja: 'Layer 2 — 数値計算アルゴリズム' },
           items: [
             {
-              label: 'linalg — LU, Cholesky, QR, SVD, Eigen & Banded',
-              translations: { ja: 'linalg — LU・Cholesky・QR・SVD・固有値・帯行列' },
+              label: 'linalg — LU, Cholesky, QR, SVD, Eigen, logm, Polar & Riccati',
+              translations: { ja: 'linalg — LU・Cholesky・QR・SVD・固有値・logm・Polar・Riccati' },
               slug: 'reference/linalg',
             },
             {
@@ -107,58 +107,58 @@ export default defineConfig({
               slug: 'reference/blas',
             },
             {
-              label: 'sparse — COO/CSR/CSC & CG/BiCGSTAB/GMRES',
-              translations: { ja: 'sparse — 疎行列（CSR/CSC/COO）・Krylov ソルバ' },
+              label: 'sparse — COO/CSR/CSC, Krylov, eigsh/svds & LOBPCG/Davidson',
+              translations: { ja: 'sparse — 疎行列・Krylov・eigsh/svds・LOBPCG/Davidson' },
               slug: 'reference/sparse',
             },
             {
-              label: 'optimize — LM, TRF, BFGS, L-BFGS-B, LP, QP & SQP',
-              translations: { ja: 'optimize — LM・TRF・BFGS・L-BFGS-B・LP・QP・SQP' },
+              label: 'optimize — LM, TRF, BFGS, L-BFGS-B, AdamW, LP/QP/SQP, CMA-ES',
+              translations: { ja: 'optimize — LM/TRF・BFGS・SGD/AdamW・LP/QP/SQP・CMA-ES' },
               slug: 'reference/optimize',
             },
             {
-              label: 'fft — Arbitrary-Length 1D/2D/3D FFT & RFFT',
-              translations: { ja: 'fft — 任意長 1D/2D/3D FFT・RFFT・窓関数' },
+              label: 'fft — Arbitrary-Length 1D/2D/3D FFT, RFFT3, DCT, DST & CZT',
+              translations: { ja: 'fft — 1D/2D/3D FFT・RFFT3・DCT/DST・CZT・窓関数' },
               slug: 'reference/fft',
             },
             {
-              label: 'signal — Smoothing, Baselines, Peaks, Filters & Wavelets',
-              translations: { ja: 'signal — 平滑化・ベースライン・ピーク・フィルタ・ウェーブレット' },
+              label: 'signal — Smoothing, Baselines, Peaks, SOS, Lock-In & Wavelets',
+              translations: { ja: 'signal — 平滑化・ベースライン・ピーク・SOS・ロックイン・ウェーブレット' },
               slug: 'reference/signal',
             },
             {
-              label: 'interpolate — Linear, Cubic Spline, PCHIP & Bilinear',
-              translations: { ja: 'interpolate — 線形・Cubic Spline・PCHIP・2D 補間' },
+              label: 'interpolate — Linear, Cubic Spline, PCHIP, Akima & N-D Grid',
+              translations: { ja: 'interpolate — 線形・Cubic Spline・PCHIP・Akima・N次元補間' },
               slug: 'reference/interpolate',
             },
             {
-              label: 'special — erf, Faddeeva/Voigt, Gamma, Beta & Bessel',
-              translations: { ja: 'special — erf・Faddeeva/Voigt・Gamma・Beta・Bessel' },
+              label: 'special — erf, Voigt, Gamma, Bessel, Boys, Ylm & Wigner 3j',
+              translations: { ja: 'special — erf・Voigt・Gamma・Bessel・Boys・球面調和・Wigner 3j' },
               slug: 'reference/special',
             },
             {
-              label: 'integrate — Simpson, Gauss-Legendre & Adaptive Quad',
-              translations: { ja: 'integrate — Simpson・Gauss-Legendre・適応型 Gauss-Kronrod' },
+              label: 'integrate — Quad, Gauss-Laguerre/Hermite, Clenshaw-Curtis & Lebedev',
+              translations: { ja: 'integrate — 適応積分・Gauss-Laguerre/Hermite・Lebedev 球面求積' },
               slug: 'reference/integrate',
             },
             {
-              label: 'roots — Bisect, Brentq, Newton, Broyden',
-              translations: { ja: 'roots — 二分法・Brent・Newton・多変数求根' },
+              label: 'roots — Brentq, Newton, Poly Roots & Anderson/Broyden Mixing',
+              translations: { ja: 'roots — 求根・多項式根・Anderson/Broyden/Kerker ミキシング' },
               slug: 'reference/roots',
             },
             {
-              label: 'spatial — Periodic KD-Tree, Convex Hull, Delaunay & Voronoi',
-              translations: { ja: 'spatial — 周期 KD-Tree・凸包・Delaunay・Voronoi' },
+              label: 'spatial — Periodic KD-Tree, Hull/Delaunay, pdist/cdist & Kernels',
+              translations: { ja: 'spatial — 周期 KD-Tree・Delaunay・距離/カーネル行列' },
               slug: 'reference/spatial',
             },
             {
-              label: 'stats — Distributions, Regression, PCA & Tests',
-              translations: { ja: 'stats — 確率分布・回帰・PCA・仮説検定' },
+              label: 'stats — Distributions, ML (NMF/ICA/KRR/Logistic), PCA & Tests',
+              translations: { ja: 'stats — 確率分布・機械学習（NMF/ICA/KRR/Logistic）・PCA・検定' },
               slug: 'reference/stats',
             },
             {
-              label: 'random — Xoshiro256**, Distributions, LHS & Sobol',
-              translations: { ja: 'random — シード乱数・各種分布・LHS・Sobol 列' },
+              label: 'random — Xoshiro256**, Multivariate Normal/Dirichlet/Wishart & Sobol',
+              translations: { ja: 'random — シード乱数・多変量正規/Dirichlet/Wishart・LHS・Sobol' },
               slug: 'reference/random',
             },
             {
@@ -173,13 +173,13 @@ export default defineConfig({
           translations: { ja: 'Layer 3 — 高度な科学技術計算' },
           items: [
             {
-              label: 'fit — Unified lmfit-Style Fitting, Bootstrap & MCMC',
-              translations: { ja: 'fit — 統一フィッティング（Bootstrap / MCMC 対応）' },
+              label: 'fit — Unified lmfit-Style Fitting, Bootstrap, MCMC & HMC/NUTS',
+              translations: { ja: 'fit — 統一フィッティング（Bootstrap / MCMC / HMC・NUTS）' },
               slug: 'reference/fit',
             },
             {
-              label: 'autodiff — Forward Dual & Reverse Wengert Tape',
-              translations: { ja: 'autodiff — Forward / Reverse 自動微分・Hessian' },
+              label: 'autodiff — Forward Dual, Reverse Tape, Sparse Jacobian & Tensor AD',
+              translations: { ja: 'autodiff — Forward / Reverse 自動微分・疎 Jacobian・Tensor AD' },
               slug: 'reference/autodiff',
             },
             {
@@ -188,34 +188,39 @@ export default defineConfig({
               slug: 'reference/uncertainty',
             },
             {
-              label: 'bayes — Gaussian Process, BayesOpt, TPE & MCMC',
-              translations: { ja: 'bayes — ガウス過程・ベイズ最適化・TPE・MCMC' },
+              label: 'bayes — Gaussian Process, BayesOpt, TPE & Multi-Objective BO',
+              translations: { ja: 'bayes — ガウス過程・ベイズ最適化・TPE・多目的 BO' },
               slug: 'reference/bayes',
             },
             {
-              label: 'ode — RK4, RK45 (+Events), DOP853 & Stiff BDF',
-              translations: { ja: 'ode — RK4・RK45（イベント検出）・DOP853・陰的 BDF' },
+              label: 'control — PID, Kalman/EKF/UKF/RTS, State-Space & LQR/DLQR/LQE',
+              translations: { ja: 'control — PID・Kalman/EKF/UKF/RTS・状態空間・LQR/DLQR/LQE' },
+              slug: 'reference/control',
+            },
+            {
+              label: 'ode — RK4, RK45 (+Events), DOP853, Radau, BDF, BVP & DAE',
+              translations: { ja: 'ode — RK4・RK45・DOP853・Radau・BDF・BVP・DAE' },
               slug: 'reference/ode',
             },
             {
-              label: 'mesh — Structured Grids & Unstructured TriMesh2D',
-              translations: { ja: 'mesh — 構造格子・非構造三角形メッシュ' },
+              label: 'mesh — Structured Grids & Unstructured TriMesh2D / TetMesh3D',
+              translations: { ja: 'mesh — 構造格子・2D/3D 非構造メッシュ' },
               slug: 'reference/mesh',
             },
             {
-              label: 'pde — FDM, FVM & 2D P1 Triangular FEM',
-              translations: { ja: 'pde — FDM・FVM・2D 三角形 P1 FEM ソルバ' },
+              label: 'pde — FDM, FVM, 2D/3D FEM, Phase-Field & Elasticity',
+              translations: { ja: 'pde — FDM・FVM・2D/3D FEM・フェーズフィールド・弾性体' },
               slug: 'reference/pde',
             },
           ],
         },
         {
-          label: 'Phase 6 — General Tensors & Scientific I/O',
-          translations: { ja: 'Phase 6 — 汎用テンソル計算・数値データ I/O' },
+          label: 'Phase 6 — General Tensors, NN Ops & Scientific I/O',
+          translations: { ja: 'Phase 6 — 汎用テンソル・NN 演算・数値データ I/O' },
           items: [
             {
-              label: 'tensor — NDArray, Broadcasting, Matmul & Tensordot',
-              translations: { ja: 'tensor — NDArray・ブロードキャスト・テンソル縮約' },
+              label: 'tensor — NDArray, Broadcasting, Einsum, Activations & Conv1d/2d',
+              translations: { ja: 'tensor — NDArray・ブロードキャスト・Einsum・活性化・Conv1d/2d' },
               slug: 'reference/tensor',
             },
             {

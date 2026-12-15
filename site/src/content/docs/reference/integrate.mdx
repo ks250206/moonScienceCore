@@ -1,34 +1,375 @@
 ---
-title: integrate — Simpson, Gauss-Legendre & Adaptive Quad
-description: API reference for ks250206/moonScienceCore/integrate covering composite Simpson quadrature, arbitrary-order Gauss-Legendre, adaptive 15-point Gauss-Kronrod (G7-K15), and 2D tensor quadrature.
+title: integrate — Adaptive Gauss-Kronrod, Gaussian, Spectral & Lebedev Quadrature
+description: Complete API reference for ks250206/moonScienceCore/integrate covering adaptive 15-point Gauss-Kronrod (QUADPACK G7-K15), composite Simpson's rule, arbitrary-order Gauss-Legendre, generalized Gauss-Laguerre, Gauss-Hermite, Clenshaw-Curtis spectral quadrature, 2D tensor quadrature, and octahedral Lebedev spherical grids on S^2.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/integrate`
 
-The `integrate` package provides high-order and adaptive numerical quadrature: composite Simpson's rule for sampled or analytic functions, exact arbitrary-order Gauss–Legendre nodes & weights, adaptive 15-point Gauss–Kronrod (`quad`, matching QUADPACK's G7–K15 core), and 2D tensor quadrature (`dblquad`).
+The `integrate` package implements deterministic numerical quadrature in pure MoonBit spanning general 1D adaptive integration, sampled-data rules, classical Gaussian quadratures over finite, semi-infinite, and infinite intervals, spectral Chebyshev-extremum quadrature, 2D tensor-product quadrature, and exact octahedral-symmetric Lebedev integration on the unit sphere $S^2$ (widely used in DFT exchange-correlation grids, spherical harmonic projections, and radiative transfer).
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **Adaptive Gauss–Kronrod (`quad`):** Evaluates embedded 7-point Gauss and 15-point Kronrod rules (`G7-K15`, exact up to degree 23) on each subinterval and maintains a binary max-heap ordered by local error estimate $|K_{15} - G_7|$. At every subdivision, the worst interval is bisected until $\sum e_i \le \max(\text{epsabs}, \text{epsrel} \cdot |I|)$.
+- **Gauss–Legendre (`gauss_legendre*`, `dblquad`):** Computes arbitrary-order roots of $P_n(x)$ on $[-1, 1]$ via asymptotic initial guesses and Newton–Raphson refinement to $10^{-15}$ accuracy, with pre-cached tables for $n \in \{12, 16, 32\}$. Exact for polynomials of degree $\le 2n - 1$.
+- **Golub–Welsch Gaussian rules (`gauss_laguerre*`, `gauss_hermite*`):** Constructs the symmetric tridiagonal Jacobi matrix of the monic orthogonal polynomial recurrence and diagonalizes it via `@linalg.eigh`:
+  - Generalized Gauss–Laguerre ($\alpha > -1$): $\int_0^\infty x^\alpha e^{-x} f(x)\,dx \approx \sum_{i=0}^{n-1} w_i f(x_i)$, with zeroth moment $\mu_0 = \Gamma(\alpha + 1)$.
+  - Gauss–Hermite: $\int_{-\infty}^{\infty} e^{-x^2} f(x)\,dx \approx \sum_{i=0}^{n-1} w_i f(x_i)$, with $\mu_0 = \sqrt{\pi}$ and enforced node anti-symmetry / weight symmetry.
+- **Clenshaw–Curtis (`clenshaw_curtis*`):** Uses the $n$ Chebyshev extrema $x_k = -\cos\!\left(\frac{k\pi}{n-1}\right) \in [-1, 1]$ with cosine-series weights; nested grids reuse function evaluations and achieve near-Gaussian accuracy on smooth functions.
+- **Lebedev spherical quadrature (`lebedev_grid`, `integrate_sphere_lebedev`):** Generates exact octahedral-symmetric orbits ($A_1, A_2, A_3, B, C, D$) on $S^2$ for 11 standard orders ($6$ through $194$, exact up to spherical harmonic degree $L = 23$) with weights normalized so $\sum_i w_i = 4\pi$:
+  $$
+  \int_{S^2} f(\hat{\mathbf{r}})\,d\Omega \approx \sum_{i} w_i \, f(x_i, y_i, z_i)
+  $$
 
 ## Quick Start
 
 ```moonbit
-fn integrate_example() -> Unit raise @numeric.NumericError {
-  // Adaptive Gauss-Kronrod handles weak endpoint singularities accurately
-  let q = @integrate.quad(fn(x) { x.sqrt() }, 0.0, 1.0, epsabs=1.0e-10)
-  let q2 = @integrate.dblquad(fn(x, y) { x * y * y }, 0.0, 1.0, 0.0, 2.0)
-  println("int sqrt(x) = \{q.value} (err <= \{q.abs_error}), dblquad = \{q2}")
+fn integrate_demo() -> Unit raise @numeric.NumericError {
+  // 1. Adaptive G7-K15 quadrature of a sharply peaked function
+  let res = @integrate.quad(
+    fn(x) { 1.0 / (1.0 + 100.0 * (x - 0.3) * (x - 0.3)) },
+    0.0,
+    1.0,
+    epsabs=1.0e-11,
+    epsrel=1.0e-11,
+  )
+
+  // 2. Generalized Gauss-Laguerre: int_0^inf x^0.5 * exp(-x) * 1 dx = Gamma(1.5)
+  let glag = @integrate.gauss_laguerre(fn(_x) { 1.0 }, 16, alpha=0.5)
+
+  // 3. Gauss-Hermite: int_{-inf}^inf exp(-x^2) * x^2 dx = sqrt(pi) / 2
+  let gherm = @integrate.gauss_hermite(fn(x) { x * x }, 8)
+
+  // 4. Lebedev integration over unit sphere S^2: int (x^2 + y^4) dOmega
+  let sph = @integrate.integrate_sphere_lebedev(
+    fn(x, y, _z) { x * x + y * y * y * y },
+    order=50,
+  )
+
+  println("quad=\{res.value} (err=\{res.abs_error}), glag=\{glag}, gherm=\{gherm}, sph=\{sph}")
 }
 ```
 
-## Functions Reference
+---
 
-| Function | Description |
-| --- | --- |
-| `simpson(y, x)` / `simpson_fn(f, a, b, n)` | Composite Simpson quadrature on arbitrary (even non-uniform) grids or analytic functions. |
-| `gauss_legendre_nodes(n)` / `gauss_legendre(f, a, b, n?)` | Arbitrary-order $n$-point Gauss–Legendre nodes, weights, and quadrature. |
-| `quad(f, a, b, epsabs?, epsrel?, max_subdivisions?)` | Adaptive 15-point Gauss–Kronrod (G7–K15) returning `QuadResult { value, abs_error, n_eval, n_subdivisions, converged }`. |
-| `dblquad(f, ax, bx, ay, by, n?)` | 2D tensor-product Gauss–Legendre integration. |
+## Constants & Errors
+
+This package defines no package-level constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Trigger Condition in `integrate` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Mismatched `y` and `x` array lengths in `simpson`. |
+| `@numeric.InvalidInput(String)` | Invalid order or subinterval count (`n < 2` in `simpson_fn`; `n < 1` in `gauss_legendre*`, `dblquad`, `gauss_laguerre*`, `gauss_hermite*`, `clenshaw_curtis*`; unsupported `order` in `lebedev_grid` / `integrate_sphere_lebedev`). |
+| `@numeric.OutOfRange(String)` | `alpha <= -1.0` or non-finite `alpha` in `gauss_laguerre_nodes` / `gauss_laguerre`. |
+
+---
+
+## Complete Types Reference
+
+### `QuadResult`
+
+Diagnostic result returned by the adaptive Gauss–Kronrod integrator `quad`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QuadResult {
+  value : Double
+  abs_error : Double
+  n_eval : Int
+  n_subdivisions : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `value` | `Double` | Estimated definite integral $\int_a^b f(x)\,dx$. |
+| `abs_error` | `Double` | Sum of local Gauss–Kronrod error estimates $\sum_i \lvert K_{15,i} - G_{7,i}\rvert$. |
+| `n_eval` | `Int` | Total number of integrand evaluations (`0` if `a == b`; otherwise `15 + 30 * (n_subdivisions - 1)`). |
+| `n_subdivisions` | `Int` | Number of active subintervals at termination. |
+| `converged` | `Bool` | `true` if `abs_error <= max(epsabs, epsrel * value.abs())`. |
+
+### `LebedevPoint`
+
+Single quadrature node on the unit sphere $S^2$ returned by `lebedev_grid`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LebedevPoint {
+  x : Double
+  y : Double
+  z : Double
+  weight : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Double` | Cartesian $x$-coordinate on $S^2$ ($x^2 + y^2 + z^2 = 1$). |
+| `y` | `Double` | Cartesian $y$-coordinate on $S^2$. |
+| `z` | `Double` | Cartesian $z$-coordinate on $S^2$. |
+| `weight` | `Double` | Quadrature weight $w_i$ normalized so $\sum_i w_i = 4\pi$. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Sampled & Composite Newton–Cotes Rules
+
+#### `simpson`
+
+```moonbit
+pub fn simpson(
+  y : Array[Double],
+  x : Array[Double],
+) -> Double raise @numeric.NumericError
+```
+
+Composite Simpson's rule on sampled data `(y, x)` supporting both uniform and arbitrary non-uniform grids `x`. Returns `0.0` when `n < 2`, applies the trapezoidal rule when `n == 2`, and uses a second-order quadratic end-correction formula on the final subinterval when `n` is even (odd number of intervals). Raises `@numeric.InvalidDimension` if `y.length() != x.length()`.
+
+```moonbit
+let x = [0.0, 0.25, 0.5, 0.75, 1.0]
+let y = x.map(fn(t) { t * t * t })
+let area = @integrate.simpson(y, x) // 0.25 (exact for cubics)
+```
+
+#### `simpson_fn`
+
+```moonbit
+pub fn simpson_fn(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n_in : Int,
+) -> Double raise @numeric.NumericError
+```
+
+Composite Simpson's rule on function `f` over `[a, b]` with `n_in` subintervals (rounded up to the next even integer if `n_in` is odd). Raises `@numeric.InvalidInput` if `n_in < 2`.
+
+```moonbit
+let val = @integrate.simpson_fn(fn(x) { @math.sin(x) }, 0.0, @numeric.PI, 100)
+```
+
+---
+
+### Adaptive & 2D Quadrature
+
+#### `quad`
+
+```moonbit
+pub fn quad(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  epsabs? : Double = 1.0e-10,
+  epsrel? : Double = 1.0e-10,
+  max_subdivisions? : Int = 200,
+) -> QuadResult
+```
+
+Adaptive 15-point Gauss–Kronrod quadrature (`G7-K15`) on `[a, b]`. Repeatedly bisects the subinterval with the largest estimated error (via a max-heap) until `abs_error <= max(epsabs, epsrel * value.abs())`, `max_subdivisions` is reached, or interval width hits machine resolution. Returns `QuadResult` directly without raising.
+
+```moonbit
+let r = @integrate.quad(fn(x) { @math.exp(-x * x) }, 0.0, 2.0, epsabs=1.0e-12, epsrel=1.0e-12)
+```
+
+#### `dblquad`
+
+```moonbit
+pub fn dblquad(
+  f : (Double, Double) -> Double,
+  ax : Double,
+  bx : Double,
+  ay : Double,
+  by : Double,
+  n? : Int = 12,
+) -> Double raise @numeric.NumericError
+```
+
+Computes the 2D tensor-product Gauss–Legendre integral $\int_{a_x}^{b_x} \int_{a_y}^{b_y} f(x, y)\,dy\,dx$ using `n` nodes per axis (default `12`, pre-cached). Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let vol = @integrate.dblquad(fn(x, y) { x * y }, 0.0, 2.0, 0.0, 3.0, n=12) // 9.0
+```
+
+---
+
+### Classical Gaussian & Clenshaw–Curtis Quadratures
+
+#### `gauss_legendre_nodes`
+
+```moonbit
+pub fn gauss_legendre_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Returns `(nodes, weights)` for the `n`-point Gauss–Legendre rule on `[-1, 1]` computed to machine precision via Newton refinement on $P_n(x)$ (`n = 12, 16, 32` are cached). Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let (xs, ws) = @integrate.gauss_legendre_nodes(16)
+```
+
+#### `gauss_legendre`
+
+```moonbit
+pub fn gauss_legendre(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n? : Int = 16,
+) -> Double raise @numeric.NumericError
+```
+
+Fixed-order `n`-point Gauss–Legendre quadrature of `f` on `[a, b]` (default `n = 16`). Exact for polynomials up to degree $2n - 1$. Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let area = @integrate.gauss_legendre(fn(x) { @math.cos(x) }, 0.0, @numeric.PI / 2.0, n=16)
+```
+
+#### `gauss_laguerre_nodes`
+
+```moonbit
+pub fn gauss_laguerre_nodes(
+  n : Int,
+  alpha? : Double = 0.0,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Computes generalized Gauss–Laguerre nodes and weights of order `n >= 1` for weight $w(x) = x^\alpha e^{-x}$ on $[0, \infty)$ ($\alpha > -1$, default `0.0`) via Golub–Welsch tridiagonal diagonalization. Raises `@numeric.InvalidInput` if `n < 1`, or `@numeric.OutOfRange` if `alpha <= -1.0` or non-finite.
+
+```moonbit
+let (xs, ws) = @integrate.gauss_laguerre_nodes(10, alpha=1.0)
+```
+
+#### `gauss_laguerre`
+
+```moonbit
+pub fn gauss_laguerre(
+  f : (Double) -> Double,
+  n : Int,
+  alpha? : Double = 0.0,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates $\int_0^\infty x^\alpha e^{-x} f(x)\,dx$ using `n`-point generalized Gauss–Laguerre quadrature (default `alpha = 0.0`). Raises `@numeric.InvalidInput` or `@numeric.OutOfRange`.
+
+```moonbit
+// int_0^inf x^2 * exp(-x) dx = 2! = 2.0
+let val = @integrate.gauss_laguerre(fn(x) { x * x }, 8)
+```
+
+#### `gauss_hermite_nodes`
+
+```moonbit
+pub fn gauss_hermite_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Computes `n`-point Gauss–Hermite nodes and weights for weight $w(x) = e^{-x^2}$ on $(-\infty, \infty)$ via Golub–Welsch eigendecomposition with enforced exact node anti-symmetry and weight symmetry. Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let (xs, ws) = @integrate.gauss_hermite_nodes(12)
+```
+
+#### `gauss_hermite`
+
+```moonbit
+pub fn gauss_hermite(
+  f : (Double) -> Double,
+  n : Int,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates $\int_{-\infty}^\infty e^{-x^2} f(x)\,dx$ using `n`-point Gauss–Hermite quadrature. Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+// Expectation of x^4 under standard normal N(0, 1): (1/sqrt(pi)) * int e^{-x^2} (sqrt(2)*x)^4 dx = 3
+let m4 = @integrate.gauss_hermite(fn(x) { 4.0 * x * x * x * x }, 6) / @numeric.SQRT_PI
+```
+
+#### `clenshaw_curtis_nodes`
+
+```moonbit
+pub fn clenshaw_curtis_nodes(
+  n : Int,
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Computes `n`-point Clenshaw–Curtis nodes $x_k = -\cos\!\left(\frac{k\pi}{n-1}\right)$ (ordered ascending from `-1.0` to `1.0`; `([0.0], [2.0])` for `n == 1`) and spectral weights on `[-1, 1]`. Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let (xs, ws) = @integrate.clenshaw_curtis_nodes(17)
+```
+
+#### `clenshaw_curtis`
+
+```moonbit
+pub fn clenshaw_curtis(
+  f : (Double) -> Double,
+  a : Double,
+  b : Double,
+  n : Int,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates $\int_a^b f(x)\,dx$ using `n` Chebyshev extrema mapped linearly onto `[a, b]`. Raises `@numeric.InvalidInput` if `n < 1`.
+
+```moonbit
+let area = @integrate.clenshaw_curtis(fn(x) { @math.exp(x) }, 0.0, 1.0, 17)
+```
+
+---
+
+### Spherical Lebedev Quadrature ($S^2$)
+
+#### `lebedev_grid`
+
+```moonbit
+pub fn lebedev_grid(
+  order : Int,
+) -> Array[LebedevPoint] raise @numeric.NumericError
+```
+
+Returns an octahedral-symmetric Lebedev quadrature grid on the unit sphere $S^2$ with weights summing to $4\pi$. Supported `order` values and exact spherical-harmonic degree $L$:
+
+| `order` (points) | `6` | `14` | `26` | `38` | `50` | `74` | `86` | `110` | `146` | `170` | `194` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Exact degree $L$ | 3 | 5 | 7 | 9 | 11 | 13 | 15 | 17 | 19 | 21 | 23 |
+
+Raises `@numeric.InvalidInput` for any unsupported `order`.
+
+<Aside type="note">
+For `order = 74`, the octahedral orbit $A_3$ has a slightly negative weight (a known classical property of the 74-point Lebedev rule). If strictly positive weights are required for integrating nonnegative densities, prefer `50`, `86`, `110`, `146`, `170`, or `194`.
+</Aside>
+
+```moonbit
+let grid = @integrate.lebedev_grid(110)
+```
+
+#### `integrate_sphere_lebedev`
+
+```moonbit
+pub fn integrate_sphere_lebedev(
+  f : (Double, Double, Double) -> Double,
+  order? : Int = 110,
+) -> Double raise @numeric.NumericError
+```
+
+Integrates a scalar function `f(x, y, z)` over the unit sphere $S^2$ using `lebedev_grid(order)` (default `order = 110`, exact up to spherical harmonic degree $L = 17$). Raises `@numeric.InvalidInput` for unsupported `order`.
+
+```moonbit
+// int_{S^2} z^2 dOmega = 4*pi / 3
+let val = @integrate.integrate_sphere_lebedev(fn(_x, _y, z) { z * z }, order=50)
+```

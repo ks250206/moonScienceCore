@@ -1,95 +1,888 @@
 ---
-title: optimize — LM, TRF, BFGS, L-BFGS-B, LP, QP & SQP
-description: API reference for ks250206/moonScienceCore/optimize covering Levenberg-Marquardt, Trust-Region Reflective with robust losses, BFGS, L-BFGS-B, Nelder-Mead, Brent 1D, Two-Phase Simplex LP, Active-Set QP, and SQP.
+title: optimize — Local, Least-Squares, Constrained, Evolutionary & Stochastic Optimization
+description: Complete API reference for ks250206/moonScienceCore/optimize covering Brent 1D, Nelder-Mead, BFGS, L-BFGS-B, Levenberg-Marquardt & Trust-Region Reflective with robust losses, Lawson-Hanson NNLS, Two-Phase Simplex LP, Active-Set QP, SQP, Differential Evolution, CMA-ES, NSGA-II, and v0.3.0 SGD/Adam/AdamW/RMSprop stochastic optimizers with LR schedulers and gradient clipping.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/optimize`
 
-The `optimize` package provides scalar, nonlinear least-squares, box-constrained, linear, quadratic, and nonlinear constrained optimization algorithms with structured numerical diagnostics (`OptimizeResult`, `LeastSquaresResult`, `TerminationReason`).
+The `optimize` package provides a comprehensive suite of pure MoonBit numerical optimization algorithms spanning five domains:
+1. **Unconstrained & Box-Constrained Local Minimization**: 1D Brent's method (`brent_minimize`), derivative-free Nelder–Mead simplex (`nelder_mead`), quasi-Newton `bfgs`, and limited-memory box-constrained `l_bfgs_b`.
+2. **Nonlinear & Non-Negative Least Squares**: `levenberg_marquardt` (Marquardt scaling + Nielsen damping) and `trust_region_reflective` (dogleg trust region with bounds-safe finite differences and robust M-estimator losses `Linear`, `SoftL1`, `Huber`, `Cauchy`, `Arctan`), plus scale-invariant Lawson–Hanson `nnls` supporting arbitrary unconstrained `free_cols`.
+3. **Constrained Mathematical Programming**: Two-Phase Simplex LP (`linprog`, `linprog_bounded` with arbitrary signed/free bounds), primal active-set convex QP (`quadprog` with Schur-complement acceleration), and Powell-damped BFGS Sequential Quadratic Programming (`sqp`).
+4. **Global & Multi-Objective Evolutionary Search**: `differential_evolution`, Hansen's $(\mu/\mu_w, \lambda)$-`cma_es` with lazy eigendecomposition, and Deb et al.'s `nsga2` with $O(N \log N)$ 2D non-dominated sorting.
+5. **Stochastic & Deep-Learning Optimization (v0.3.0)**: stateful `SgdOptimizer` (momentum / Nesterov), `AdamOptimizer` (classic Adam & decoupled AdamW), `RmspropOptimizer`, learning-rate schedules (`LrSchedule`, `lr_at_step`), in-place gradient clipping (`clip_grad_norm`, `clip_grad_value`), and the convenience driver `minimize_adam`.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime |
-| `wasm` (linear) | ✅ Supported | Pure MoonBit |
-| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
-| `native` | ✅ Supported | Linux, macOS, Windows — pure MoonBit |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, zero external dependencies) |
+| **`wasm` (linear)** | ✅ Supported | All linear-memory WebAssembly runtimes |
+| **`js`** | ✅ Supported | Browser / Node.js / Deno / Bun |
+| **`native`** | ✅ Supported | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## Mathematical & Algorithmic Notes
+
+- **Robust Nonlinear Least Squares**: Both `levenberg_marquardt` and `trust_region_reflective` minimize the weighted M-estimator objective
+  $$
+  F(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)
+  $$
+  using IRLS weights $w_i = \rho'(r_i^2)$, bounds-safe finite differences that never step outside `[bounds.lower, bounds.upper]`, active-bound freezing, and the MINPACK scale-invariant cosine optimality criterion $\max_k \lvert g_k^{\text{proj}} \rvert / (\|\sqrt{W} J_{:,k}\|_2 \|\sqrt{W} r\|_2) \le \text{gtol}$.
+- **Decoupled Weight Decay (AdamW)**: In `AdamOptimizer`, setting `decoupled_wd=true` decays parameters directly as $p \leftarrow p - \alpha \lambda p$ before applying bias-corrected adaptive moment steps $\hat{m}_t / (\sqrt{\hat{v}_t} + \varepsilon)$, whereas `decoupled_wd=false` adds $\lambda p$ to the gradient $g$ (classic L2-regularized Adam).
+- **Scale-Invariant NNLS**: `nnls` equilibrates every non-zero column of $A$ and the right-hand side $b$ to unit $\ell_2$ norm prior to Lawson–Hanson active-set iterations, falling back from in-place Cholesky to SVD `@linalg.lstsq` on ill-conditioned passive subproblems.
 
 ## Quick Start
 
 ```moonbit
 fn optimize_example() -> Unit raise @numeric.NumericError {
-  // Nonlinear least squares with outlier-resistant Cauchy loss
-  let ts = @numeric.linspace(0.0, 4.0, 25)
-  let ys = ts.map(fn(t) { 2.5 * @math.exp(-1.3 * t) + 0.5 })
-  let res = @optimize.levenberg_marquardt(
-    fn(p) {
-      Array::makei(ts.length(), fn(i) {
-        p[0] * @math.exp(-p[1] * ts[i]) + p[2] - ys[i]
-      })
-    },
-    [1.0, 0.5, 0.0],
-    loss=@optimize.LossFunction::Cauchy(0.5),
+  // 1. Box-constrained Levenberg-Marquardt nonlinear least squares
+  let xs = [0.0, 1.0, 2.0, 3.0]
+  let ys = [2.0, 0.7358, 0.2707, 0.0996] // ~ 2 * exp(-1 * x)
+  let bnd = @optimize.Bounds::new([Some(0.0), Some(0.0)], [None, None])
+  let ls = @optimize.levenberg_marquardt(
+    fn(p) { Array::makei(xs.length(), fn(i) { p[0] * @math.exp(-p[1] * xs[i]) - ys[i] }) },
+    [1.0, 0.5],
+    bounds=bnd,
+    loss=@optimize.LossFunction::SoftL1(0.1),
   )
-  println("converged = \{res.converged}, x = \{res.x}, cost = \{res.cost}")
+
+  // 2. AdamW with WarmupCosine schedule & gradient clipping
+  let adam_res = @optimize.minimize_adam(
+    fn(x, _step) {
+      let f = (x[0] - 3.0) * (x[0] - 3.0) + (x[1] + 2.0) * (x[1] + 2.0)
+      let g = [2.0 * (x[0] - 3.0), 2.0 * (x[1] + 2.0)]
+      (f, g)
+    },
+    [0.0, 0.0],
+    lr=0.1,
+    max_steps=500,
+    decoupled_wd=true,
+    clip_norm=5.0,
+    schedule=@optimize.LrSchedule::WarmupCosine(0.1, 1.0e-4, 20, 500),
+  )
+  println("LM params=\{ls.x}, AdamW x=\{adam_res.x}")
 }
 ```
 
 ---
 
-## Robust Loss Functions
+## Constants & Errors
 
-For nonlinear least squares, `levenberg_marquardt` and `trust_region_reflective` minimize
+The `optimize` package defines no package-local constants or error types. All fallible functions raise `@numeric.NumericError`:
 
-$$\Phi(x) = \frac{1}{2} \sum_{i=1}^{m} \rho\!\left(r_i(x)^2\right)$$
-
-via Iteratively Reweighted Least Squares (IRLS) with weights $w_i = \rho'(r_i^2)$:
-
-| `LossFunction` | $\rho(z)$ for $z = r^2$ | Use Case |
-| --- | --- | --- |
-| `Linear` | $z$ | Standard Gaussian-noise least squares. |
-| `SoftL1(c)` | $2 c^2 (\sqrt{1 + z/c^2} - 1)$ | Smooth $L_1$ approximation for moderate outliers. |
-| `Huber(delta)` | $z$ if $z \le \delta^2$, else $2\delta\sqrt{z} - \delta^2$ | Standard Huber M-estimator. |
-| `Cauchy(c)` | $c^2 \ln(1 + z/c^2)$ | Strong suppression of cosmic-ray spikes / heavy outliers. |
-| `Arctan(c)` | $c^2 \arctan(z/c^2)$ | Bounded-influence severe outlier rejection. |
+| Variant | When Raised in `optimize` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Mismatched lengths between bounds, constraint matrices/RHS vectors, gradient/parameter arrays, or empty `cma_es` initial vector. |
+| `@numeric.InvalidInput(String)` | Invalid bracket (`a >= b`), empty initial guess or residual vector, `NaN`/`Inf` in `x0` or residuals/Jacobians, invalid hyperparameters (`lr < 0`, `beta1`/`beta2`/`alpha` outside `[0, 1)`, `eps <= 0`, `max_norm < 0`), `lower[i] >= upper[i]`, or mismatched optional equality/inequality pairs. |
+| `@numeric.OutOfRange(String)` | Non-positive `sigma0` in `cma_es`. |
+| `@numeric.SingularMatrix(String)` / `@numeric.NonConvergence(String)` | Propagated from underlying `@linalg` decompositions if fallback solves fail. |
 
 ---
 
-## Solvers Reference
+## Complete Types Reference
 
-### Nonlinear Least Squares
+### `LossFunction`
 
-| Function | Description |
-| --- | --- |
-| `levenberg_marquardt(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Damped Gauss–Newton with Marquardt diagonal scaling, bounds-safe finite differences, active-bound freezing, parameter scaling `x_scale`, and IRLS robust losses. Returns `LeastSquaresResult` including final Jacobian. |
-| `trust_region_reflective(residual_fn, x0, jac?, bounds?, x_scale?, loss?, ftol?, xtol?, gtol?, max_iter?)` | Powell dogleg / SVD Gauss–Newton trust-region solver with adaptive radius $\Delta$, bounds-safe finite differences, active-bound freezing, and `x_scale`. |
-| `nnls(a, b, free_cols?, tol?, max_iter?)` | Lawson–Hanson active-set non-negative least squares $\min \|Ax - b\|_2^2$ s.t. $x_j \ge 0$ (with optional unconstrained indices `free_cols` for EIS DRT / XANES LCF). |
+Robust M-estimator loss $\rho(z)$ (where $z = r_i^2$) for `levenberg_marquardt` and `trust_region_reflective`.
 
-### Scalar & Box-Constrained Optimization
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum LossFunction {
+  Linear
+  SoftL1(Double)
+  Huber(Double)
+  Cauchy(Double)
+  Arctan(Double)
+}
+```
 
-| Function | Description |
-| --- | --- |
-| `brent_minimize(f, a, b, tol?, max_iter?)` | 1D Brent golden-section + parabolic interpolation minimizer. |
-| `nelder_mead(f, x0, tol?, max_iter?)` | Derivative-free simplex search. |
-| `bfgs(f, x0, grad?, gtol?, max_iter?)` | Quasi-Newton BFGS with Armijo backtracking and curvature guard. |
-| `l_bfgs_b(f, x0, bounds, grad?, m?, gtol?, max_iter?)` | Limited-memory BFGS with box bounds (`Bounds::new(lower, upper)`) and projected gradient stopping criterion. |
+| Variant | Formula $\rho(z)$ for $z = r^2$ | Use Case |
+| :--- | :--- | :--- |
+| `Linear` | $z$ | Standard Gaussian least squares. |
+| `SoftL1(Double)` | $2 c^2 \bigl(\sqrt{1 + z/c^2} - 1\bigr)$ | Smooth $C^\infty$ approximation to $\ell_1$; parameter is scale $c$. |
+| `Huber(Double)` | $z$ if $z \le \delta^2$, else $2 \delta \sqrt{z} - \delta^2$ | Quadratic near 0, linear for outliers beyond threshold $\delta$. |
+| `Cauchy(Double)` | $c^2 \ln(1 + z/c^2)$ | Strongly down-weights severe outliers (Lorentzian). |
+| `Arctan(Double)` | $c^2 \arctan(z/c^2)$ | Bounded redescending loss for extreme outliers. |
+
+### `TerminationReason`
+
+Diagnostic termination status returned inside `OptimizeResult` and `LeastSquaresResult`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum TerminationReason {
+  GradientTolerance
+  StepTolerance
+  FunctionTolerance
+  CostTolerance
+  MaxIterations
+  MaxEvaluations
+  Optimal
+  Infeasible
+  Unbounded
+  NumericalIssue(String)
+}
+```
+
+| Variant | Meaning |
+| :--- | :--- |
+| `GradientTolerance` | Gradient or cosine optimality norm fell below `gtol`. |
+| `StepTolerance` | Step size fell below `xtol` or line search could not make further progress. |
+| `FunctionTolerance` | Relative objective change or population/simplex spread fell below tolerance. |
+| `CostTolerance` | Least-squares cost reached zero (or $\le 10^{-30} \times \text{cost}_0$). |
+| `MaxIterations` | Reached maximum iteration / generation / step budget. |
+| `MaxEvaluations` | Reached evaluation limit. |
+| `Optimal` | Certified optimum (Simplex LP, Active-Set QP, or KKT SQP). |
+| `Infeasible` | No feasible point satisfies the constraints (LP / QP). |
+| `Unbounded` | Objective is unbounded below on the feasible region (LP). |
+| `NumericalIssue(String)` | Encountered `NaN`, `Inf`, or numerical breakdown. |
+
+### `LrSchedule`
+
+Learning rate schedule enum evaluated by `lr_at_step`.
+
+```moonbit
+#derive(Eq, @debug.Debug)
+pub(all) enum LrSchedule {
+  Constant(Double)
+  StepDecay(Double, Int, Double)
+  ExponentialDecay(Double, Double)
+  CosineAnnealing(Double, Double, Int)
+  WarmupCosine(Double, Double, Int, Int)
+}
+```
+
+| Variant | Payload Fields | Schedule Formula at 0-based `step` $s \ge 0$ |
+| :--- | :--- | :--- |
+| `Constant(Double)` | `(lr)` | $\eta(s) = \text{lr}$. |
+| `StepDecay(Double, Int, Double)` | `(initial_lr, step_size, gamma)` | $\eta(s) = \eta_0 \cdot \gamma^{\lfloor s / \text{step\_size} \rfloor}$ (returns $\eta_0$ if `step_size <= 0`). |
+| `ExponentialDecay(Double, Double)` | `(initial_lr, gamma)` | $\eta(s) = \eta_0 \cdot \gamma^s$. |
+| `CosineAnnealing(Double, Double, Int)` | `(max_lr, min_lr, t_max)` | $\eta_{\min} + \frac{1}{2}(\eta_{\max} - \eta_{\min})(1 + \cos(\pi s / T_{\max}))$ for $s < T_{\max}$, else $\eta_{\min}$. |
+| `WarmupCosine(Double, Double, Int, Int)` | `(max_lr, min_lr, warmup_steps, total_steps)` | Linear warmup $\eta_{\max} \cdot s / W$ for $s < W$, cosine decay to $\eta_{\min}$ over $[W, T]$, then $\eta_{\min}$. |
+
+### `Bounds`
+
+Component-wise box bounds $\text{lower}[i] \le x_i \le \text{upper}[i]$ where `None` indicates an unbounded side.
+
+```moonbit
+#derive(@debug.Debug)
+pub(all) struct Bounds {
+  lower : Array[Double?]
+  upper : Array[Double?]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `lower` | `Array[Double?]` | Optional lower bound per variable (`None` = $-\infty$). |
+| `upper` | `Array[Double?]` | Optional upper bound per variable (`None` = $+\infty$). |
+
+### `OptimizeResult`
+
+Unified result struct returned by `nelder_mead`, `bfgs`, `l_bfgs_b`, `linprog`, `linprog_bounded`, `quadprog`, `sqp`, `differential_evolution`, `cma_es`, and `minimize_adam`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OptimizeResult {
+  x : Array[Double]
+  fun : Double
+  grad : Array[Double]
+  grad_norm : Double
+  n_iter : Int
+  n_fev : Int
+  converged : Bool
+  status : TerminationReason
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Best solution vector found. |
+| `fun` | `Double` | Objective function value $f(x)$ at the solution. |
+| `grad` | `Array[Double]` | Gradient vector at `x` (empty for `cma_es`). |
+| `grad_norm` | `Double` | Norm of the gradient (or projected gradient for `l_bfgs_b`; $\ell_2$ norm for `minimize_adam`). |
+| `n_iter` | `Int` | Number of iterations, generations, or optimization steps performed. |
+| `n_fev` | `Int` | Total objective function evaluations. |
+| `converged` | `Bool` | `true` if a convergence/optimality criterion was satisfied. |
+| `status` | `TerminationReason` | Detailed reason for termination. |
+
+### `LeastSquaresResult`
+
+Result struct returned by `levenberg_marquardt` and `trust_region_reflective`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LeastSquaresResult {
+  x : Array[Double]
+  residuals : Array[Double]
+  cost : Double
+  grad_norm : Double
+  jacobian : @matrix.Matrix
+  n_iter : Int
+  n_fev : Int
+  n_jev : Int
+  converged : Bool
+  status : TerminationReason
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Optimal parameter vector of length $n$. |
+| `residuals` | `Array[Double]` | Residual vector $r(x)$ of length $m$. |
+| `cost` | `Double` | Final robust cost $\frac{1}{2} \sum_i \rho(r_i^2)$. |
+| `grad_norm` | `Double` | $\ell_\infty$ norm of the projected gradient at termination. |
+| `jacobian` | `@matrix.Matrix` | Final $m \times n$ Jacobian matrix $J(x)$ (useful for parameter covariance/ESD estimation). |
+| `n_iter` | `Int` | Number of outer iterations. |
+| `n_fev` | `Int` | Residual vector evaluations (excluding finite-difference Jacobian probes). |
+| `n_jev` | `Int` | Jacobian evaluations. |
+| `converged` | `Bool` | `true` if converged. |
+| `status` | `TerminationReason` | Detailed termination status. |
+
+### `NnlsResult`
+
+Result struct returned by `nnls`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct NnlsResult {
+  x : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Optimal coefficient vector satisfying $x_j \ge 0$ for $j \notin \text{free\_cols}$. |
+| `residual_norm` | `Double` | Euclidean residual norm $\|A x - b\|_2$. |
+| `n_iter` | `Int` | Number of outer Lawson–Hanson active-set iterations. |
+| `converged` | `Bool` | `true` if KKT dual optimality was reached within `tol`. |
+
+### `MultiObjResult`
+
+Result struct returned by `nsga2`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MultiObjResult {
+  pareto_x : Array[Array[Double]]
+  pareto_f : Array[Array[Double]]
+  population_x : Array[Array[Double]]
+  population_f : Array[Array[Double]]
+  n_gen : Int
+  n_fev : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `pareto_x` | `Array[Array[Double]]` | Decision vectors belonging to the rank-0 non-dominated Pareto front. |
+| `pareto_f` | `Array[Array[Double]]` | Objective vectors corresponding to `pareto_x`. |
+| `population_x` | `Array[Array[Double]]` | Final full population of decision vectors (size `pop_size`). |
+| `population_f` | `Array[Array[Double]]` | Objective vectors of the final population. |
+| `n_gen` | `Int` | Number of generations executed. |
+| `n_fev` | `Int` | Total objective evaluations. |
+
+### `SgdOptimizer`, `AdamOptimizer`, `RmspropOptimizer`
+
+Opaque stateful stochastic optimizers maintaining preallocated `FixedArray[Double]` velocity/moment buffers for zero-allocation in-place parameter updates:
+
+```moonbit
+pub struct SgdOptimizer {
+  // private fields
+}
+
+pub struct AdamOptimizer {
+  // private fields
+}
+
+pub struct RmspropOptimizer {
+  // private fields
+}
+```
+
+---
+
+## Complete Functions & Methods Reference
+
+### Bounds Construction
+
+#### `Bounds::new`
+
+```moonbit
+pub fn Bounds::new(
+  lower : Array[Double?],
+  upper : Array[Double?],
+) -> Bounds raise @numeric.NumericError
+```
+
+Creates validated box bounds. Raises `@numeric.InvalidDimension` if `lower.length() != upper.length()`, or `@numeric.InvalidInput` if any `lower[i] > upper[i]`.
+
+#### `Bounds::unbounded`
+
+```moonbit
+pub fn Bounds::unbounded(n : Int) -> Bounds
+```
+
+Creates an unconstrained `Bounds` of dimension `n` with all entries `None`.
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(0.0), None], [Some(10.0), Some(5.0)])
+let free = @optimize.Bounds::unbounded(3)
+```
+
+---
+
+### Unconstrained & Box-Constrained Local Optimization
+
+#### `brent_minimize`
+
+```moonbit
+pub fn brent_minimize(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> (Double, Double, Int) raise @numeric.NumericError
+```
+
+1D scalar minimization of `f` on the bracket `[a_in, b_in]` using Brent's hybrid parabolic-interpolation / golden-section algorithm.
+
+- **Returns:** `(x_min, f_min, n_iter)`.
+- **Errors:** Raises `@numeric.InvalidInput` if `a_in >= b_in`.
+
+```moonbit
+let (xmin, fmin, iters) = @optimize.brent_minimize(fn(x) { (x - 2.5) * (x - 2.5) }, 0.0, 5.0)
+```
+
+#### `nelder_mead`
+
+```moonbit
+pub fn nelder_mead(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Derivative-free Nelder–Mead simplex minimization with $O(n)$ incremental centroid maintenance and standard reflection/expansion/contraction/shrink coefficients ($\alpha=1, \gamma=2, \rho=0.5, \sigma=0.5$).
+
+- **Errors:** Raises `@numeric.InvalidInput` if `x0` is empty.
+
+```moonbit
+let res = @optimize.nelder_mead(fn(x) { (x[0] - 1.0) * (x[0] - 1.0) + (x[1] + 2.0) * (x[1] + 2.0) }, [0.0, 0.0])
+```
+
+#### `bfgs`
+
+```moonbit
+pub fn bfgs(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  grad? : (Array[Double]) -> Array[Double],
+  gtol? : Double = 1.0e-7,
+  max_iter? : Int = 500,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Unconstrained quasi-Newton BFGS minimization with Armijo backtracking line search and automatic inverse-Hessian reset on non-descent directions. Falls back to `@numeric.numerical_gradient` if `grad` is omitted.
+
+- **Errors:** Raises `@numeric.InvalidInput` if `x0` is empty.
+
+```moonbit
+let res = @optimize.bfgs(
+  fn(x) { 100.0 * (x[1] - x[0] * x[0]) * (x[1] - x[0] * x[0]) + (1.0 - x[0]) * (1.0 - x[0]) },
+  [-1.2, 1.0],
+)
+```
+
+#### `l_bfgs_b`
+
+```moonbit
+pub fn l_bfgs_b(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  bounds : Bounds,
+  grad? : (Array[Double]) -> Array[Double],
+  m? : Int = 10,
+  gtol? : Double = 1.0e-7,
+  max_iter? : Int = 500,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Limited-memory BFGS with box constraints using a flat ring buffer of `m` curvature pairs (default `10`), two-loop recursion on the free subspace, and projected Armijo backtracking line search.
+
+- **Errors:** Raises `@numeric.InvalidInput` if `x0` is empty; `@numeric.InvalidDimension` if `bounds` length mismatches `x0`.
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(0.0), Some(0.0)], [Some(2.0), Some(2.0)])
+let res = @optimize.l_bfgs_b(fn(x) { (x[0] - 3.0) * (x[0] - 3.0) + (x[1] - 1.0) * (x[1] - 1.0) }, [0.5, 0.5], bnd)
+// res.x ≈ [2.0, 1.0]
+```
+
+---
+
+### Nonlinear & Non-Negative Least Squares
+
+#### `levenberg_marquardt`
+
+```moonbit
+pub fn levenberg_marquardt(
+  residual_fn : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  bounds? : Bounds,
+  x_scale? : Array[Double],
+  loss? : LossFunction = LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> LeastSquaresResult raise @numeric.NumericError
+```
+
+Minimizes $\frac{1}{2} \sum_i \rho(r_i(x)^2)$ via Levenberg–Marquardt with Marquardt diagonal scaling, Nielsen smooth damping updates, active-bound freezing, bounds-safe finite-difference Jacobians (when `jac` is omitted), and scale-invariant convergence checks.
+
+- **Parameters:** `residual_fn` — returns length-$m$ residual vector; `x0` — initial parameters; `jac?` — optional analytical $m \times n$ Jacobian; `bounds?` — optional box bounds; `x_scale?` — positive characteristic parameter scales; `loss?` — robust loss (default `Linear`); `ftol?`, `xtol?`, `gtol?` — relative cost, scaled step, and cosine gradient tolerances; `max_iter?` — iteration budget.
+- **Errors:** Raises `@numeric.InvalidInput` on empty/non-finite inputs or invalid bounds; `@numeric.InvalidDimension` on Jacobian or residual length mismatches.
+
+```moonbit
+let res = @optimize.levenberg_marquardt(
+  fn(p) { [p[0] + p[1] - 3.0, p[0] - p[1] - 1.0] },
+  [0.0, 0.0],
+)
+// res.x ≈ [2.0, 1.0]
+```
+
+#### `trust_region_reflective`
+
+```moonbit
+pub fn trust_region_reflective(
+  residual_fn : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  bounds? : Bounds,
+  x_scale? : Array[Double],
+  loss? : LossFunction = LossFunction::Linear,
+  ftol? : Double = 1.0e-10,
+  xtol? : Double = 1.0e-10,
+  gtol? : Double = 1.0e-10,
+  max_iter? : Int = 500,
+) -> LeastSquaresResult raise @numeric.NumericError
+```
+
+Trust-Region Reflective (TRF) nonlinear least squares using a scaled dogleg trust-region subproblem, fast in-place Cholesky Gauss–Newton solves (with automatic SVD `@linalg.lstsq` fallback for rank-deficient Jacobians), box bounds, and robust M-estimator losses.
+
+```moonbit
+let res = @optimize.trust_region_reflective(
+  fn(p) { [p[0] * p[0] - 4.0, p[1] - 1.0] },
+  [0.5, 0.0],
+  bounds=@optimize.Bounds::new([Some(0.0), None], [None, None]),
+  loss=@optimize.LossFunction::Huber(1.0),
+)
+```
+
+#### `nnls`
+
+```moonbit
+pub fn nnls(
+  a : @matrix.Matrix,
+  b : Array[Double],
+  free_cols? : Array[Int] = [],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 0,
+) -> NnlsResult raise @numeric.NumericError
+```
+
+Lawson–Hanson active-set Non-Negative Least Squares: solves $\min_x \|A x - b\|_2$ subject to $x_j \ge 0$ for every column $j \notin \text{free\_cols}$. Columns listed in `free_cols` remain unconstrained (e.g. `free_cols=[0]` for $R_\infty$ in EIS Distribution of Relaxation Times). When `max_iter == 0` (default), sets the limit automatically to `max(30, 5 * cols)`.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `b.length() != a.rows()`; `@numeric.InvalidInput` if any index in `free_cols` is out of range or `a`/`b` contain `NaN`/`Inf`.
+
+```moonbit
+let a = @matrix.Matrix::from_2d([[1.0, 0.0], [0.0, 1.0]])
+let res = @optimize.nnls(a, [2.0, -3.0])
+// res.x == [2.0, 0.0], res.residual_norm == 3.0
+```
+
+---
 
 ### Linear, Quadratic & Nonlinear Constrained Programming
 
-| Function | Mathematical Problem |
-| --- | --- |
-| `linprog(c, a_ub, b_ub, a_eq?, b_eq?, max_iter?)` | Two-Phase Simplex with Bland's anti-cycling rule: $\min c^T x$ s.t. $A_{\text{ub}} x \le b_{\text{ub}},\; A_{\text{eq}} x = b_{\text{eq}},\; x \ge 0$. |
-| `linprog_bounded(c, a_ub, b_ub, bounds, a_eq?, b_eq?, max_iter?)` | General LP supporting arbitrary negative, box, or free variable bounds. |
-| `quadprog(h, c, a_eq?, b_eq?, a_ineq?, b_ineq?, x0?, max_iter?)` | Primal Active-Set QP: $\min \frac{1}{2} x^T H x + c^T x$ s.t. linear equalities & inequalities. |
-| `sqp(f, x0, eq_cons?, ineq_cons?, grad?, tol?, max_iter?)` | Sequential Quadratic Programming with Powell-damped Lagrangian BFGS Hessian, QP subproblems, and $L_1$ merit line search. |
-| `differential_evolution(f, lower, upper, pop_size?, max_gen?, f_weight?, crossover?, seed?)` | Global derivative-free evolutionary optimizer for multimodal XRR/EIS/Rietveld problems. |
+#### `linprog`
+
+```moonbit
+pub fn linprog(
+  c : Array[Double],
+  a_ub : @matrix.Matrix,
+  b_ub : Array[Double],
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Solves the standard-form Linear Program via Two-Phase Simplex (Dantzig pricing with automatic fallback to Bland's anti-cycling rule after 10 degenerate pivots):
+
+$$
+\min_{x} c^T x \quad \text{subject to} \quad A_{\text{ub}} x \le b_{\text{ub}}, \quad A_{\text{eq}} x = b_{\text{eq}}, \quad x \ge 0
+$$
+
+- **Errors:** Raises `@numeric.InvalidDimension` on matrix/vector shape mismatches, or `@numeric.InvalidInput` if only one of `a_eq`/`b_eq` is supplied. Infeasible and unbounded problems return `converged: false` with `status: Infeasible` or `Unbounded`.
+
+```moonbit
+let c = [-1.0, -2.0]
+let a_ub = @matrix.Matrix::from_2d([[1.0, 1.0], [2.0, 1.0]])
+let res = @optimize.linprog(c, a_ub, [4.0, 6.0])
+// res.x ≈ [0.0, 4.0], res.fun ≈ -8.0
+```
+
+#### `linprog_bounded`
+
+```moonbit
+pub fn linprog_bounded(
+  c : Array[Double],
+  a_ub : @matrix.Matrix,
+  b_ub : Array[Double],
+  bounds : Bounds,
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  max_iter? : Int = 2000,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+General box-bounded Linear Programming supporting arbitrary finite, one-sided, negative, or free variables (`lower[i] <= x[i] <= upper[i]`). Automatically shifts/splits variables into standard non-negative form and delegates to `linprog`.
+
+```moonbit
+let bnd = @optimize.Bounds::new([Some(-2.0), None], [Some(3.0), Some(5.0)])
+let res = @optimize.linprog_bounded([1.0, -1.0], @matrix.Matrix::from_2d([[1.0, 1.0]]), [4.0], bnd)
+```
+
+#### `quadprog`
+
+```moonbit
+pub fn quadprog(
+  h : @matrix.Matrix,
+  c : Array[Double],
+  a_eq? : @matrix.Matrix,
+  b_eq? : Array[Double],
+  a_ineq? : @matrix.Matrix,
+  b_ineq? : Array[Double],
+  x0? : Array[Double],
+  max_iter? : Int = 200,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Convex Quadratic Programming via primal active-set method (pre-factored Cholesky Schur-complement acceleration when $H$ is SPD, with full KKT fallback):
+
+$$
+\min_{x} \frac{1}{2} x^T H x + c^T x \quad \text{subject to} \quad A_{\text{eq}} x = b_{\text{eq}}, \quad A_{\text{ineq}} x \le b_{\text{ineq}}
+$$
+
+Automatically finds a feasible initial point via equality-QP or Phase-1 LP when `x0` is omitted.
+
+```moonbit
+let h = @matrix.Matrix::from_2d([[2.0, 0.0], [0.0, 2.0]])
+let res = @optimize.quadprog(
+  h,
+  [-2.0, -5.0],
+  a_ineq=@matrix.Matrix::from_2d([[1.0, 1.0]]),
+  b_ineq=[2.0],
+)
+```
+
+#### `sqp`
+
+```moonbit
+pub fn sqp(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  eq_cons? : (Array[Double]) -> Array[Double],
+  ineq_cons? : (Array[Double]) -> Array[Double],
+  grad? : (Array[Double]) -> Array[Double],
+  tol? : Double = 1.0e-7,
+  max_iter? : Int = 100,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Sequential Quadratic Programming for general nonlinear constrained optimization: minimizes `f(x)` subject to `eq_cons(x) = 0` and `ineq_cons(x) <= 0`. Uses Powell-damped BFGS Lagrangian Hessian updates, `quadprog` subproblem solves, and an adaptive $\ell_1$ merit-function backtracking line search.
+
+```moonbit
+let res = @optimize.sqp(
+  fn(x) { x[0] * x[0] + x[1] * x[1] },
+  [2.0, 2.0],
+  eq_cons=fn(x) { [x[0] + x[1] - 2.0] },
+)
+// res.x ≈ [1.0, 1.0]
+```
 
 ---
 
-## Evolutionary & Multi-Objective Optimization (`v0.2.0`)
+### Global & Multi-Objective Evolutionary Optimization
 
-| Function | Algorithm & Return Type |
-| --- | --- |
-| `cma_es(f, x0, sigma0, bounds?, pop_size?, max_gen?, tol?, seed?)` | Hansen's $(\mu/\mu_w, \lambda)$-CMA-ES with rank-1 + rank-$\mu$ covariance adaptation & CSA step-size control -> `OptimizeResult` |
-| `nsga2(objectives, lower, upper, pop_size?, n_gen?, crossover_prob?, mutation_prob?, seed?)` | Deb's NSGA-II (fast non-dominated sorting, crowding distance, SBX & polynomial mutation) -> `MultiObjResult` |
+#### `differential_evolution`
+
+```moonbit
+pub fn differential_evolution(
+  f : (Array[Double]) -> Double,
+  lower : Array[Double],
+  upper : Array[Double],
+  pop_size? : Int = 30,
+  max_gen? : Int = 200,
+  f_weight? : Double = 0.7,
+  crossover? : Double = 0.8,
+  tol? : Double = 1.0e-7,
+  seed? : UInt64 = 42UL,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Derivative-free global minimization over the hyperbox `[lower, upper]` using deterministic xorshift64* Differential Evolution with jittered mutation weight and best/rand hybrid base vector.
+
+- **Errors:** Raises `@numeric.InvalidInput` if bounds are empty/mismatched, `pop_size < 4`, or any `lower[j] >= upper[j]`.
+
+```moonbit
+let res = @optimize.differential_evolution(
+  fn(x) { x[0] * x[0] + x[1] * x[1] - 0.5 * @math.cos(6.28318 * x[0]) + 0.5 },
+  [-3.0, -3.0],
+  [3.0, 3.0],
+)
+```
+
+#### `cma_es`
+
+```moonbit
+pub fn cma_es(
+  f : (Array[Double]) -> Double,
+  x0 : Array[Double],
+  sigma0 : Double,
+  bounds? : Bounds,
+  pop_size? : Int,
+  max_gen? : Int = 250,
+  tol? : Double = 1.0e-8,
+  seed? : UInt64 = 42UL,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+Hansen's $(\mu/\mu_w, \lambda)$-CMA-ES (Covariance Matrix Adaptation Evolution Strategy) for continuous non-separable, ill-conditioned, multimodal black-box optimization. Uses lazy eigendecomposition for $O(n^2)$ amortized cost per generation. When `pop_size` is omitted, defaults to $\lambda = 4 + \lfloor 3 \ln n \rfloor$.
+
+- **Errors:** Raises `@numeric.InvalidDimension` if `x0` is empty; `@numeric.OutOfRange` if `sigma0 <= 0.0`.
+
+```moonbit
+let res = @optimize.cma_es(
+  fn(x) { (x[0] - 1.5) * (x[0] - 1.5) + 10.0 * (x[1] + 0.5) * (x[1] + 0.5) },
+  [0.0, 0.0],
+  1.0,
+)
+```
+
+#### `nsga2`
+
+```moonbit
+pub fn nsga2(
+  objectives : (Array[Double]) -> Array[Double],
+  lower : Array[Double],
+  upper : Array[Double],
+  pop_size? : Int = 60,
+  n_gen? : Int = 80,
+  crossover_prob? : Double = 0.9,
+  mutation_prob? : Double,
+  seed? : UInt64 = 42UL,
+) -> MultiObjResult raise @numeric.NumericError
+```
+
+Non-dominated Sorting Genetic Algorithm II (Deb et al., 2002) minimizing $M \ge 2$ simultaneous objectives over `[lower, upper]` with Simulated Binary Crossover (SBX, $\eta_c = 15$), polynomial mutation ($\eta_m = 20$, default `mutation_prob = 1.0 / d`), crowding-distance preservation, and $O(N \log N)$ sweep sorting for bi-objective problems ($M = 2$).
+
+- **Errors:** Raises `@numeric.InvalidDimension` on empty/mismatched bounds; `@numeric.InvalidInput` if any `lower[i] >= upper[i]`.
+
+```moonbit
+let mo = @optimize.nsga2(
+  fn(x) { [x[0] * x[0], (x[0] - 2.0) * (x[0] - 2.0)] },
+  [-1.0],
+  [3.0],
+  pop_size=40,
+  n_gen=50,
+)
+println("Pareto front size = \{mo.pareto_x.length()}")
+```
+
+---
+
+### Stochastic Optimization, LR Schedules & Gradient Clipping (v0.3.0)
+
+#### `clip_grad_norm`
+
+```moonbit
+pub fn clip_grad_norm(
+  grads : Array[Double],
+  max_norm : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Clips `grads` in place so its $\ell_2$ norm does not exceed `max_norm` (computed with overflow-safe scaled Euclidean norm), returning the **original** $\ell_2$ norm prior to clipping.
+
+- **Errors:** Raises `@numeric.InvalidInput` if `max_norm < 0.0` or `NaN`.
+
+#### `clip_grad_value`
+
+```moonbit
+pub fn clip_grad_value(
+  grads : Array[Double],
+  max_val : Double,
+) -> Unit raise @numeric.NumericError
+```
+
+Clamps every element of `grads` in place to `[-max_val, max_val]`.
+
+- **Errors:** Raises `@numeric.InvalidInput` if `max_val < 0.0` or `NaN`.
+
+```moonbit
+let g = [3.0, 4.0]
+let orig_norm = @optimize.clip_grad_norm(g, 2.5) // orig_norm == 5.0, g == [1.5, 2.0]
+@optimize.clip_grad_value(g, 1.0)                // g == [1.0, 1.0]
+```
+
+#### `lr_at_step`
+
+```moonbit
+pub fn lr_at_step(schedule : LrSchedule, step : Int) -> Double
+```
+
+Evaluates `schedule` at 0-based `step` (negative steps are clamped to `0`).
+
+```moonbit
+let sched = @optimize.LrSchedule::WarmupCosine(1.0e-2, 1.0e-4, 10, 100)
+let lr0 = @optimize.lr_at_step(sched, 5)  // 5.0e-3
+let lr1 = @optimize.lr_at_step(sched, 55) // midpoint cosine decay
+```
+
+#### `SgdOptimizer::new`, `SgdOptimizer::step`, `SgdOptimizer::reset`
+
+```moonbit
+pub fn SgdOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-2,
+  momentum? : Double = 0.0,
+  weight_decay? : Double = 0.0,
+  nesterov? : Bool = false,
+) -> SgdOptimizer raise @numeric.NumericError
+
+pub fn SgdOptimizer::step(
+  self : SgdOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn SgdOptimizer::reset(self : SgdOptimizer) -> Unit
+```
+
+Stateful SGD with optional heavy-ball / Nesterov momentum and L2 weight decay (`params` updated in place). Pass `lr=` to `step` to override the default learning rate from an `LrSchedule`.
+
+```moonbit
+let opt = @optimize.SgdOptimizer::new(2, lr=0.05, momentum=0.9, nesterov=true)
+let params = [1.0, -1.0]
+opt.step(params, [2.0, -2.0])
+opt.reset()
+```
+
+#### `AdamOptimizer::new`, `AdamOptimizer::step`, `AdamOptimizer::reset`, `AdamOptimizer::step_count`
+
+```moonbit
+pub fn AdamOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-3,
+  beta1? : Double = 0.9,
+  beta2? : Double = 0.999,
+  eps? : Double = 1.0e-8,
+  weight_decay? : Double = 0.0,
+  decoupled_wd? : Bool = false,
+) -> AdamOptimizer raise @numeric.NumericError
+
+pub fn AdamOptimizer::step(
+  self : AdamOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn AdamOptimizer::reset(self : AdamOptimizer) -> Unit
+
+pub fn AdamOptimizer::step_count(self : AdamOptimizer) -> Int
+```
+
+Stateful bias-corrected Adam / AdamW optimizer. Setting `decoupled_wd=true` enables decoupled weight decay (Loshchilov & Hutter, 2019). `step_count()` returns the total number of completed steps since construction or `reset()`.
+
+```moonbit
+let adamw = @optimize.AdamOptimizer::new(2, lr=1.0e-2, weight_decay=1.0e-2, decoupled_wd=true)
+let w = [2.0, -3.0]
+adamw.step(w, [4.0, -6.0])
+let t = adamw.step_count() // 1
+```
+
+#### `RmspropOptimizer::new`, `RmspropOptimizer::step`, `RmspropOptimizer::reset`
+
+```moonbit
+pub fn RmspropOptimizer::new(
+  n : Int,
+  lr? : Double = 1.0e-2,
+  alpha? : Double = 0.99,
+  eps? : Double = 1.0e-8,
+  momentum? : Double = 0.0,
+  weight_decay? : Double = 0.0,
+) -> RmspropOptimizer raise @numeric.NumericError
+
+pub fn RmspropOptimizer::step(
+  self : RmspropOptimizer,
+  params : Array[Double],
+  grads : Array[Double],
+  lr? : Double,
+) -> Unit raise @numeric.NumericError
+
+pub fn RmspropOptimizer::reset(self : RmspropOptimizer) -> Unit
+```
+
+Stateful RMSprop optimizer maintaining an exponential moving average of squared gradients (`alpha` smoothing factor) with optional momentum and L2 weight decay.
+
+```moonbit
+let rms = @optimize.RmspropOptimizer::new(2, lr=1.0e-2, alpha=0.95, momentum=0.5)
+let w = [1.0, 2.0]
+rms.step(w, [0.5, -0.5])
+rms.reset()
+```
+
+#### `minimize_adam`
+
+```moonbit
+pub fn minimize_adam(
+  grad_fn : (Array[Double], Int) -> (Double, Array[Double]),
+  x0 : Array[Double],
+  lr? : Double = 1.0e-2,
+  max_steps? : Int = 1000,
+  beta1? : Double = 0.9,
+  beta2? : Double = 0.999,
+  eps? : Double = 1.0e-8,
+  weight_decay? : Double = 0.0,
+  decoupled_wd? : Bool = false,
+  gtol? : Double = 1.0e-6,
+  clip_norm? : Double,
+  schedule? : LrSchedule,
+) -> OptimizeResult raise @numeric.NumericError
+```
+
+High-level driver minimizing `grad_fn(x, step) -> (value, grad)` via Adam or AdamW with optional gradient norm clipping (`clip_norm?`) and learning-rate scheduling (`schedule?`). Stops early with `GradientTolerance` when $\|g\|_2 \le \text{gtol}$, or returns `NumericalIssue` if non-finite values arise.
+
+- **Errors:** Raises `@numeric.InvalidInput` if `max_steps < 0` or hyperparameters are invalid; `@numeric.InvalidDimension` if `grad_fn` returns a gradient of wrong length.
+
+```moonbit
+let res = @optimize.minimize_adam(
+  fn(x, _step) { ((x[0] - 1.0) * (x[0] - 1.0), [2.0 * (x[0] - 1.0)]) },
+  [5.0],
+  lr=0.1,
+  max_steps=300,
+)
+```

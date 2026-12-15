@@ -31,6 +31,8 @@ pub fn butter_highpass(Int32, Double) -> (Array[Double], Array[Double]) raise @n
 
 pub fn butter_lowpass(Int32, Double) -> (Array[Double], Array[Double]) raise @numeric.NumericError
 
+pub fn butterworth_sos(Int32, Double, Double, kind? : FilterKind, high_cutoff? : Double) -> Array[SosSection] raise @numeric.NumericError
+
 pub fn convolve(Array[Double], Array[Double], mode? : ConvolveMode) -> Array[Double]
 
 pub fn convolve2d(@matrix.Matrix, @matrix.Matrix, mode? : ConvolveMode) -> @matrix.Matrix raise @numeric.NumericError
@@ -67,11 +69,15 @@ pub fn gaussian_filter1d(Array[Double], Double, truncate? : Double) -> Array[Dou
 
 pub fn gaussian_filter2d(@matrix.Matrix, Double, sigma_x? : Double, truncate? : Double) -> @matrix.Matrix raise @numeric.NumericError
 
+pub fn hampel_filter(Array[Double], half_window? : Int32, n_sigma? : Double) -> (Array[Double], Array[Int32]) raise @numeric.NumericError
+
 pub fn idwt_db4(Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 pub fn idwt_haar(Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
 
 pub fn lfilter(Array[Double], Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn lock_in_demodulate(Array[Double], Double, Double, Double, lpf_order? : Int32) -> LockInResult raise @numeric.NumericError
 
 pub fn lorentzian(Double, Double, Double, Double) -> Double
 
@@ -89,7 +95,13 @@ pub fn savgol_filter(Array[Double], Int32, Int32, deriv? : Int32, delta? : Doubl
 
 pub fn savgol_filter_xy(Array[Double], Array[Double], Int32, Int32, deriv? : Int32) -> Array[Double] raise @numeric.NumericError
 
+pub fn sosfilt(Array[SosSection], Array[Double]) -> Array[Double]
+
+pub fn sosfiltfilt(Array[SosSection], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
 pub fn stft(Array[Double], nperseg? : Int32, noverlap? : Int32) -> Array[Array[@complex.Complex]] raise @numeric.NumericError
+
+pub fn unwrap_phase_2d(@matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn voigt(Double, Double, Double, Double, Double) -> Double raise @numeric.NumericError
 
@@ -117,6 +129,52 @@ pub(all) enum ConvolveMode {
   Valid
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum FilterKind {
+  LowPass
+  HighPass
+  BandPass
+  BandStop
+}
+
+pub struct HampelFilter {
+  window_size : Int32
+  n_sigma : Double
+  ring : FixedArray[Double]
+  work : FixedArray[Double]
+  mut head : Int32
+  mut count : Int32
+}
+pub fn HampelFilter::new(Int32, n_sigma? : Double) -> Self raise @numeric.NumericError
+pub fn HampelFilter::reset(Self) -> Unit
+pub fn HampelFilter::step(Self, Double) -> (Double, Bool)
+
+pub struct LockInAmplifier {
+  cycles_per_sample : Double
+  lpf_i : SosFilter
+  lpf_q : SosFilter
+  mut phase_cycles : Double
+}
+pub fn LockInAmplifier::new(Double, Double, Double, lpf_order? : Int32) -> Self raise @numeric.NumericError
+pub fn LockInAmplifier::reset(Self) -> Unit
+pub fn LockInAmplifier::step(Self, Double) -> LockInSample
+
+#derive(@debug.Debug)
+pub(all) struct LockInResult {
+  i_ch : Array[Double]
+  q_ch : Array[Double]
+  amplitude : Array[Double]
+  phase : Array[Double]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LockInSample {
+  i_ch : Double
+  q_ch : Double
+  amplitude : Double
+  phase : Double
+}
+
 #derive(@debug.Debug)
 pub struct PeakInfo {
   index : Int32
@@ -129,6 +187,32 @@ pub struct PeakInfo {
   left_ip : Double
   right_ip : Double
 }
+
+pub struct SosFilter {
+  sections : Array[SosSection]
+  b0 : FixedArray[Double]
+  b1 : FixedArray[Double]
+  b2 : FixedArray[Double]
+  a1 : FixedArray[Double]
+  a2 : FixedArray[Double]
+  z1 : FixedArray[Double]
+  z2 : FixedArray[Double]
+  n_sections : Int32
+}
+pub fn SosFilter::filter_array(Self, Array[Double]) -> Array[Double]
+pub fn SosFilter::new(Array[SosSection]) -> Self
+pub fn SosFilter::reset(Self) -> Unit
+pub fn SosFilter::step(Self, Double) -> Double
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SosSection {
+  b0 : Double
+  b1 : Double
+  b2 : Double
+  a1 : Double
+  a2 : Double
+}
+pub fn SosSection::new(Double, Double, Double, Double, Double) -> Self
 
 // Type aliases
 

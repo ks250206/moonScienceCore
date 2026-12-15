@@ -1,46 +1,861 @@
 ---
-title: stats — Distributions, Regression, PCA & Tests
-description: API reference for ks250206/moonScienceCore/stats covering descriptive statistics, covariance, Normal/Student-t/Chi2 distributions, linear regression, SVD PCA, and hypothesis tests.
+title: stats — Statistics, Distributions, Regression, Unmixing, Clustering & Classical ML
+description: Complete API reference for ks250206/moonScienceCore/stats covering descriptive stats, univariate & multivariate distributions, hypothesis tests, KDE, OLS/Ridge/Lasso/ElasticNet/PLS, PCA/NMF/FastICA, K-Means++/DBSCAN/GMM, v0.3.0 Kernel Ridge & Logistic Regression, scalers, CV splits, evaluation metrics, ML math primitives, and Welford/EMA online statistics.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/stats`
 
-The `stats` package provides descriptive statistics, multivariate covariance, continuous probability distributions, OLS simple linear regression, SVD-based Principal Component Analysis (PCA), and classical parametric hypothesis tests.
+The `stats` package provides an end-to-end pure MoonBit scientific statistics, chemometrics, and classical machine learning toolkit:
+- **Descriptive Statistics & Correlation**: compensated `mean`, `variance`, `std_dev`, $O(N)$ Quickselect `quantile` / `median`, `covariance`, `pearson_r`, `spearman_r`, and `cov_matrix`.
+- **Univariate & Multivariate Probability Distributions**: Normal, Student-$t$, $\chi^2$, $F$, Gamma, Beta, Weibull, Log-Normal, Poisson, Binomial (PDF/PMF, CDF, PPF/SF), plus v0.3.0 Cholesky-backed multivariate log-densities (`mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`).
+- **Hypothesis Testing & KDE**: `ttest_1samp`, Welch `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`, and binary-search-accelerated 1D Gaussian `kde_1d`.
+- **Linear, Regularized & Supervised ML Models**: `linregress`, single-SVD `ols`, `ridge`, `lasso`, `elastic_net`, NIPALS `pls_regression`, plus v0.3.0 `krr_fit` (`KrrModel`) and L-BFGS-B binary/multinomial `logistic_regression_fit` (`LogisticModel`).
+- **Factor Analysis, Spectral Unmixing & Clustering**: `pca`, HALS `nmf`, SVD-whitened `fast_ica`, Hamerly-accelerated `kmeans` (K-Means++), KD-Tree `dbscan`, and full-covariance EM `gmm_fit`.
+- **ML Math Primitives, Preprocessing, CV, Metrics & Streaming (v0.3.0)**: `logsumexp`, `softmax`, `log_softmax`, `sigmoid`, `softplus`, `cross_entropy`, `kl_divergence`; `StandardScaler`, `MinMaxScaler`, `RobustScaler`; `kfold_split`, `stratified_kfold_split`; `r2_score`, `mae_score`, `rmse_score`, `accuracy_score`, `f1_score`, `confusion_matrix`, `roc_auc_score`; and Welford/Chan `OnlineStats` & `EmaTracker`.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, zero external dependencies) |
+| **`wasm` (linear)** | ✅ Supported | All linear-memory WebAssembly runtimes |
+| **`js`** | ✅ Supported | Browser / Node.js / Deno / Bun |
+| **`native`** | ✅ Supported | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## Mathematical & Algorithmic Notes
+
+- **Single-SVD OLS (`ols`) & Tall-Matrix PCA (`pca`)**: `ols` computes $\hat{\beta}$, $(X^T X)^+$ standard errors, $t$-statistics, $R^2$, adjusted $R^2$, and the overall $F$-test from one thin SVD without forming $X^T X$. `pca` automatically switches to $O(np^2 + p^3)$ symmetric eigendecomposition of $X_c^T X_c$ when $n \ge 4p$.
+- **Spectral Unmixing (`nmf`, `fast_ica`)**: `nmf` minimizes $\|V - W H\|_F$ ($W \ge 0, H \ge 0$) via BLAS-accelerated Hierarchical Alternating Least Squares (HALS). `fast_ica` performs centering, SVD whitening, and symmetric `logcosh` ($g(u) = \tanh u$) updates with $(W W^T)^{-1/2} W$ symmetric decorrelation.
+- **Exact Streaming Statistics (`OnlineStats`)**: Implements Welford's one-pass variance recurrence paired with Chan's parallel merge formula, allowing exact distributed aggregation across shards.
 
 ## Quick Start
 
 ```moonbit
 fn stats_example() -> Unit raise @numeric.NumericError {
-  let lr = @stats.linregress([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0])
-  let tt = @stats.ttest_ind([1.0, 1.1, 0.9], [5.0, 5.1, 4.9])
-  let data = @matrix.Matrix::from_rows([[-2.0, -4.0], [0.0, 0.0], [2.0, 4.0]])
-  let p = @stats.pca(data, n_components=2)
-  println("slope = \{lr.slope}, p_val = \{tt.p_value}, PC1 ratio = \{p.explained_variance_ratio[0]}")
+  // 1. Scale features, fit Kernel Ridge Regression, and evaluate R^2 & RMSE
+  let x = @matrix.Matrix::from_2d([[0.0], [1.0], [2.0], [3.0], [4.0]])
+  let y = [0.0, 1.0, 4.0, 9.0, 16.0]
+  let scaler = @stats.StandardScaler::fit(x)
+  let x_s = scaler.transform(x)
+  let model = @stats.krr_fit(x_s, y, @spatial.KernelKind::Rbf(1.5), alpha=1.0e-3)
+  let preds = model.predict(x_s)
+  let r2 = @stats.r2_score(y, preds)
+  let rmse = @stats.rmse_score(y, preds)
+
+  // 2. Streaming Welford statistics
+  let tracker = @stats.OnlineStats::new()
+  for v in y { tracker.update(v) }
+  println("KRR R^2=\{r2}, RMSE=\{rmse}, stream mean=\{tracker.mean()}, std=\{tracker.std()}")
 }
 ```
 
-## Reference
+---
 
-| Category | Functions |
-| --- | --- |
-| **Descriptive & Covariance** | `mean`, `variance(ddof?)`, `std_dev(ddof?)`, `quantile`, `median`, `covariance`, `pearson_r`, `spearman_r`, `cov_matrix(Matrix)`, `kde_1d` |
-| **Distributions** | `normal_pdf`, `normal_cdf`, `normal_ppf`, `student_t_cdf`, `chi2_cdf`, `chi2_sf`, `f_cdf` |
-| **Regression & PCA** | `linregress(x, y) -> LinRegressResult`, `ols(x_design, y) -> OlsResult`, `pca(data, n_components?) -> PcaResult` |
-| **Hypothesis Testing** | `ttest_1samp`, `ttest_ind` (Welch), `chi2_test`, `mann_whitney_u`, `ks_2samp` -> `TestResult { statistic, p_value, dof }` |
+## Constants & Errors
+
+The `stats` package defines no package-local constants or error types. All fallible functions raise `@numeric.NumericError`:
+
+| Variant | When Raised in `stats` |
+| :--- | :--- |
+| `@numeric.InvalidDimension(String)` | Empty matrices/arrays, mismatched sample/feature counts across `X`/`y`/`x_test`, `n <= p` in `ols`, or non-square covariance/scale matrices in multivariate log-PDFs. |
+| `@numeric.InvalidInput(String)` | Empty samples, `length <= ddof`, zero variance in `pearson_r`/`linregress`, negative entries in `nmf`, non-binary labels in `roc_auc_score`, `< 2` classes in `logistic_regression_fit`, simplex sum violation in `dirichlet_logpdf`, or reading empty `OnlineStats`/`EmaTracker`. |
+| `@numeric.OutOfRange(String)` | Probability outside `[0, 1]` or `(0, 1)`, non-positive `sigma`/`shape`/`scale`/`dof`/`bandwidth`, invalid `alpha`/`l1_ratio`/`n_components`/`k`, `feature_min >= feature_max`, negative class labels, or `df <= p - 1` in `wishart_logpdf`. |
+| `@numeric.BoundsError(String)` | Label outside `[0, n_classes)` in `confusion_matrix`. |
+| `@numeric.NotPositiveDefinite(String)` / `@numeric.SingularMatrix(String)` | Non-SPD covariance/scale matrix in `mvnormal_logpdf`/`wishart_logpdf`/`mvstudent_t_logpdf`/`gmm_fit`, or rank-deficient matrix in `fast_ica`. |
 
 ---
 
-## Extended Distributions, Regularized Regression, PLS & Clustering (`v0.2.0`)
+## Complete Types Reference
 
-| Category | Functions / Methods |
-| --- | --- |
-| **Distributions** | `gamma_pdf`/`cdf`/`ppf`, `beta_pdf`/`cdf`/`ppf`, `weibull_pdf`/`cdf`/`ppf`, `lognormal_pdf`/`cdf`/`ppf`, `poisson_pmf`/`cdf`, `binomial_pmf`/`cdf` |
-| **Regularized Regression** | `ridge`, `lasso`, `elastic_net` (`RegularizedRegressionResult::predict`) |
-| **Chemometrics (PLS)** | `pls_regression(x, y, n_components)` (NIPALS PLS1, `PlsResult::predict`) |
-| **Clustering & Mixtures** | `kmeans` (K-Means++, `KMeansResult::predict`), `dbscan` (`@spatial.KdTree`-accelerated $O(N \log N)$), `gmm_fit` (`GmmResult::predict`, `predict_proba`, `score_samples`) |
+### `LinRegressResult`
+
+Result of simple linear regression $y = \text{slope} \cdot x + \text{intercept}$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct LinRegressResult {
+  slope : Double
+  intercept : Double
+  r_value : Double
+  p_value : Double
+  std_err : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `slope`, `intercept` | `Double` | OLS slope and intercept. |
+| `r_value` | `Double` | Pearson correlation coefficient $r \in [-1, 1]$. |
+| `p_value` | `Double` | Two-sided Student-$t$ $p$-value for $H_0: \text{slope} = 0$. |
+| `std_err` | `Double` | Standard error of the estimated slope. |
+
+### `OlsResult`
+
+Result of multiple OLS regression $y = X \beta + \varepsilon$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OlsResult {
+  coefficients : Array[Double]
+  std_errors : Array[Double]
+  t_stats : Array[Double]
+  r_squared : Double
+  adj_r_squared : Double
+  f_statistic : Double
+  f_p_value : Double
+  residual_std : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `coefficients` | `Array[Double]` | Estimated parameter vector $\hat{\beta}$ (length $p$). |
+| `std_errors` | `Array[Double]` | Parameter standard errors $\sqrt{\mathrm{MSE} \cdot [(X^T X)^+]_{jj}}$. |
+| `t_stats` | `Array[Double]` | Component-wise $t$-statistics $\hat{\beta}_j / \mathrm{SE}_j$. |
+| `r_squared`, `adj_r_squared` | `Double` | Coefficient of determination $R^2$ and adjusted $R^2$. |
+| `f_statistic`, `f_p_value` | `Double` | Overall regression $F$-statistic and upper-tail $p$-value. |
+| `residual_std` | `Double` | Residual standard deviation $\sqrt{\mathrm{SS}_{\text{res}} / (n - p)}$. |
+
+### `RegularizedRegressionResult`
+
+Result of `ridge`, `lasso`, and `elastic_net`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RegularizedRegressionResult {
+  coefficients : Array[Double]
+  intercept : Double
+  r_squared : Double
+  n_iter : Int
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `coefficients` | `Array[Double]` | Feature weight vector $w$. |
+| `intercept` | `Double` | Intercept $b$ (`0.0` if `fit_intercept=false`). |
+| `r_squared` | `Double` | Training $R^2$. |
+| `n_iter` | `Int` | Coordinate-descent sweeps performed (`1` for closed-form `ridge`). |
+
+### `PlsResult`
+
+Result of NIPALS Partial Least Squares (`pls_regression`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PlsResult {
+  coefficients : Array[Double]
+  intercept : Double
+  x_scores : @matrix.Matrix
+  x_loadings : @matrix.Matrix
+  x_weights : @matrix.Matrix
+  y_loadings : Array[Double]
+  r_squared : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `coefficients`, `intercept` | `Array[Double]`, `Double` | Linear prediction weights and intercept in original feature coordinates. |
+| `x_scores` | `@matrix.Matrix` | Latent score matrix $T$ ($n \times k$). |
+| `x_loadings`, `x_weights` | `@matrix.Matrix` | Feature loadings $P$ and weights $W$ ($p \times k$). |
+| `y_loadings` | `Array[Double]` | Response loadings $q$ (length $k$). |
+| `r_squared` | `Double` | Training $R^2$. |
+
+### `PcaResult`
+
+Result of `pca`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct PcaResult {
+  components : @matrix.Matrix
+  explained_variance : Array[Double]
+  explained_variance_ratio : Array[Double]
+  mean : Array[Double]
+  transformed : @matrix.Matrix
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `components` | `@matrix.Matrix` | $k \times p$ principal axes (unit-norm rows ordered by descending variance). |
+| `explained_variance` | `Array[Double]` | Sample variance explained by each principal component. |
+| `explained_variance_ratio` | `Array[Double]` | Fraction of total variance explained by each component. |
+| `mean` | `Array[Double]` | Per-feature mean vector subtracted prior to decomposition. |
+| `transformed` | `@matrix.Matrix` | $n \times k$ projected scores $(X - \mu) V_k$. |
+
+### `NmfResult` & `IcaResult` (v0.3.0)
+
+Results of `nmf` and `fast_ica`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct NmfResult {
+  w : @matrix.Matrix
+  h : @matrix.Matrix
+  reconstruction_err : Double
+  iterations : Int
+}
+
+#derive(@debug.Debug)
+pub struct IcaResult {
+  sources : @matrix.Matrix
+  mixing : @matrix.Matrix
+  unmixing : @matrix.Matrix
+  mean : Array[Double]
+  iterations : Int
+}
+```
+
+| Type / Field | Description |
+| :--- | :--- |
+| `NmfResult.w`, `h` | Non-negative factor matrices $W$ ($m \times k$) and $H$ ($k \times n$) approximating $V \approx W H$. |
+| `NmfResult.reconstruction_err`, `iterations` | Final Frobenius error $\|V - W H\|_F$ and HALS iterations executed. |
+| `IcaResult.sources` | $(n_{\text{samples}} \times k)$ estimated independent sources $S = (X - \mu) W^T$. |
+| `IcaResult.mixing`, `unmixing` | Mixing $A$ ($p \times k$) and unmixing $W$ ($k \times p$) matrices ($X - \mu \approx S A^T$). |
+| `IcaResult.mean`, `iterations` | Feature means subtracted before whitening and FastICA iterations performed. |
+
+### `TestResult`
+
+Unified hypothesis test summary returned by `ttest_1samp`, `ttest_ind`, `chi2_test`, `mann_whitney_u`, and `ks_2samp`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct TestResult {
+  statistic : Double
+  p_value : Double
+  dof : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `statistic` | `Double` | Test statistic ($t$, $\chi^2$, $U_1$, or KS $D$). |
+| `p_value` | `Double` | Two-sided (or upper-tail for $\chi^2$) $p$-value in $[0, 1]$. |
+| `dof` | `Double` | Degrees of freedom (Welch–Satterthwaite fractional DOF for `ttest_ind`). |
+
+### `KMeansResult` & `GmmResult`
+
+Clustering and Gaussian Mixture Model outputs.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct KMeansResult {
+  centroids : Array[Array[Double]]
+  labels : Array[Int]
+  inertia : Double
+  n_iter : Int
+}
+
+#derive(@debug.Debug)
+pub struct GmmResult {
+  weights : Array[Double]
+  means : Array[Array[Double]]
+  covariances : Array[@matrix.Matrix]
+  responsibilities : @matrix.Matrix
+  labels : Array[Int]
+  log_likelihood : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Type / Field | Description |
+| :--- | :--- |
+| `KMeansResult` | `centroids` ($k$ cluster centers), `labels` (cluster indices), `inertia` (total within-cluster squared distance), `n_iter`. |
+| `GmmResult` | Mixing `weights`, component `means`, full $d \times d$ `covariances`, $n \times k$ posterior `responsibilities`, MAP `labels`, total `log_likelihood`, `n_iter`, `converged`. |
+
+### `KrrModel` & `LogisticModel` (v0.3.0)
+
+Fitted supervised ML models returned by `krr_fit` and `logistic_regression_fit`.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct KrrModel {
+  x_train : @matrix.Matrix
+  dual_coef : Array[Double]
+  kernel : @spatial.KernelKind
+  alpha : Double
+}
+
+#derive(@debug.Debug)
+pub struct LogisticModel {
+  weights : @matrix.Matrix
+  intercepts : Array[Double]
+  n_classes : Int
+  n_features : Int
+  fit_intercept : Bool
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Type / Field | Description |
+| :--- | :--- |
+| `KrrModel` | Stored training matrix `x_train`, dual weights `dual_coef` solving $(K + \alpha I) c = y$, `kernel`, regularization `alpha`. |
+| `LogisticModel` | `weights` (`1 x d` for binary class-1 log-odds; `C x d` for multinomial), `intercepts` (length `1` or `C`), `n_classes`, `n_features`, `fit_intercept`, `n_iter`, `converged`. |
+
+### `StandardScaler`, `MinMaxScaler`, `RobustScaler` (v0.3.0)
+
+Feature preprocessing transformers.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct StandardScaler {
+  mean : Array[Double]
+  scale : Array[Double]
+}
+
+#derive(@debug.Debug)
+pub struct MinMaxScaler {
+  data_min : Array[Double]
+  data_max : Array[Double]
+  feature_min : Double
+  feature_max : Double
+}
+
+#derive(@debug.Debug)
+pub struct RobustScaler {
+  center : Array[Double]
+  scale : Array[Double]
+}
+```
+
+| Struct | Transformation | Zero-Spread Guard |
+| :--- | :--- | :--- |
+| `StandardScaler` | $(x_j - \mu_j) / \sigma_j$ (population std) | Constant columns use `scale[j] = 1.0`. |
+| `MinMaxScaler` | $(x_j - \min_j) \frac{b - a}{\max_j - \min_j} + a$ | Constant columns map to `feature_min`. |
+| `RobustScaler` | $(x_j - \text{median}_j) / \mathrm{IQR}_j$ | Zero-IQR columns use `scale[j] = 1.0`. |
+
+### `OnlineStats` & `EmaTracker` (v0.3.0)
+
+Streaming single-pass statistics trackers.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct OnlineStats {
+  mut n : Int
+  mut mean_val : Double
+  mut m2 : Double
+  mut min_val : Double
+  mut max_val : Double
+}
+
+#derive(@debug.Debug)
+pub struct EmaTracker {
+  alpha : Double
+  mut initialized : Bool
+  mut mean_val : Double
+  mut var_val : Double
+}
+```
+
+| Struct | Fields |
+| :--- | :--- |
+| `OnlineStats` | Running sample count `n`, mean `mean_val`, sum of squared deviations `m2`, running `min_val` and `max_val`. |
+| `EmaTracker` | Smoothing factor `alpha` $\in (0, 1]$, `initialized` flag, exponential moving `mean_val`, and incremental `var_val`. |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Descriptive Statistics & Correlation
+
+#### `mean`, `variance`, `std_dev`
+
+```moonbit
+pub fn mean(xs : Array[Double]) -> Double raise @numeric.NumericError
+pub fn variance(xs : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn std_dev(xs : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+```
+
+Neumaier-compensated arithmetic mean, sample/population variance (`ddof=1` default for unbiased sample variance), and standard deviation.
+
+#### `quantile` & `median`
+
+```moonbit
+pub fn quantile(xs : Array[Double], q : Double) -> Double raise @numeric.NumericError
+pub fn median(xs : Array[Double]) -> Double raise @numeric.NumericError
+```
+
+Linear-interpolated quantile for $q \in [0, 1]$ computed in $O(N)$ expected time via 3-way Hoare Quickselect (`median(xs) == quantile(xs, 0.5)`).
+
+#### `covariance`, `pearson_r`, `spearman_r`, `cov_matrix`
+
+```moonbit
+pub fn covariance(x : Array[Double], y : Array[Double], ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn pearson_r(x : Array[Double], y : Array[Double]) -> Double raise @numeric.NumericError
+pub fn spearman_r(x : Array[Double], y : Array[Double]) -> Double raise @numeric.NumericError
+pub fn cov_matrix(data : @matrix.Matrix, ddof? : Int = 1) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Pairwise covariance, Pearson product-moment correlation, tie-corrected Spearman rank correlation, and $p \times p$ sample covariance matrix for an $n \times p$ observation matrix.
+
+```moonbit
+let mu = @stats.mean([1.0, 2.0, 3.0, 4.0])
+let q75 = @stats.quantile([1.0, 2.0, 3.0, 4.0], 0.75)
+let rho = @stats.spearman_r([1.0, 2.0, 3.0], [10.0, 20.0, 50.0])
+```
+
+---
+
+### Univariate Probability Distributions
+
+#### Normal, Student-$t$, Chi-Squared & $F$
+
+```moonbit
+pub fn normal_pdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn normal_cdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn normal_ppf(p : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn student_t_cdf(t : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn chi2_cdf(x : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn chi2_sf(x : Double, dof : Double) -> Double raise @numeric.NumericError
+pub fn f_cdf(x : Double, d1 : Double, d2 : Double) -> Double raise @numeric.NumericError
+```
+
+Exact PDF/CDF/PPF/survival functions backed by `@special.erf`, `erfinv`, `betainc`, `gammainc`, and `gammaincc`.
+
+#### Gamma, Beta, Weibull & Log-Normal
+
+```moonbit
+pub fn gamma_pdf(x : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn gamma_cdf(x : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn gamma_ppf(p : Double, shape : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+
+pub fn beta_pdf(x : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+pub fn beta_cdf(x : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+pub fn beta_ppf(p : Double, a : Double, b : Double) -> Double raise @numeric.NumericError
+
+pub fn weibull_pdf(x : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn weibull_cdf(x : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn weibull_ppf(p : Double, c : Double, scale? : Double = 1.0) -> Double raise @numeric.NumericError
+
+pub fn lognormal_pdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn lognormal_cdf(x : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+pub fn lognormal_ppf(p : Double, mu? : Double = 0.0, sigma? : Double = 1.0) -> Double raise @numeric.NumericError
+```
+
+Continuous positive-support and $[0, 1]$ distributions (`gamma_ppf` and `beta_ppf` use safeguarded Newton–bisection to machine precision).
+
+#### Poisson & Binomial
+
+```moonbit
+pub fn poisson_pmf(k : Int, lam : Double) -> Double raise @numeric.NumericError
+pub fn poisson_cdf(k : Int, lam : Double) -> Double raise @numeric.NumericError
+pub fn binomial_pmf(k : Int, n : Int, p : Double) -> Double raise @numeric.NumericError
+pub fn binomial_cdf(k : Int, n : Int, p : Double) -> Double raise @numeric.NumericError
+```
+
+Discrete count distributions evaluated stably in log-space via `@special.ln_factorial`, `gammaincc`, and `betainc`.
+
+```moonbit
+let z95 = @stats.normal_ppf(0.975)
+let p_chi = @stats.chi2_sf(10.0, 4.0)
+let p_pois = @stats.poisson_pmf(3, 2.5)
+```
+
+---
+
+### Multivariate Log-Densities (v0.3.0)
+
+#### `mvnormal_logpdf`, `dirichlet_logpdf`, `wishart_logpdf`, `mvstudent_t_logpdf`
+
+```moonbit
+pub fn mvnormal_logpdf(
+  x : Array[Double],
+  mean : Array[Double],
+  cov : @matrix.Matrix,
+) -> Double raise @numeric.NumericError
+
+pub fn dirichlet_logpdf(
+  x : Array[Double],
+  alpha : Array[Double],
+) -> Double raise @numeric.NumericError
+
+pub fn wishart_logpdf(
+  x : @matrix.Matrix,
+  df : Double,
+  scale : @matrix.Matrix,
+) -> Double raise @numeric.NumericError
+
+pub fn mvstudent_t_logpdf(
+  x : Array[Double],
+  mean : Array[Double],
+  scale : @matrix.Matrix,
+  df : Double,
+) -> Double raise @numeric.NumericError
+```
+
+Cholesky-factored log probability densities for $\mathcal{N}(\mu, \Sigma)$, $\operatorname{Dir}(\alpha)$ on the unit simplex ($\sum_i x_i = 1$), Wishart $W_p(\nu, S)$ ($\nu > p - 1$), and multivariate Student-$t_\nu(\mu, \Sigma)$.
+
+```moonbit
+let cov = @matrix.Matrix::identity(2)
+let lp_norm = @stats.mvnormal_logpdf([0.0, 0.0], [0.0, 0.0], cov)
+let lp_dir = @stats.dirichlet_logpdf([0.2, 0.3, 0.5], [2.0, 2.0, 2.0])
+let lp_w = @stats.wishart_logpdf(cov, 5.0, cov)
+let lp_t = @stats.mvstudent_t_logpdf([0.5, -0.5], [0.0, 0.0], cov, 4.0)
+```
+
+---
+
+### Hypothesis Testing & Kernel Density Estimation
+
+#### `ttest_1samp`, `ttest_ind`, `chi2_test`, `mann_whitney_u`, `ks_2samp`
+
+```moonbit
+pub fn ttest_1samp(x : Array[Double], popmean : Double) -> TestResult raise @numeric.NumericError
+pub fn ttest_ind(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn chi2_test(observed : Array[Double], expected : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn mann_whitney_u(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+pub fn ks_2samp(x : Array[Double], y : Array[Double]) -> TestResult raise @numeric.NumericError
+```
+
+Parametric and non-parametric tests: one-sample Student-$t$, Welch unequal-variance two-sample $t$, Pearson $\chi^2$ goodness-of-fit, Mann–Whitney $U$ rank-sum (with continuity correction), and two-sample Kolmogorov–Smirnov test.
+
+#### `kde_1d`
+
+```moonbit
+pub fn kde_1d(
+  samples : Array[Double],
+  eval_xs : Array[Double],
+  bandwidth? : Double,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+1D Gaussian Kernel Density Estimation with Silverman's automatic bandwidth rule (when `bandwidth` is omitted) and sorted binary-search windowing over $[x - 8.5 h, x + 8.5 h]$.
+
+```moonbit
+let res_t = @stats.ttest_ind(group_a, group_b)
+let density = @stats.kde_1d(samples, [0.0, 0.5, 1.0, 1.5, 2.0])
+```
+
+---
+
+### Linear, Regularized & Supervised ML Models
+
+#### `linregress` & `ols`
+
+```moonbit
+pub fn linregress(x : Array[Double], y : Array[Double]) -> LinRegressResult raise @numeric.NumericError
+pub fn ols(x_design : @matrix.Matrix, y : Array[Double]) -> OlsResult raise @numeric.NumericError
+```
+
+Simple 1D OLS with slope $p$-value (`linregress`) and multiple OLS regression via a single SVD (`ols`, requires $n > p \ge 1$).
+
+#### `ridge`, `lasso`, `elastic_net` & `RegularizedRegressionResult::predict`
+
+```moonbit
+pub fn ridge(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  fit_intercept? : Bool = true,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn lasso(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  fit_intercept? : Bool = true,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn elastic_net(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  alpha : Double,
+  l1_ratio? : Double = 0.5,
+  fit_intercept? : Bool = true,
+  tol? : Double = 1.0e-8,
+  max_iter? : Int = 2000,
+) -> RegularizedRegressionResult raise @numeric.NumericError
+
+pub fn RegularizedRegressionResult::predict(
+  self : RegularizedRegressionResult,
+  x : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Closed-form L2 `ridge` and scikit-learn-compatible active-set coordinate-descent `lasso` / `elastic_net` minimizing $\frac{1}{2n}\|Xw + b - y\|_2^2 + \alpha \rho \|w\|_1 + \frac{1}{2}\alpha(1-\rho)\|w\|_2^2$.
+
+#### `pls_regression` & `PlsResult::predict`
+
+```moonbit
+pub fn pls_regression(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  n_components : Int,
+) -> PlsResult raise @numeric.NumericError
+
+pub fn PlsResult::predict(
+  self : PlsResult,
+  x : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Chemometric Partial Least Squares (PLS1 via NIPALS) for collinear spectral datasets.
+
+#### `krr_fit` & `KrrModel::predict` (v0.3.0)
+
+```moonbit
+pub fn krr_fit(
+  x : @matrix.Matrix,
+  y : Array[Double],
+  kernel : @spatial.KernelKind,
+  alpha? : Double = 1.0,
+) -> KrrModel raise @numeric.NumericError
+
+pub fn KrrModel::predict(
+  self : KrrModel,
+  x_test : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Kernel Ridge Regression solving $(K + \alpha I) c = y$ via Cholesky (with automatic LU fallback) for any `@spatial.KernelKind`.
+
+#### `logistic_regression_fit`, `LogisticModel::predict_proba`, `LogisticModel::predict` (v0.3.0)
+
+```moonbit
+pub fn logistic_regression_fit(
+  x : @matrix.Matrix,
+  y : Array[Int],
+  alpha? : Double = 1.0,
+  fit_intercept? : Bool = true,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+) -> LogisticModel raise @numeric.NumericError
+
+pub fn LogisticModel::predict_proba(
+  self : LogisticModel,
+  x : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn LogisticModel::predict(
+  self : LogisticModel,
+  x : @matrix.Matrix,
+) -> Array[Int] raise @numeric.NumericError
+```
+
+L2-regularized binary and multinomial softmax Logistic Regression trained via `@optimize.l_bfgs_b` with exact analytic gradients (integer labels in `0 ..< n_classes`).
+
+```moonbit
+let lr = @stats.logistic_regression_fit(x_train, [0, 0, 1, 1], alpha=0.1)
+let probs = lr.predict_proba(x_test)
+let preds = lr.predict(x_test)
+```
+
+---
+
+### Dimensionality Reduction, Spectral Unmixing & Clustering
+
+#### `pca`, `nmf`, `fast_ica`
+
+```moonbit
+pub fn pca(data : @matrix.Matrix, n_components? : Int) -> PcaResult raise @numeric.NumericError
+
+pub fn nmf(
+  v : @matrix.Matrix,
+  n_components : Int,
+  max_iter? : Int = 300,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> NmfResult raise @numeric.NumericError
+
+pub fn fast_ica(
+  x : @matrix.Matrix,
+  n_components : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> IcaResult raise @numeric.NumericError
+```
+
+Principal Component Analysis (`pca`), Non-Negative Matrix Factorization (`nmf` via HALS for non-negative spectral matrices), and Independent Component Analysis (`fast_ica` with SVD whitening and symmetric `logcosh` updates).
+
+#### `kmeans` & `KMeansResult::predict`
+
+```moonbit
+pub fn kmeans(
+  data : Array[Array[Double]],
+  k : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> KMeansResult raise @numeric.NumericError
+
+pub fn KMeansResult::predict(
+  self : KMeansResult,
+  data : Array[Array[Double]],
+) -> Array[Int] raise @numeric.NumericError
+```
+
+Deterministic K-Means++ clustering with Hamerly exact triangle-inequality accelerated Lloyd iterations and empty-cluster reseeding.
+
+#### `dbscan`
+
+```moonbit
+pub fn dbscan(
+  data : Array[Array[Double]],
+  eps : Double,
+  min_samples? : Int = 5,
+) -> Array[Int] raise @numeric.NumericError
+```
+
+`@spatial.KdTree`-accelerated DBSCAN returning cluster IDs (`0, 1, ...`) and `-1` for noise points.
+
+#### `gmm_fit`, `GmmResult::score_samples`, `predict_proba`, `predict`
+
+```moonbit
+pub fn gmm_fit(
+  data : Array[Array[Double]],
+  k : Int,
+  max_iter? : Int = 200,
+  tol? : Double = 1.0e-6,
+  reg_covar? : Double = 1.0e-6,
+  seed? : UInt64 = 42UL,
+) -> GmmResult raise @numeric.NumericError
+
+pub fn GmmResult::score_samples(self : GmmResult, data : Array[Array[Double]]) -> Array[Double] raise @numeric.NumericError
+pub fn GmmResult::predict_proba(self : GmmResult, data : Array[Array[Double]]) -> @matrix.Matrix raise @numeric.NumericError
+pub fn GmmResult::predict(self : GmmResult, data : Array[Array[Double]]) -> Array[Int] raise @numeric.NumericError
+```
+
+Full-covariance Gaussian Mixture Model fitted via EM (K-Means++ initialized, Cholesky log-density E-step, diagonal `reg_covar` regularization).
+
+```moonbit
+let p = @stats.pca(spectra, n_components=3)
+let u = @stats.nmf(nonneg_spectra, 3)
+let km = @stats.kmeans(pts, 3)
+let gmm = @stats.gmm_fit(pts, 3)
+let ll = gmm.score_samples(pts)
+```
+
+---
+
+### Numerically Stable ML Math Primitives (v0.3.0)
+
+```moonbit
+pub fn logsumexp(xs : Array[Double]) -> Double
+pub fn softmax(xs : Array[Double]) -> Array[Double]
+pub fn log_softmax(xs : Array[Double]) -> Array[Double]
+pub fn sigmoid(x : Double) -> Double
+pub fn softplus(x : Double) -> Double
+pub fn cross_entropy(logits : Array[Double], target_probs : Array[Double]) -> Double raise @numeric.NumericError
+pub fn kl_divergence(p : Array[Double], q : Array[Double]) -> Double raise @numeric.NumericError
+```
+
+Overflow-safe log-domain reductions, activations, and information-theoretic losses (`logsumexp([])` returns `-infinity`; `kl_divergence` returns `+infinity` when `p[i] > 0` and `q[i] == 0`).
+
+```moonbit
+let probs = @stats.softmax([2.0, 1.0, 0.1])
+let ce = @stats.cross_entropy([2.0, 1.0, 0.1], [1.0, 0.0, 0.0])
+let kl = @stats.kl_divergence([0.5, 0.5], [0.25, 0.75])
+```
+
+---
+
+### Feature Scalers, Cross-Validation & Metrics (v0.3.0)
+
+#### `StandardScaler`, `MinMaxScaler`, `RobustScaler` Methods
+
+```moonbit
+pub fn StandardScaler::fit(x : @matrix.Matrix) -> StandardScaler raise @numeric.NumericError
+pub fn StandardScaler::transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn StandardScaler::inverse_transform(self : StandardScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn MinMaxScaler::fit(x : @matrix.Matrix, feature_min? : Double = 0.0, feature_max? : Double = 1.0) -> MinMaxScaler raise @numeric.NumericError
+pub fn MinMaxScaler::transform(self : MinMaxScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn MinMaxScaler::inverse_transform(self : MinMaxScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+
+pub fn RobustScaler::fit(x : @matrix.Matrix) -> RobustScaler raise @numeric.NumericError
+pub fn RobustScaler::transform(self : RobustScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+pub fn RobustScaler::inverse_transform(self : RobustScaler, x : @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+#### `kfold_split` & `stratified_kfold_split`
+
+```moonbit
+pub fn kfold_split(
+  n : Int,
+  k : Int,
+  shuffle? : Bool = false,
+  seed? : UInt64 = 42UL,
+) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError
+
+pub fn stratified_kfold_split(
+  labels : Array[Int],
+  k : Int,
+  seed? : UInt64 = 42UL,
+) -> Array[(Array[Int], Array[Int])] raise @numeric.NumericError
+```
+
+Generates `k` cross-validation `(train_indices, test_indices)` pairs (`stratified_kfold_split` preserves class proportions across folds).
+
+#### Regression & Classification Metrics
+
+```moonbit
+pub fn r2_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn mae_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn rmse_score(y_true : Array[Double], y_pred : Array[Double]) -> Double raise @numeric.NumericError
+pub fn accuracy_score(y_true : Array[Int], y_pred : Array[Int]) -> Double raise @numeric.NumericError
+pub fn f1_score(y_true : Array[Int], y_pred : Array[Int], positive_label? : Int = 1) -> Double raise @numeric.NumericError
+pub fn confusion_matrix(y_true : Array[Int], y_pred : Array[Int], n_classes : Int) -> Array[Array[Int]] raise @numeric.NumericError
+pub fn roc_auc_score(y_true : Array[Int], y_scores : Array[Double]) -> Double raise @numeric.NumericError
+```
+
+Standard evaluation metrics (`roc_auc_score` computes exact ROC-AUC via tie-aware average-rank Mann–Whitney $U$ for binary `0`/`1` labels).
+
+```moonbit
+let folds = @stats.stratified_kfold_split([0, 0, 1, 1, 0, 1], 3)
+let f1 = @stats.f1_score([0, 1, 1, 0], [0, 1, 0, 0])
+let cm = @stats.confusion_matrix([0, 1, 2, 1], [0, 2, 2, 1], 3)
+let auc = @stats.roc_auc_score([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8])
+```
+
+---
+
+### Streaming / Online Statistics (v0.3.0)
+
+#### `OnlineStats` Methods
+
+```moonbit
+pub fn OnlineStats::new() -> OnlineStats
+pub fn OnlineStats::update(self : OnlineStats, x : Double) -> Unit
+pub fn OnlineStats::count(self : OnlineStats) -> Int
+pub fn OnlineStats::mean(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::variance(self : OnlineStats, ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn OnlineStats::std(self : OnlineStats, ddof? : Int = 1) -> Double raise @numeric.NumericError
+pub fn OnlineStats::min(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::max(self : OnlineStats) -> Double raise @numeric.NumericError
+pub fn OnlineStats::merge(self : OnlineStats, other : OnlineStats) -> OnlineStats
+```
+
+Single-pass Welford mean/variance/min/max accumulator with exact Chan parallel `merge`.
+
+#### `EmaTracker` Methods
+
+```moonbit
+pub fn EmaTracker::new(alpha : Double) -> EmaTracker raise @numeric.NumericError
+pub fn EmaTracker::update(self : EmaTracker, x : Double) -> Unit
+pub fn EmaTracker::mean(self : EmaTracker) -> Double raise @numeric.NumericError
+pub fn EmaTracker::variance(self : EmaTracker) -> Double raise @numeric.NumericError
+pub fn EmaTracker::std(self : EmaTracker) -> Double raise @numeric.NumericError
+```
+
+Exponential Moving Average mean and variance tracker for smoothing factor `alpha` $\in (0, 1]$.
+
+```moonbit
+let a = @stats.OnlineStats::new()
+let b = @stats.OnlineStats::new()
+a.update(1.0); a.update(3.0)
+b.update(5.0); b.update(7.0)
+let merged = a.merge(b) // mean == 4.0, count == 4
+
+let ema = @stats.EmaTracker::new(0.2)
+ema.update(10.0); ema.update(12.0)
+let m = ema.mean()
+```

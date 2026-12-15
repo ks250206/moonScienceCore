@@ -2,6 +2,7 @@
 package "ks250206/moonScienceCore/random"
 
 import {
+  "ks250206/moonScienceCore/matrix",
   "ks250206/moonScienceCore/numeric",
 }
 
@@ -20,9 +21,12 @@ pub struct Rng {
 }
 pub fn Rng::bernoulli(Self, Double) -> Bool raise @numeric.NumericError
 pub fn Rng::beta(Self, Double, Double) -> Double raise @numeric.NumericError
+pub fn Rng::dirichlet(Self, Array[Double]) -> Array[Double] raise @numeric.NumericError
 pub fn Rng::exponential(Self, rate? : Double) -> Double raise @numeric.NumericError
 pub fn Rng::gamma(Self, Double, scale? : Double) -> Double raise @numeric.NumericError
 pub fn Rng::int_range(Self, Int32, Int32) -> Int32 raise @numeric.NumericError
+pub fn Rng::mvnormal(Self, Array[Double], @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
+pub fn Rng::mvnormal_from_chol(Self, Array[Double], @matrix.Matrix) -> Array[Double] raise @numeric.NumericError
 pub fn Rng::new(UInt64) -> Self
 pub fn Rng::next_u64(Self) -> UInt64
 pub fn Rng::normal(Self, mean? : Double, std? : Double) -> Double
@@ -32,6 +36,7 @@ pub fn[T] Rng::shuffle(Self, Array[T]) -> Unit
 pub fn Rng::uniform(Self) -> Double
 pub fn Rng::uniform_array(Self, Int32) -> Array[Double]
 pub fn Rng::uniform_range(Self, Double, Double) -> Double raise @numeric.NumericError
+pub fn Rng::wishart(Self, Double, @matrix.Matrix) -> @matrix.Matrix raise @numeric.NumericError
 
 pub struct SobolSeq {
   dim : Int32

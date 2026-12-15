@@ -1,38 +1,495 @@
 ---
-title: random — Xoshiro256**・確率分布・LHS・Sobol 準乱数列
-description: ks250206/moonScienceCore/random の API リファレンス。決定論的 Xoshiro256** 擬似乱数生成器、連続・離散分布サンプリング、ラテン超方格サンプリング（LHS）、Sobol 低食い違い量列。
+title: random — Xoshiro256**・確率分布・多変量サンプラ・LHS・Sobol 準乱数列
+description: ks250206/moonScienceCore/random パッケージの完全 API リファレンス。SplitMix64 初期化付き Xoshiro256** 擬似乱数生成器、単変量連続・離散分布、多変量正規・Dirichlet・Wishart サンプラ、ラテン超方格サンプリング（LHS）、32-bit Gray コード Sobol 低食い違い量列。
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/random`
 
-`random` パッケージは再現性の高い科学技術向け乱数・準乱数サンプリングを提供します。SplitMix64 初期化付き **Xoshiro256\*\*** 擬似乱数生成器、Box–Muller 正規分布、Marsaglia–Tsang Gamma / Beta 分布、指数・Poisson・Bernoulli 分布、Fisher–Yates シャッフル、**ラテン超方格サンプリング（LHS）**、および 32-bit Gray コード **Sobol 列**（Joe–Kuo 方向数、最大 10 次元）を実装しています。
+`ks250206/moonScienceCore/random` は、すべての MoonBit コンパイルターゲットでビット完全再現可能な科学技術向け乱数・準乱数サンプリングを提供するパッケージです。SplitMix64 初期化付き **Xoshiro256\*\*** 擬似乱数生成器、53-bit 仮数部精度の一様乱数、予備乱数キャッシュ付き **Box–Muller** 正規分布、**Marsaglia–Tsang** Gamma / Beta 分布、指数・Poisson・Bernoulli 分布、Fisher–Yates シャッフル、**多変量分布**（Cholesky 分解による多変量正規分布、極小 $\alpha$ アンダーフロー対策付き Dirichlet 分布、Bartlett 分解による Wishart 分布）、**ラテン超方格サンプリング（LHS）**、および 32-bit Gray コード **Sobol 低食い違い量列**（Joe–Kuo 方向数、最大 10 次元）を備えています。
 
-## 対応ターゲット・OS
+## 対応ターゲット・対応 OS
 
-| ターゲット | 状態 | 備考 |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ 対応 | Pure MoonBit・全ターゲットでビット完全再現 |
+| ターゲット | 対応 | 動作環境・備考 |
+| :--- | :---: | :--- |
+| **`wasm-gc`** | ✅ | ブラウザ / Node.js / Wasmtime（純粋 MoonBit・ビット完全再現） |
+| **`wasm`（linear）** | ✅ | すべての WebAssembly ランタイム |
+| **`js`** | ✅ | ブラウザ / Node.js / Deno / Bun |
+| **`native`** | ✅ | **Linux** (x86_64 / arm64), **macOS** (Apple Silicon / Intel), **Windows** (x86_64) |
+
+## 数理・アルゴリズム仕様
+
+- **PRNG コア（`Xoshiro256**`）**: 単一の 64-bit シードから SplitMix64（定数 `0x9e3779b97f4a7c15`）を 4 回適用して 256-bit 内部状態を初期化します（周期 $2^{256} - 1$）。浮動小数点の一様乱数は上位 53 bit に $2^{-53}$ を乗算し、IEEE-754 倍精度の仮数部全精度で $[0, 1)$ 上に生成します。
+- **単変量分布**:
+  - **正規分布**: Box–Muller 変換で独立ペア $(Z_1, Z_2) \sim \mathcal{N}(0, 1)$ を生成し、2 つ目を `spare_normal` にキャッシュします。
+  - **Gamma 分布**: 形状パラメータ $k \ge 1$ には Marsaglia–Tsang 棄却法を用い、$0 < k < 1$ では $G(k) = G(k+1)\cdot U^{1/k}$ により拡張します。
+  - **Poisson 分布**: $\lambda < 30$ では厳密な Knuth 積アルゴリズム、$\lambda \ge 30$ では 0 以上に丸めた正規近似を用います。
+- **多変量分布**:
+  - **多変量正規分布**: 共分散行列の Cholesky 因子 $\Sigma = L L^\top$ と $\mathbf{z} \sim \mathcal{N}(\mathbf{0}, I_d)$ から $\mathbf{x} = \boldsymbol{\mu} + L\mathbf{z}$ を生成します。
+  - **Dirichlet 分布**: 独立な $Y_i \sim \operatorname{Gamma}(\alpha_i, 1)$ の正規化 $X_i = Y_i / \sum_j Y_j$ で生成し、極小の $\alpha_i$ で総和がアンダーフローする場合は対数空間 $\ln(U_i)/\alpha_i$ のフォールバックへ切り替えます。
+  - **Wishart 分布** $W_p(\nu, V)$: Bartlett 分解 $W = L A A^\top L^\top$（$V = L L^\top$, $A_{ii} \sim \sqrt{\chi^2_{\nu - i}}$, $i > j$ で $A_{ij} \sim \mathcal{N}(0, 1)$）を用いて生成し、浮動小数点非対称性を除去するため明示的に対称化します。
+- **準モンテカルロ（QMC）**:
+  - **LHS**: 各次元を $N$ 個の等幅区間 $[i/N, (i+1)/N)$ に層化し、次元ごとに独立なランダム置換を適用した上で各層内で一様ジッタを加えます。
+  - **Sobol 列**: $k$ の最下位 0 ビット位置 $c(k)$ による 32-bit Gray コード漸化式 $x_n = x_{n-1} \oplus v_{c(n-1)}$ と Joe–Kuo 原始多項式・方向数（$1 \le d \le 10$）を使用します。
 
 ## クイックスタート
 
 ```moonbit
-fn random_example() -> Unit raise @numeric.NumericError {
+fn random_quickstart() -> Unit raise @numeric.NumericError {
   let rng = @random.Rng::new(42UL)
-  let samples = rng.normal_array(1000, mean=0.0, std=1.0)
-  let lhs = @random.latin_hypercube(32, 3, rng)
-  let sobol = @random.SobolSeq::new(2)
-  let qmc = sobol.take(512)
-  println("normal = \{samples.length()}, lhs = \{lhs.length()}, sobol = \{qmc.length()}")
+
+  // 単変量分布
+  let normals = rng.normal_array(1000, mean=5.0, std=2.0)
+  let g = rng.gamma(2.5, scale=1.0)
+  let k = rng.poisson(4.2)
+
+  // 多変量正規・Dirichlet・Wishart 分布
+  let cov = @matrix.Matrix::from_rows([[1.0, 0.6], [0.6, 2.0]])
+  let mv = rng.mvnormal([0.0, 1.0], cov)
+  let probs = rng.dirichlet([2.0, 5.0, 3.0])
+  let wishart_mat = rng.wishart(6.0, cov)
+
+  // 実験計画・準モンテカルロ
+  let lhs_pts = @random.latin_hypercube(32, 3, rng)
+  let sobol = @random.SobolSeq::new(4)
+  let qmc_pts = sobol.take(256)
+
+  println(
+    "normals=\{normals.length()}, gamma=\{g}, poisson=\{k}, mv=\{mv}, dir=\{probs}, W00=\{wishart_mat.get(0, 0)}, lhs=\{lhs_pts.length()}, sobol=\{qmc_pts.length()}",
+  )
 }
 ```
 
-## リファレンス
+---
 
-| 型 / 関数 | 説明 |
-| --- | --- |
-| `Rng::new(seed)` | シード付き Xoshiro256\*\* 乱数生成器。 |
-| `uniform`, `uniform_range`, `int_range`, `uniform_array` | 53-bit 仮数部精度の一様乱数生成。 |
-| `normal`, `normal_array`, `exponential`, `gamma`, `beta`, `poisson`, `bernoulli` | 標準的な連続・離散確率分布サンプラ。 |
-| `shuffle` | In-place Fisher–Yates 置換。 |
-| `latin_hypercube(n_samples, dim, rng)` | $[0, 1)^d$ 上の層化ラテン超方格サンプリング（実験計画・ベイズ最適化初期点向け）。 |
-| `SobolSeq::new(dim)` / `next()` / `take(n)` | 低食い違い量 Sobol 準モンテカルロ列（$1 \le d \le 10$）。 |
+## 定数・エラー型
+
+本パッケージは独自の公開定数・エラー型を定義せず、失敗し得る関数は `ks250206/moonScienceCore/numeric` の `@numeric.NumericError` を送出します。
+
+| バリアント | `random` における発生条件 |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | 範囲引数の不正（`uniform_range`・`int_range` での `low >= high`）、または `latin_hypercube` での非正の `n_samples` / `dim`。 |
+| `@numeric.OutOfRange(String)` | 定義域外の分布パラメータ（`rate <= 0`, `shape <= 0`, `scale <= 0`, `lam < 0`, `[0, 1]` 外の `p`、非正・非有限の Dirichlet `alpha`、Wishart の `df <= p - 1` または非有限、`[1, 10]` 外の Sobol `dim`）。 |
+| `@numeric.InvalidDimension(String)` | `mvnormal`、`mvnormal_from_chol`、`dirichlet`、`wishart` における空配列または次元不一致。 |
+| `@numeric.NotPositiveDefinite(String)` | `mvnormal` の `cov` または `wishart` の `scale` が対称正定値でなく `@linalg.cholesky` が失敗した場合。 |
+
+---
+
+## 型リファレンス
+
+### `Rng`
+
+Box–Muller 予備乱数キャッシュを備えた決定論的 Xoshiro256\*\* 擬似乱数生成器です。
+
+```moonbit
+pub struct Rng {
+  mut s0 : UInt64
+  mut s1 : UInt64
+  mut s2 : UInt64
+  mut s3 : UInt64
+  mut spare_normal : Double?
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `s0`, `s1`, `s2`, `s3` | `UInt64` | SplitMix64 で初期化される Xoshiro256\*\* の 256-bit 内部状態。 |
+| `spare_normal` | `Double?` | Box–Muller 変換で生成された 2 つ目の標準正規乱数 $\mathcal{N}(0, 1)$ のキャッシュ。 |
+
+### `SobolSeq`
+
+1〜10 次元対応の 32-bit Gray コード Sobol 低食い違い量列生成器です。
+
+```moonbit
+pub struct SobolSeq {
+  dim : Int
+  mut index : UInt
+  x : FixedArray[UInt]
+  v : Array[FixedArray[UInt]]
+  // private fields
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `dim` | `Int` | 生成する点の次元数（$1 \le \text{dim} \le 10$）。 |
+| `index` | `UInt` | 現在の 0 始まり Gray コード列インデックス。 |
+| `x` | `FixedArray[UInt]` | 現在の 32-bit 符号なし整数座標ベクトル（出力時に $2^{-32}$ を乗算）。 |
+| `v` | `Array[FixedArray[UInt]]` | 次元 `d` ごとの 32 個の方向数配列 `v[d][i]`。 |
+
+---
+
+## 関数・メソッド完全リファレンス
+
+### PRNG の構築・一様乱数
+
+#### `Rng::new`
+
+```moonbit
+pub fn Rng::new(seed : UInt64) -> Rng
+```
+
+64-bit シード `seed` に SplitMix64 を 4 回適用して決定論的 `Rng` を構築します。`0UL` を含む任意のシードから非零の良質な初期状態を生成します。
+
+```moonbit
+let rng = @random.Rng::new(12345UL)
+```
+
+#### `Rng::next_u64`
+
+```moonbit
+pub fn Rng::next_u64(self : Rng) -> UInt64
+```
+
+Xoshiro256\*\* 状態を 1 ステップ進め、一様分布する 64-bit 符号なし整数を返します。
+
+```moonbit
+let raw = rng.next_u64()
+```
+
+#### `Rng::uniform`
+
+```moonbit
+pub fn Rng::uniform(self : Rng) -> Double
+```
+
+53-bit 仮数部精度（`(next_u64() >> 11) * 2^-53`）で半開区間 $[0.0, 1.0)$ の一様浮動小数点乱数を返します。
+
+```moonbit
+let u = rng.uniform()
+```
+
+#### `Rng::uniform_range`
+
+```moonbit
+pub fn Rng::uniform_range(
+  self : Rng,
+  low : Double,
+  high : Double,
+) -> Double raise @numeric.NumericError
+```
+
+半開区間 $[\text{low}, \text{high})$ の一様浮動小数点乱数を返します。
+
+- **送出エラー:** `low >= high` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let x = rng.uniform_range(-2.5, 7.5)
+```
+
+#### `Rng::int_range`
+
+```moonbit
+pub fn Rng::int_range(
+  self : Rng,
+  low : Int,
+  high : Int,
+) -> Int raise @numeric.NumericError
+```
+
+半開区間 $[\text{low}, \text{high})$ の一様整数を返します。
+
+- **送出エラー:** `low >= high` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let die = rng.int_range(1, 7) // 1..=6
+```
+
+#### `Rng::uniform_array`
+
+```moonbit
+pub fn Rng::uniform_array(self : Rng, n : Int) -> Array[Double]
+```
+
+$[0.0, 1.0)$ の独立一様乱数を `n` 個生成して配列で返します。`n <= 0` の場合は `[]` を返します。
+
+```moonbit
+let us = rng.uniform_array(100)
+```
+
+---
+
+### 単変量連続・離散確率分布
+
+#### `Rng::normal`
+
+```moonbit
+pub fn Rng::normal(
+  self : Rng,
+  mean? : Double = 0.0,
+  std? : Double = 1.0,
+) -> Double
+```
+
+Box–Muller 変換により正規分布 $\mathcal{N}(\text{mean}, \text{std}^2)$ から 1 サンプル生成します（ペアの片方を `spare_normal` にキャッシュ）。
+
+```moonbit
+let z = rng.normal()
+let x = rng.normal(mean=10.0, std=0.5)
+```
+
+#### `Rng::normal_array`
+
+```moonbit
+pub fn Rng::normal_array(
+  self : Rng,
+  n : Int,
+  mean? : Double = 0.0,
+  std? : Double = 1.0,
+) -> Array[Double]
+```
+
+ペア生成ループにより正規分布 $\mathcal{N}(\text{mean}, \text{std}^2)$ の独立サンプルを `n` 個高速生成します。キャッシュ済み `spare_normal` があれば先に消費し、奇数個の場合は余りをキャッシュします。`n <= 0` の場合は `[]` を返します。
+
+```moonbit
+let noise = rng.normal_array(500, mean=0.0, std=0.1)
+```
+
+#### `Rng::exponential`
+
+```moonbit
+pub fn Rng::exponential(
+  self : Rng,
+  rate? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+レートパラメータ $\lambda = \text{rate} > 0$（平均 $1/\lambda$、密度 $f(x) = \lambda e^{-\lambda x}$）の指数分布からサンプリングします。
+
+- **送出エラー:** `rate <= 0.0` の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let wait_time = rng.exponential(rate=2.0)
+```
+
+#### `Rng::gamma`
+
+```moonbit
+pub fn Rng::gamma(
+  self : Rng,
+  shape : Double,
+  scale? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+Marsaglia–Tsang 法（$0 < \text{shape} < 1$ では形状シフト変換）により $\operatorname{Gamma}(k=\text{shape}, \theta=\text{scale})$（平均 $k\theta$、分散 $k\theta^2$）からサンプリングします。
+
+- **送出エラー:** `shape <= 0.0` または `scale <= 0.0` の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let g = rng.gamma(3.0, scale=2.0)
+```
+
+#### `Rng::beta`
+
+```moonbit
+pub fn Rng::beta(
+  self : Rng,
+  alpha : Double,
+  beta_p : Double,
+) -> Double raise @numeric.NumericError
+```
+
+独立な $\operatorname{Gamma}(\alpha, 1)$ と $\operatorname{Gamma}(\beta, 1)$ の比 $X / (X + Y)$ により $(0, 1)$ 上の $\operatorname{Beta}(\alpha, \beta)$ からサンプリングします。
+
+- **送出エラー:** `alpha <= 0.0` または `beta_p <= 0.0` の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let p = rng.beta(2.0, 5.0)
+```
+
+#### `Rng::poisson`
+
+```moonbit
+pub fn Rng::poisson(
+  self : Rng,
+  lam : Double,
+) -> Int raise @numeric.NumericError
+```
+
+$\operatorname{Poisson}(\lambda)$ から非負整数をサンプリングします。`lam == 0.0` では `0`、$0 < \lambda < 30$ では厳密な Knuth 法、$\lambda \ge 30$ では 0 以上に丸めた正規近似を使用します。
+
+- **送出エラー:** `lam < 0.0` の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let counts = rng.poisson(12.5)
+```
+
+#### `Rng::bernoulli`
+
+```moonbit
+pub fn Rng::bernoulli(
+  self : Rng,
+  p : Double,
+) -> Bool raise @numeric.NumericError
+```
+
+成功確率 `p` の Bernoulli 試行を行い、確率 `p` で `true`、確率 $1 - p$ で `false` を返します。
+
+- **送出エラー:** `p < 0.0` または `p > 1.0` の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let hit = rng.bernoulli(0.25)
+```
+
+---
+
+### ランダム置換
+
+#### `Rng::shuffle`
+
+```moonbit
+pub fn[T] Rng::shuffle(self : Rng, arr : Array[T]) -> Unit
+```
+
+不偏な Fisher–Yates（Knuth）法で配列 `arr` を in-place にシャッフルします。
+
+```moonbit
+let items = [1, 2, 3, 4, 5]
+rng.shuffle(items)
+```
+
+---
+
+### 多変量確率分布
+
+#### `Rng::mvnormal_from_chol`
+
+```moonbit
+pub fn Rng::mvnormal_from_chol(
+  self : Rng,
+  mean : Array[Double],
+  chol_l : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+事前計算した下三角 Cholesky 因子 `chol_l`（$d \times d$）から $d$ 次元多変量正規分布 $\mathcal{N}(\boldsymbol{\mu}, L L^\top)$ のサンプルを生成します。同一の共分散行列から多数サンプリングする場合に Cholesky 分解の再計算を避けられます。
+
+- **送出エラー:** `mean` が空、または `chol_l` が $d \times d$ でない場合 `@numeric.InvalidDimension`。
+
+```moonbit
+let chol = @linalg.cholesky(cov)
+let sample = rng.mvnormal_from_chol([0.0, 1.0], chol.l)
+```
+
+#### `Rng::mvnormal`
+
+```moonbit
+pub fn Rng::mvnormal(
+  self : Rng,
+  mean : Array[Double],
+  cov : @matrix.Matrix,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+対称正定値共分散行列 `cov` を `@linalg.cholesky` で分解し、$d$ 次元多変量正規分布 $\mathcal{N}(\boldsymbol{\mu}, \Sigma)$ からサンプリングします。
+
+- **送出エラー:** `mean` が空、または `cov` が $d \times d$ でない場合 `@numeric.InvalidDimension`。`cov` が正定値でない場合 `@numeric.NotPositiveDefinite`。
+
+```moonbit
+let cov = @matrix.Matrix::from_rows([[2.0, 0.8], [0.8, 1.5]])
+let x = rng.mvnormal([1.0, -1.0], cov)
+```
+
+#### `Rng::dirichlet`
+
+```moonbit
+pub fn Rng::dirichlet(
+  self : Rng,
+  alpha : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+独立な $\operatorname{Gamma}(\alpha_i, 1)$ 変量の正規化により、単体上の $K$ 次元確率ベクトル（$\sum_i x_i = 1, x_i \ge 0$）を $\operatorname{Dir}(\boldsymbol{\alpha})$ からサンプリングします。極小の集中度パラメータでアンダーフローした場合は自動的に対数空間フォールバックを使用します。
+
+- **送出エラー:** `alpha` が空の場合 `@numeric.InvalidDimension`。いずれかの `alpha[i] <= 0.0` または非有限の場合 `@numeric.OutOfRange`。
+
+```moonbit
+let weights = rng.dirichlet([0.5, 1.5, 3.0])
+```
+
+#### `Rng::wishart`
+
+```moonbit
+pub fn Rng::wishart(
+  self : Rng,
+  df : Double,
+  scale : @matrix.Matrix,
+) -> @matrix.Matrix raise @numeric.NumericError
+```
+
+Bartlett 分解 $W = L A A^\top L^\top$（$V = L L^\top$, $A_{ii} \sim \sqrt{\chi^2_{\nu - i}}$, $i > j$ で $A_{ij} \sim \mathcal{N}(0, 1)$）を用いて、自由度 $\nu = \text{df}$・スケール行列 $V = \text{scale}$ の Wishart 分布 $W_p(\nu, V)$ から $p \times p$ 対称正定値行列をサンプリングします。返り値は浮動小数点非対称性を防ぐため明示的に対称化されます。
+
+- **送出エラー:** `scale` が空または非正方行列の場合 `@numeric.InvalidDimension`、`df <= p - 1` または非有限の場合 `@numeric.OutOfRange`、`scale` が正定値でない場合 `@numeric.NotPositiveDefinite`。
+
+```moonbit
+let scale = @matrix.Matrix::identity(3)
+let w = rng.wishart(5.0, scale)
+```
+
+---
+
+### 実験計画・準モンテカルロ（QMC）
+
+#### `latin_hypercube`
+
+```moonbit
+pub fn latin_hypercube(
+  n_samples : Int,
+  dim : Int,
+  rng : Rng,
+) -> Array[Array[Double]] raise @numeric.NumericError
+```
+
+$[0, 1)^{\text{dim}}$ 上に `n_samples` 点の層化ラテン超方格サンプリング（LHS）設計を生成します。各 1 次元射影において、すべての等幅層 $[k/N, (k+1)/N)$ にちょうど 1 点が配置されます。
+
+- **送出エラー:** `n_samples <= 0` または `dim <= 0` の場合 `@numeric.InvalidInput`。
+
+```moonbit
+let design = @random.latin_hypercube(20, 4, rng)
+```
+
+#### `SobolSeq::new`
+
+```moonbit
+pub fn SobolSeq::new(dim : Int) -> SobolSeq raise @numeric.NumericError
+```
+
+Joe–Kuo 原始多項式・方向数に基づく `dim` 次元 32-bit Gray コード Sobol 列生成器を構築します。
+
+- **送出エラー:** `dim < 1` または `dim > 10` の場合 `@numeric.OutOfRange`。
+
+<Aside type="note">
+`SobolSeq::next` は初回呼び出し（`index == 0`）で原点 `[0.0, ..., 0.0]` を返しますが、`SobolSeq::take` は `index == 0` の場合に原点を自動スキップします。
+</Aside>
+
+```moonbit
+let seq = @random.SobolSeq::new(3)
+```
+
+#### `SobolSeq::next`
+
+```moonbit
+pub fn SobolSeq::next(self : SobolSeq) -> Array[Double]
+```
+
+Sobol 列を Gray コード順に 1 ステップ進め、$[0, 1)^{\text{dim}}$ 上の次の点を返します。初回呼び出しは原点を返します。
+
+```moonbit
+let origin = seq.next()
+let first_nonzero = seq.next()
+```
+
+#### `SobolSeq::take`
+
+```moonbit
+pub fn SobolSeq::take(self : SobolSeq, n : Int) -> Array[Array[Double]]
+```
+
+$[0, 1)^{\text{dim}}$ 上の Sobol 点を連続して `n` 個生成します。`self.index == 0` の状態で呼び出した場合は原点を自動的にスキップします。
+
+```moonbit
+let seq = @random.SobolSeq::new(2)
+let pts = seq.take(128)
+```

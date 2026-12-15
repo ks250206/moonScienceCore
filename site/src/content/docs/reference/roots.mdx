@@ -1,53 +1,621 @@
 ---
-title: roots — Bisect, Brentq, Newton, Broyden
-description: API reference for ks250206/moonScienceCore/roots covering scalar bracketing (bisect, brentq), derivative-based/secant solvers (newton, secant), and multivariate nonlinear systems (newton_system, broyden).
+title: roots — Scalar, Multivariate, Polynomial, Chebyshev & SCF Mixing
+description: Complete API reference for ks250206/moonScienceCore/roots covering Bisection, Brent's method (brentq), Newton-Raphson, Secant, damped multivariate Newton, Good Broyden quasi-Newton, polynomial algebra/fitting/Aberth-Ehrlich complex roots, Chebyshev O(N log N) approximation, Anderson/Pulay DIIS mixing, Johnson modified Broyden mixing, and Kerker preconditioning.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/roots`
 
-The `roots` package solves 1D scalar equations $f(x) = 0$ and multivariate nonlinear systems $F(x) = 0$ in $\mathbb{R}^n$, returning structured convergence diagnostics (`RootResult`, `MultiRootResult`).
+The `roots` package provides scalar and multivariate nonlinear equation solvers, complete real-coefficient polynomial algebra and complex root finding, Chebyshev spectral approximation, and fixed-point mixing accelerators widely used in Self-Consistent Field (SCF) electronic structure cycles and nonlinear PDEs. All algorithms are implemented in pure MoonBit with zero external dependencies.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Mathematical & Algorithmic Overview
+
+- **1D Root Finding:** `bisect` guarantees convergence on a sign-changing bracket `[a, b]`; `brentq` combines inverse quadratic interpolation, secant steps, and bisection for guaranteed superlinear convergence; `newton` uses optional analytic derivatives or `@numeric.central_diff`; `secant` avoids derivative evaluations altogether.
+- **Multivariate Systems $F(x) = 0$:** `newton_system` solves $J(x_k) \Delta x_k = -F(x_k)$ (falling back to `@linalg.lstsq` if $J$ is singular) with Armijo backtracking line search on $\|F(x)\|_2$. `broyden` applies rank-1 Sherman–Morrison updates directly to $B_k^{-1} \approx J(x_k)^{-1}$ with automatic numerical Jacobian refresh on breakdown.
+- **Polynomials & Aberth–Ehrlich Roots:** Polynomials use ascending-power convention `[c0, c1, ..., cd]` representing $p(x) = \sum_{k=0}^d c_k x^k$. `poly_roots` handles $d \le 2$ analytically, seeds $d \ge 3$ on Bini's (1996) upper convex hull (Newton polygon) radii, and polishes all roots simultaneously via cubic-convergence Aberth–Ehrlich iterations with $1/z$ polynomial reversal for $|z| > 1$ (and companion-matrix `@linalg.eig_values` fallback).
+- **Chebyshev Approximation:** `chebyshev_fit` samples at Chebyshev nodes of the first kind and computes coefficients via angle-addition recurrence ($n \le 16$) or $O(N \log N)$ DCT-II (`@fft.dct`, $n > 16$). `chebyshev_eval` evaluates $\sum c_k T_k(u)$ via Clenshaw's recurrence.
+- **SCF Fixed-Point Mixing ($x = g(x)$):**
+  - `AndersonMixer` / `anderson_mixing`: Pulay DIIS / Anderson Type-II acceleration solving the Tikhonov-regularized normal equations $(\Delta R^T \Delta R + \text{reg}\cdot s I)\gamma = \Delta R^T r_k$ over a rolling window of depth $m$.
+  - `BroydenMixer` / `broyden_mixing`: Johnson's (1988) modified Broyden's second method (standard in VASP / Quantum ESPRESSO) with metric weight $w_0$.
+  - `kerker_precondition`: Reciprocal-space metallic charge-sloshing damper
+    $$
+    \tilde{r}(\mathbf{G}) = \frac{\alpha |\mathbf{G}|^2}{|\mathbf{G}|^2 + q_0^2}\, r(\mathbf{G})
+    $$
+    setting the $\mathbf{G} = \mathbf{0}$ ($|\mathbf{G}|^2 \le 0$) component to zero.
 
 ## Quick Start
 
 ```moonbit
-fn roots_example() -> Unit raise @numeric.NumericError {
-  let r = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
-  let sys = @roots.newton_system(
-    fn(v) { [v[0] * v[0] + v[1] * v[1] - 4.0, v[0] * v[1] - 1.0] },
-    [2.0, 0.5],
+fn roots_demo() -> Unit raise @numeric.NumericError {
+  // 1. Scalar root via Brent's method: cos(x) - x = 0
+  let r1 = @roots.brentq(fn(x) { @math.cos(x) - x }, 0.0, 1.0)
+
+  // 2. Multivariate system: x^2 + y^2 - 1 = 0, x - y = 0
+  let r2 = @roots.newton_system(
+    fn(v) { [v[0] * v[0] + v[1] * v[1] - 1.0, v[0] - v[1]] },
+    [0.5, 0.8],
   )
-  println("Dottie root = \{r.root}, system residual = \{sys.residual_norm}")
+
+  // 3. All complex roots of p(x) = x^3 - 1 = [-1, 0, 0, 1]
+  let z_roots = @roots.poly_roots([-1.0, 0.0, 0.0, 1.0])
+
+  // 4. Anderson / Pulay DIIS fixed-point mixing: x = 0.5 * cos(x)
+  let mix = @roots.anderson_mixing(
+    fn(v) { [0.5 * @math.cos(v[0])] },
+    [0.0],
+    m=5,
+    beta=0.6,
+  )
+
+  println("brentq=\{r1.root}, sys=\{r2.x}, n_poly=\{z_roots.length()}, mix=\{mix.x[0]}")
 }
 ```
 
-## Functions Reference
+---
 
-| Function | Method |
-| --- | --- |
-| `bisect(f, a, b, tol?, max_iter?)` | Guaranteed bracketing bisection on $[a, b]$. |
-| `brentq(f, a, b, tol?, max_iter?)` | Brent's inverse quadratic / secant / bisection hybrid (recommended 1D default). |
-| `newton(f, x0, df?, tol?, max_iter?)` | Newton–Raphson with optional analytic derivative `df`. |
-| `secant(f, x0, x1, tol?, max_iter?)` | Derivative-free 1D secant iteration. |
-| `newton_system(f, x0, jac?, tol?, max_iter?)` | Multivariate damped Newton with Armijo merit backtracking. |
-| `broyden(f, x0, tol?, max_iter?)` | Good Broyden Sherman–Morrison quasi-Newton solver for $F(x) = 0$. |
+## Constants & Errors
+
+This package defines no package-level constants or custom error types. Fallible functions raise `@numeric.NumericError`:
+
+| Variant | Trigger Condition in `roots` |
+| :--- | :--- |
+| `@numeric.InvalidInput(String)` | Same-sign bracket endpoints (`f(a) * f(b) > 0`) in `bisect` / `brentq`, empty `x0` in `newton_system` / `broyden`, `order < 0` in `poly_deriv`, division by zero polynomial in `poly_div`, `degree < 0` in `poly_fit`, `n <= 0` or `a >= b` in `chebyshev_fit` / `chebyshev_eval`. |
+| `@numeric.InvalidDimension(String)` | Empty or mismatched `x` and `y` lengths in `poly_fit`, or incompatible Jacobian/residual dimensions in `newton_system` / `broyden`. |
+| `@numeric.NonConvergence(String)` | Companion-matrix fallback `@linalg.eig_values` fails to converge in `poly_roots`. |
 
 ---
 
-## Polynomial Algebra, All Complex Roots & Chebyshev Approximation (`v0.2.0`)
+## Complete Types Reference
 
-Coefficients follow ascending order `[c0, c1, ..., cd]` ($p(x) = \sum_{k=0}^d c_k x^k$).
+### `RootResult`
 
-| Function | Description |
-| --- | --- |
-| `poly_eval`, `poly_eval_complex` | Horner evaluation for real and complex arguments |
-| `poly_deriv(c, order?)`, `poly_integ(c, c0?)` | Symbolic differentiation and antiderivative |
-| `poly_add`, `poly_mul`, `poly_div` | Polynomial arithmetic and Euclidean division `(quotient, remainder)` |
-| `poly_fit(x, y, degree)` | Shifted & scaled Vandermonde least-squares polynomial fit |
-| `poly_roots(coeffs)` | All complex roots via companion eigenvalues + Aberth–Ehrlich cubic polishing |
-| `chebyshev_fit(f, n, a?, b?)`, `chebyshev_eval(c, x, a?, b?)` | Chebyshev nodal projection and Clenshaw evaluation on $[a, b]$ |
+Result returned by 1D scalar root finders (`bisect`, `brentq`, `newton`, `secant`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct RootResult {
+  root : Double
+  fval : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `root` | `Double` | Best root approximation $x^*$ found. |
+| `fval` | `Double` | Residual value $f(x^*)$. |
+| `n_iter` | `Int` | Number of iterations performed. |
+| `converged` | `Bool` | `true` if the convergence tolerance was satisfied. |
+
+### `MultiRootResult`
+
+Result returned by multivariate nonlinear system solvers (`newton_system`, `broyden`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MultiRootResult {
+  x : Array[Double]
+  fval : Array[Double]
+  residual_norm : Double
+  n_iter : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Solution vector $x^* \in \mathbb{R}^n$. |
+| `fval` | `Array[Double]` | Residual vector $F(x^*)$. |
+| `residual_norm` | `Double` | Euclidean norm $\|F(x^*)\|_2$. |
+| `n_iter` | `Int` | Number of solver iterations performed. |
+| `converged` | `Bool` | `true` if `residual_norm <= tol`. |
+
+### `MixingResult`
+
+Result returned by fixed-point mixing drivers (`anderson_mixing`, `broyden_mixing`).
+
+```moonbit
+#derive(@debug.Debug)
+pub struct MixingResult {
+  x : Array[Double]
+  residual_norm : Double
+  iterations : Int
+  converged : Bool
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `x` | `Array[Double]` | Final iterate (`g(x)` upon convergence). |
+| `residual_norm` | `Double` | Final Euclidean fixed-point residual $\|g(x) - x\|_2$. |
+| `iterations` | `Int` | Number of fixed-point evaluations executed. |
+| `converged` | `Bool` | `true` if `residual_norm <= tol`. |
+
+### `AndersonMixer`
+
+Stateful Anderson Type-II (Pulay DIIS) accelerator for step-by-step integration inside custom SCF loops.
+
+```moonbit
+pub struct AndersonMixer {
+  m : Int
+  beta : Double
+  reg : Double
+  // private fields: rolling input and residual history
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `m` | `Int` | Maximum rolling history depth ($\ge 0$; `0` reduces to simple linear mixing). |
+| `beta` | `Double` | Linear mixing damping parameter $\beta$. |
+| `reg` | `Double` | Relative Tikhonov diagonal regularization factor ($\ge 0$) applied to the Gram matrix $\Delta R^T \Delta R$. |
+
+### `BroydenMixer`
+
+Stateful Johnson (1988) modified Broyden's second-method mixer for custom SCF loops.
+
+```moonbit
+pub struct BroydenMixer {
+  beta : Double
+  w0 : Double
+  max_history : Int
+  // private fields: previous iterate/residual and normalized secant vectors
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `beta` | `Double` | Linear mixing weight $\beta$. |
+| `w0` | `Double` | Johnson metric regularization weight $w_0$ (adds $w_0^2 I$ to the secant overlap matrix). |
+| `max_history` | `Int` | Maximum number of stored secant update pairs ($\ge 0$). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Scalar Root Finding
+
+#### `bisect`
+
+```moonbit
+pub fn bisect(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 200,
+) -> RootResult raise @numeric.NumericError
+```
+
+Guaranteed bracketing bisection method on `[a_in, b_in]` requiring $f(a_{\text{in}}) f(b_{\text{in}}) \le 0$. Terminates when `|f(mid)| <= tol` or half-bracket width `0.5 * |b - a| <= tol`. Raises `@numeric.InvalidInput` if both endpoints have the same strict sign.
+
+```moonbit
+let res = @roots.bisect(fn(x) { x * x - 2.0 }, 1.0, 2.0, tol=1.0e-12)
+```
+
+#### `brentq`
+
+```moonbit
+pub fn brentq(
+  f : (Double) -> Double,
+  a_in : Double,
+  b_in : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 200,
+) -> RootResult raise @numeric.NumericError
+```
+
+Brent's method combining inverse quadratic interpolation, secant steps, and bisection fallback on a sign-changing bracket `[a_in, b_in]`. Raises `@numeric.InvalidInput` if $f(a_{\text{in}}) f(b_{\text{in}}) > 0$.
+
+```moonbit
+let res = @roots.brentq(fn(x) { @math.exp(x) - 3.0 }, 0.0, 2.0)
+```
+
+#### `newton`
+
+```moonbit
+pub fn newton(
+  f : (Double) -> Double,
+  x0 : Double,
+  df? : (Double) -> Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 100,
+) -> RootResult
+```
+
+Newton–Raphson 1D root finder starting at `x0`. Uses analytic derivative `df` if provided, or `@numeric.central_diff(f, x)` otherwise. Stops early with `converged = false` if $|f'(x)| \le 10^{-30}$.
+
+```moonbit
+let res = @roots.newton(fn(x) { x * x - 2.0 }, 1.5, df=fn(x) { 2.0 * x })
+```
+
+#### `secant`
+
+```moonbit
+pub fn secant(
+  f : (Double) -> Double,
+  x0 : Double,
+  x1 : Double,
+  tol? : Double = 1.0e-12,
+  max_iter? : Int = 100,
+) -> RootResult
+```
+
+Derivative-free secant method initialized with two distinct guesses `x0` and `x1`. Stops with `converged = false` if $|f(b) - f(a)| \le 10^{-30}$.
+
+```moonbit
+let res = @roots.secant(fn(x) { x * x * x - 2.0 }, 1.0, 1.5)
+```
+
+---
+
+### Multivariate Nonlinear Systems
+
+#### `newton_system`
+
+```moonbit
+pub fn newton_system(
+  f : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  jac? : (Array[Double]) -> @matrix.Matrix,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 100,
+) -> MultiRootResult raise @numeric.NumericError
+```
+
+Damped multivariate Newton solver for $F(x) = 0$ in $\mathbb{R}^n$ with Armijo backtracking line search on $\|F(x)\|_2$. Uses optional analytic Jacobian `jac` or falls back to `@numeric.numerical_jacobian`; falls back to `@linalg.lstsq` if $J(x)$ is singular. Raises `@numeric.InvalidInput` if `x0` is empty.
+
+```moonbit
+let res = @roots.newton_system(
+  fn(v) { [v[0] * v[0] + v[1] - 3.0, v[0] - v[1] * v[1] + 1.0] },
+  [1.0, 1.0],
+)
+```
+
+#### `broyden`
+
+```moonbit
+pub fn broyden(
+  f : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MultiRootResult raise @numeric.NumericError
+```
+
+Good Broyden quasi-Newton solver for $F(x) = 0$. Initializes $B_0^{-1} = J(x_0)^{-1}$ (via `@linalg.inv` with `@linalg.pinv` fallback) and maintains $B_k^{-1}$ via Sherman–Morrison rank-1 updates, refreshing via numerical Jacobian if the denominator approaches zero. Raises `@numeric.InvalidInput` if `x0` is empty.
+
+```moonbit
+let res = @roots.broyden(
+  fn(v) { [v[0] + v[1] - 3.0, v[0] * v[1] - 2.0] },
+  [0.5, 2.5],
+)
+```
+
+---
+
+### Polynomial Algebra, Fitting & Roots
+
+<Aside type="note">
+All polynomial functions use **ascending power order** `[c0, c1, ..., cd]` representing $p(x) = c_0 + c_1 x + \dots + c_d x^d$.
+</Aside>
+
+#### `poly_eval`
+
+```moonbit
+pub fn poly_eval(coeffs : Array[Double], x : Double) -> Double
+```
+
+Evaluates $p(x) = \sum_{k=0}^d c_k x^k$ at real `x` via Horner's method (returns `0.0` for empty `coeffs`).
+
+```moonbit
+let y = @roots.poly_eval([1.0, 2.0, 3.0], 2.0) // 1 + 4 + 12 = 17.0
+```
+
+#### `poly_eval_complex`
+
+```moonbit
+pub fn poly_eval_complex(
+  coeffs : Array[Double],
+  z : @complex.Complex,
+) -> @complex.Complex
+```
+
+Evaluates real-coefficient polynomial $p(z)$ at complex argument `z` via Horner's method.
+
+```moonbit
+let val = @roots.poly_eval_complex([1.0, 0.0, 1.0], @complex.Complex::new(0.0, 1.0)) // 0 + 0i
+```
+
+#### `poly_deriv`
+
+```moonbit
+pub fn poly_deriv(
+  coeffs : Array[Double],
+  order? : Int = 1,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Computes the `order`-th derivative (default `1`) of polynomial `coeffs` with trailing zeros trimmed. Raises `@numeric.InvalidInput` if `order < 0`.
+
+```moonbit
+let dp = @roots.poly_deriv([5.0, 3.0, 2.0, 1.0], order=2) // [4.0, 6.0]
+```
+
+#### `poly_integ`
+
+```moonbit
+pub fn poly_integ(coeffs : Array[Double], c0? : Double = 0.0) -> Array[Double]
+```
+
+Computes the antiderivative $\int p(x)\,dx$ with constant of integration `c0` (default `0.0`).
+
+```moonbit
+let ip = @roots.poly_integ([1.0, 2.0, 3.0], c0=5.0) // [5.0, 1.0, 1.0, 1.0]
+```
+
+#### `poly_add`
+
+```moonbit
+pub fn poly_add(p : Array[Double], q : Array[Double]) -> Array[Double]
+```
+
+Returns polynomial sum $p(x) + q(x)$ with trailing zeros trimmed.
+
+```moonbit
+let s = @roots.poly_add([1.0, 2.0], [3.0, 4.0, 5.0]) // [4.0, 6.0, 5.0]
+```
+
+#### `poly_mul`
+
+```moonbit
+pub fn poly_mul(p : Array[Double], q : Array[Double]) -> Array[Double]
+```
+
+Returns polynomial product $p(x) \cdot q(x)$ with trailing zeros trimmed.
+
+```moonbit
+let prod = @roots.poly_mul([-1.0, 1.0], [1.0, 1.0]) // [-1.0, 0.0, 1.0]
+```
+
+#### `poly_div`
+
+```moonbit
+pub fn poly_div(
+  p : Array[Double],
+  divisor : Array[Double],
+) -> (Array[Double], Array[Double]) raise @numeric.NumericError
+```
+
+Euclidean polynomial division returning `(quotient, remainder)` satisfying $p = q \cdot \text{divisor} + r$ with $\deg(r) < \deg(\text{divisor})$. Raises `@numeric.InvalidInput` on division by the zero polynomial.
+
+```moonbit
+let (q, r) = @roots.poly_div([-1.0, 0.0, 1.0], [-1.0, 1.0]) // ([1.0, 1.0], [0.0])
+```
+
+#### `poly_fit`
+
+```moonbit
+pub fn poly_fit(
+  x : Array[Double],
+  y : Array[Double],
+  degree : Int,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Least-squares polynomial regression of degree `degree` fitting `(x, y)`. Centers and scales `x` onto `[-1, 1]` before solving the Vandermonde system via `@linalg.lstsq` for superior conditioning, then converts back to ascending monomial coefficients `[c0..cd]` of length `degree + 1`. Raises `@numeric.InvalidDimension` if `x` and `y` are empty or mismatched, or `@numeric.InvalidInput` if `degree < 0`.
+
+```moonbit
+let coeffs = @roots.poly_fit([0.0, 1.0, 2.0, 3.0], [1.0, 3.0, 7.0, 13.0], 2) // ~ [1.0, 1.0, 1.0]
+```
+
+#### `poly_roots`
+
+```moonbit
+pub fn poly_roots(
+  coeffs : Array[Double],
+) -> Array[@complex.Complex] raise @numeric.NumericError
+```
+
+Computes all complex roots of real polynomial `coeffs`. Strips zero roots first, solves linear and quadratic cases analytically, and for $d \ge 3$ uses Bini Newton-polygon initial circles polished with cubic-convergence Aberth–Ehrlich iterations (with $1/z$ reversal for $|z| > 1$ and companion-matrix `@linalg.eig_values` fallback). Small imaginary residuals ($< 10^{-13} \max(1, |\operatorname{Re} z|)$) are snapped to `0.0`.
+
+```moonbit
+let zs = @roots.poly_roots([2.0, -3.0, 1.0]) // [1 + 0i, 2 + 0i]
+```
+
+---
+
+### Chebyshev Spectral Approximation
+
+#### `chebyshev_fit`
+
+```moonbit
+pub fn chebyshev_fit(
+  f : (Double) -> Double,
+  n : Int,
+  a? : Double = -1.0,
+  b? : Double = 1.0,
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Fits the `n`-term Chebyshev expansion $\sum_{k=0}^{n-1} c_k T_k(u)$ on `[a, b]` ($u = \frac{2x - (a+b)}{b-a}$, defaults `a = -1.0`, `b = 1.0`) by sampling `f` at the `n` Chebyshev nodes of the first kind. Uses $O(N \log N)$ DCT-II (`@fft.dct`) for $n > 16$. Raises `@numeric.InvalidInput` if `n <= 0` or `a >= b`.
+
+```moonbit
+let c = @roots.chebyshev_fit(fn(x) { @math.exp(x) }, 20, a=0.0, b=2.0)
+```
+
+#### `chebyshev_eval`
+
+```moonbit
+pub fn chebyshev_eval(
+  coeffs : Array[Double],
+  x : Double,
+  a? : Double = -1.0,
+  b? : Double = 1.0,
+) -> Double raise @numeric.NumericError
+```
+
+Evaluates the Chebyshev series `coeffs` at `x` on `[a, b]` (defaults `-1.0`, `1.0`) via Clenshaw's recurrence. Raises `@numeric.InvalidInput` if `a >= b`.
+
+```moonbit
+let approx = @roots.chebyshev_eval(c, 1.25, a=0.0, b=2.0)
+```
+
+---
+
+### Fixed-Point SCF Mixing & Kerker Preconditioning
+
+#### `AndersonMixer::new`
+
+```moonbit
+pub fn AndersonMixer::new(
+  m? : Int = 6,
+  beta? : Double = 0.5,
+  reg? : Double = 1.0e-12,
+) -> AndersonMixer raise @numeric.NumericError
+```
+
+Creates a stateful Anderson Type-II / Pulay DIIS mixer with history depth `m` (default `6`, clamped to `>= 0`), linear mixing factor `beta` (default `0.5`), and relative Tikhonov regularization `reg` (default `1.0e-12`, clamped to `>= 0.0`).
+
+```moonbit
+let mixer = @roots.AndersonMixer::new(m=8, beta=0.4, reg=1.0e-10)
+```
+
+#### `AndersonMixer::reset`
+
+```moonbit
+pub fn AndersonMixer::reset(self : AndersonMixer) -> Unit
+```
+
+Clears all stored input and residual history vectors.
+
+```moonbit
+mixer.reset()
+```
+
+#### `AndersonMixer::step`
+
+```moonbit
+pub fn AndersonMixer::step(
+  self : AndersonMixer,
+  x_in : Array[Double],
+  f_out : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Advances one Anderson/DIIS step given current trial vector `x_in` and fixed-point evaluation `f_out = g(x_in)`. Forms residual $r = f_{\text{out}} - x_{\text{in}}$, solves the regularized least-squares projection over the history window, appends `(x_in, r)` to the rolling buffer, and returns the accelerated next iterate (falling back gracefully to linear mixing $x_{\text{in}} + \beta r$ on the first step or singular Gram matrix).
+
+```moonbit
+let x_next = mixer.step(x_curr, g(x_curr))
+```
+
+#### `anderson_mixing`
+
+```moonbit
+pub fn anderson_mixing(
+  g : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  m? : Int = 6,
+  beta? : Double = 0.5,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MixingResult raise @numeric.NumericError
+```
+
+Driver solving $x = g(x)$ from `x0` using `AndersonMixer(m~, beta~)` until $\|g(x) - x\|_2 \le \text{tol}$ or `max_iter` iterations elapse.
+
+```moonbit
+let res = @roots.anderson_mixing(g, x0, m=6, beta=0.5, tol=1.0e-10, max_iter=100)
+```
+
+#### `BroydenMixer::new`
+
+```moonbit
+pub fn BroydenMixer::new(
+  beta? : Double = 0.5,
+  w0? : Double = 0.01,
+  max_history? : Int = 8,
+) -> BroydenMixer raise @numeric.NumericError
+```
+
+Creates a stateful Johnson (1988) modified Broyden's second-method mixer with linear weight `beta` (default `0.5`), metric weight `w0` (default `0.01`), and maximum history `max_history` (default `8`, clamped to `>= 0`).
+
+```moonbit
+let bmix = @roots.BroydenMixer::new(beta=0.4, w0=0.01, max_history=10)
+```
+
+#### `BroydenMixer::reset`
+
+```moonbit
+pub fn BroydenMixer::reset(self : BroydenMixer) -> Unit
+```
+
+Clears all previous iterate/residual state and stored secant pairs.
+
+```moonbit
+bmix.reset()
+```
+
+#### `BroydenMixer::step`
+
+```moonbit
+pub fn BroydenMixer::step(
+  self : BroydenMixer,
+  x_in : Array[Double],
+  f_out : Array[Double],
+) -> Array[Double] raise @numeric.NumericError
+```
+
+Advances one modified Broyden step given `x_in` and `f_out = g(x_in)`, updating the normalized secant history and returning the accelerated next trial vector.
+
+```moonbit
+let x_next = bmix.step(x_curr, g(x_curr))
+```
+
+#### `broyden_mixing`
+
+```moonbit
+pub fn broyden_mixing(
+  g : (Array[Double]) -> Array[Double],
+  x0 : Array[Double],
+  beta? : Double = 0.5,
+  w0? : Double = 0.01,
+  max_history? : Int = 8,
+  tol? : Double = 1.0e-10,
+  max_iter? : Int = 200,
+) -> MixingResult raise @numeric.NumericError
+```
+
+Driver solving $x = g(x)$ from `x0` using `BroydenMixer(beta~, w0~, max_history~)` until $\|g(x) - x\|_2 \le \text{tol}$ or `max_iter` iterations elapse.
+
+```moonbit
+let res = @roots.broyden_mixing(g, x0, beta=0.5, w0=0.01, max_history=8)
+```
+
+#### `kerker_precondition`
+
+```moonbit
+pub fn kerker_precondition(
+  residual_g : Array[@complex.Complex],
+  g2 : Array[Double],
+  q0? : Double = 1.5,
+  alpha? : Double = 0.8,
+) -> Array[@complex.Complex]
+```
+
+Applies the Kerker reciprocal-space density-mixing preconditioner to Fourier residual `residual_g` given squared reciprocal-lattice norms `g2` ($|\mathbf{G}|^2$): scales each component by $\frac{\alpha |\mathbf{G}|^2}{|\mathbf{G}|^2 + q_0^2}$ (defaults `q0 = 1.5`, `alpha = 0.8`), setting indices with `g2[k] <= 0.0` (or beyond `g2.length()`) to `0 + 0i`.
+
+```moonbit
+let pre = @roots.kerker_precondition(res_g, g_sq, q0=1.5, alpha=0.8)
+```

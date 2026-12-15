@@ -1,44 +1,410 @@
 ---
-title: graph — Shortest Paths, SCC, MST & Linear Sum Assignment
-description: API reference for ks250206/moonScienceCore/graph covering weighted directed/undirected graphs, Dijkstra, A*, connected components, Tarjan SCC, Kahn topological sort, Kruskal MST, and exact O(N^3) rectangular Jonker-Volgenant / Hungarian linear sum assignment.
+title: graph — Shortest Paths, Connectivity, MST & Linear Sum Assignment
+description: Complete language-reference API documentation for ks250206/moonScienceCore/graph covering directed and undirected weighted graphs, binary-heap Dijkstra and A*, connected components, iterative Tarjan SCC, Kahn topological sort, Kruskal MST, and Jonker-Volgenant / Hungarian rectangular linear sum assignment.
 ---
+
+import { Aside } from '@astrojs/starlight/components';
 
 **Package:** `ks250206/moonScienceCore/graph`
 
-The `graph` package provides pure MoonBit weighted graph algorithms and exact bipartite matching for molecular topology, crystal bond networks, percolation analysis, reaction networks, and atom-to-site matching.
+The `graph` package implements weighted directed and undirected graph structures alongside core combinatorial optimization and network analysis algorithms tailored for scientific computing — including molecular topology, crystal bond networks, percolation analysis, reaction pathways, atom-to-site matching, and particle tracking. It provides an adjacency-list `Graph`, binary-heap `dijkstra` and `astar` shortest-path solvers, undirected/weakly `connected_components`, stack-overflow-safe iterative Tarjan `strongly_connected_components`, Kahn `topological_sort`, Kruskal `minimum_spanning_tree`, and an exact $\mathcal{O}(n^3)$ rectangular `linear_sum_assignment` solver matching `scipy.optimize.linear_sum_assignment`.
 
 ## Target & OS Support
 
 | Target | Status | Notes |
-| --- | --- | --- |
-| `wasm-gc` / `wasm` / `js` / `native` | ✅ Supported | Pure MoonBit |
+| :--- | :---: | :--- |
+| `wasm-gc` | ✅ Supported | Browser / Node.js / Wasmtime (pure MoonBit, no C FFI) |
+| `wasm` (linear) | ✅ Supported | All linear-memory WebAssembly runtimes |
+| `js` | ✅ Supported | Browser / Node.js / Deno / Bun |
+| `native` | ✅ Supported | **Linux (x86_64 / arm64)**, **macOS (Apple Silicon / Intel)**, **Windows (x86_64)** |
+
+## Algorithmic Complexity & Notes
+
+| Algorithm | Complexity | Implementation Notes |
+| :--- | :--- | :--- |
+| `dijkstra` / `astar` | $\mathcal{O}((V + E) \log V)$ | Custom parallel `FixedArray` binary min-heap with hole-sifting (minimal boxing overhead). Requires non-negative edge weights. |
+| `connected_components` | $\mathcal{O}(V + E)$ | Iterative DFS; traverses `g.adj` directly without copying for undirected graphs and computes weakly connected components for directed graphs. |
+| `strongly_connected_components` | $\mathcal{O}(V + E)$ | Explicit-stack iterative Tarjan algorithm (stack-overflow-safe on deep graphs). |
+| `topological_sort` | $\mathcal{O}(V + E)$ | Kahn's in-degree queue algorithm; raises `@numeric.InvalidInput` on directed cycles. |
+| `minimum_spanning_tree` | $\mathcal{O}(E \log E)$ | Kruskal's algorithm with path-compressed union-by-rank Disjoint Set Union (returns a spanning forest if the graph is disconnected). |
+| `linear_sum_assignment` | $\mathcal{O}(\min(r, c)^2 \max(r, c))$ | Jonker–Volgenant (1987) column reduction + reduction transfer + 2-pass augmenting row reduction for square matrices, followed by shortest augmenting path with hoisted workspaces; automatic transpose for tall rectangular matrices ($r > c$). |
 
 ## Quick Start
 
 ```moonbit
-fn graph_example() -> Unit raise @numeric.NumericError {
-  // Shortest paths via Dijkstra
-  let g = @graph.Graph::new(4, directed=true)
-  g.add_edge(0, 1, weight=2.0)
-  g.add_edge(1, 2, weight=1.5)
+fn graph_quick_start() -> Unit raise @numeric.NumericError {
+  // 1. Weighted undirected graph: Dijkstra shortest path & Kruskal MST
+  let g = @graph.Graph::new(4, directed=false)
+  g.add_edge(0, 1, weight=1.5)
+  g.add_edge(1, 2, weight=2.0)
   g.add_edge(0, 2, weight=5.0)
   g.add_edge(2, 3, weight=1.0)
   let sp = @graph.dijkstra(g, 0)
-  println("dist(0->3) = \{sp.distances[3]}, path = \{sp.reconstruct_path(3)}")
+  let path = sp.reconstruct_path(3) // Some([0, 1, 2, 3])
+  let (mst_w, mst_edges) = @graph.minimum_spanning_tree(g)
 
-  // Rectangular Linear Sum Assignment (SciPy-compatible)
-  let cost = @matrix.Matrix::from_rows([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0], [3.0, 2.0, 2.0]])
-  let matched = @graph.linear_sum_assignment(cost)
-  println("min cost = \{matched.total_cost}, cols = \{matched.col_ind}")
+  // 2. Optimal bipartite matching (rectangular cost matrix)
+  let cost = @matrix.Matrix::from_2d([
+    [4.0, 1.0, 3.0],
+    [2.0, 0.0, 5.0],
+    [3.0, 2.0, 2.0],
+  ])
+  let assign = @graph.linear_sum_assignment(cost)
+
+  println(
+    "path = \{path}, mst_w = \{mst_w}, mst_n = \{mst_edges.length()}, assign_cost = \{assign.total_cost}",
+  )
 }
 ```
 
-## Reference
+---
 
-| Category | Functions / Types |
-| --- | --- |
-| **Graph Structure** | `Graph::new(n_nodes, directed?)`, `Graph::add_edge(u, v, weight?)`, `Edge`, `WeightedEdge` |
-| **Shortest Paths** | `dijkstra(g, source)` (`ShortestPathResult::reconstruct_path`), `astar(g, source, goal, heuristic)` |
-| **Connectivity & Order** | `connected_components(g)`, `strongly_connected_components(g)` (Tarjan), `topological_sort(g)` (Kahn) |
-| **Spanning Tree** | `minimum_spanning_tree(g)` (Kruskal + Union-Find) |
-| **Bipartite Matching** | `linear_sum_assignment(cost, maximize?) -> AssignmentResult` (exact $O(N^3)$ Jonker–Volgenant / Hungarian) |
+## Constants & Errors
+
+This package defines no package-local constants or custom error types. Fallible functions raise `@numeric.NumericError`.
+
+### `@numeric.NumericError`
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) suberror NumericError {
+  InvalidDimension(String)
+  SingularMatrix(String)
+  NotPositiveDefinite(String)
+  NonConvergence(String)
+  InvalidInput(String)
+  NumericalInstability(String)
+  BoundsError(String)
+  OutOfRange(String)
+}
+```
+
+| Variant | When Raised in `graph` |
+| :--- | :--- |
+| `InvalidInput(String)` | Negative `n_nodes` in `Graph::new`, negative edge weight encountered during `dijkstra` or `astar`, directed cycle detected in `topological_sort`, or `NaN`/`Inf` entry in `linear_sum_assignment`. |
+| `OutOfRange(String)` | Node index `u`, `v`, `source`, or `goal` outside `0 ..< n_nodes` in `Graph::add_edge`, `dijkstra`, or `astar`. |
+
+---
+
+## Complete Types Reference
+
+### `Edge`
+
+A weighted outgoing edge `(to, weight)` stored in a node's adjacency list.
+
+```moonbit
+#derive(Debug)
+pub struct Edge {
+  to : Int
+  weight : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `to` | `Int` | 0-based destination vertex index. |
+| `weight` | `Double` | Edge weight (cost or distance). |
+
+### `WeightedEdge`
+
+An edge triple `(u, v, weight)` used in edge-list outputs such as `minimum_spanning_tree`.
+
+```moonbit
+#derive(Debug)
+pub struct WeightedEdge {
+  u : Int
+  v : Int
+  weight : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `u` | `Int` | 0-based first endpoint (source). |
+| `v` | `Int` | 0-based second endpoint (target). |
+| `weight` | `Double` | Edge weight. |
+
+### `Graph`
+
+Adjacency-list representation of a directed or undirected weighted graph with vertices `0 ..< n_nodes`.
+
+```moonbit
+#derive(Debug)
+pub struct Graph {
+  n_nodes : Int
+  directed : Bool
+  adj : Array[Array[Edge]]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `n_nodes` | `Int` | Number of vertices in the graph ($\ge 0$). |
+| `directed` | `Bool` | `true` for a directed graph; `false` for an undirected graph (where `add_edge(u, v)` adds both `u -> v` and `v -> u` for `u != v`). |
+| `adj` | `Array[Array[Edge]]` | Outgoing adjacency list `adj[u]` for each vertex `u`. |
+
+### `ShortestPathResult`
+
+Single-source shortest-path tree returned by `dijkstra`.
+
+```moonbit
+#derive(Debug)
+pub struct ShortestPathResult {
+  distances : Array[Double]
+  predecessors : Array[Int]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `distances` | `Array[Double]` | Shortest distance from `source` to each vertex `v` (`+Inf` if unreachable; `0.0` for `source`). |
+| `predecessors` | `Array[Int]` | Predecessor vertex index along a shortest path to `v`, or `-1` for `source` and unreachable vertices. |
+
+### `AssignmentResult`
+
+Optimal bipartite matching returned by `linear_sum_assignment`.
+
+```moonbit
+#derive(Debug)
+pub struct AssignmentResult {
+  row_ind : Array[Int]
+  col_ind : Array[Int]
+  total_cost : Double
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `row_ind` | `Array[Int]` | 0-based matched row indices (sorted ascending), of length $k = \min(n_r, n_c)$. |
+| `col_ind` | `Array[Int]` | 0-based matched column indices paired with `row_ind[i]`. |
+| `total_cost` | `Double` | Optimal objective sum $\sum_{i=0}^{k-1} C[\text{row\_ind}[i], \text{col\_ind}[i]]$ (using original unsigned entries of `cost`, even when `maximize=true`). |
+
+---
+
+## Complete Functions & Methods Reference
+
+### Graph Construction & Path Reconstruction
+
+#### `Graph::new`
+
+```moonbit
+pub fn Graph::new(
+  n_nodes : Int,
+  directed? : Bool = false,
+) -> Graph raise @numeric.NumericError
+```
+
+Creates an empty graph with `n_nodes` vertices (`0 ..< n_nodes`) and no edges.
+
+- **Parameters:**
+  - `n_nodes`: Number of vertices (`>= 0`).
+  - `directed` *(default `false`)*: `true` for a directed graph, `false` for undirected.
+- **Returns:** New `Graph`.
+- **Raises:** `@numeric.InvalidInput` if `n_nodes < 0`.
+
+```moonbit
+let dag = @graph.Graph::new(5, directed=true)
+```
+
+#### `Graph::add_edge`
+
+```moonbit
+pub fn Graph::add_edge(
+  self : Graph,
+  u : Int,
+  v : Int,
+  weight? : Double = 1.0,
+) -> Unit raise @numeric.NumericError
+```
+
+Adds an edge between `u` and `v` with the given `weight`. On undirected graphs (`!self.directed`), inserts both `u -> v` and `v -> u` unless `u == v` (self-loops are inserted once).
+
+- **Parameters:**
+  - `u`, `v`: Vertex indices in `0 ..< self.n_nodes`.
+  - `weight` *(default `1.0`)*: Edge weight.
+- **Raises:** `@numeric.OutOfRange` if `u` or `v` is out of bounds.
+
+```moonbit
+let g = @graph.Graph::new(3)
+g.add_edge(0, 1, weight=2.5)
+g.add_edge(1, 2) // weight = 1.0
+```
+
+#### `ShortestPathResult::reconstruct_path`
+
+```moonbit
+pub fn ShortestPathResult::reconstruct_path(
+  self : ShortestPathResult,
+  target : Int,
+) -> Array[Int]?
+```
+
+Walks `self.predecessors` backward from `target` to the source and returns `Some([source, ..., target])`. Returns `None` if `target` is out of range or unreachable (`!@numeric.is_finite(self.distances[target])`).
+
+```moonbit
+let sp = @graph.dijkstra(g, 0)
+match sp.reconstruct_path(2) {
+  Some(nodes) => println("path: \{nodes}")
+  None => println("unreachable")
+}
+```
+
+---
+
+### Shortest-Path Algorithms
+
+#### `dijkstra`
+
+```moonbit
+pub fn dijkstra(
+  g : Graph,
+  source : Int,
+) -> ShortestPathResult raise @numeric.NumericError
+```
+
+Computes single-source shortest paths from `source` to all vertices in `g` using a binary min-heap in $\mathcal{O}((V + E) \log V)$ time. All traversed edge weights must be non-negative.
+
+- **Parameters:**
+  - `g`: Directed or undirected weighted graph.
+  - `source`: Starting vertex in `0 ..< g.n_nodes`.
+- **Returns:** `ShortestPathResult` containing `distances` and `predecessors`.
+- **Raises:** `@numeric.OutOfRange` if `source` is out of bounds; `@numeric.InvalidInput` if any reachable edge has `weight < 0.0`.
+
+```moonbit
+let sp = @graph.dijkstra(g, 0)
+let d_to_2 = sp.distances[2]
+```
+
+#### `astar`
+
+```moonbit
+pub fn astar(
+  g : Graph,
+  source : Int,
+  goal : Int,
+  heuristic : (Int) -> Double,
+) -> (Double, Array[Int])? raise @numeric.NumericError
+```
+
+Runs A* best-first shortest-path search from `source` to `goal` using priority $f(v) = g(v) + h(v)$ where `heuristic(v)` is an admissible (and consistent) lower-bound estimate of the remaining cost from `v` to `goal`.
+
+- **Parameters:**
+  - `g`: Weighted graph with non-negative edge weights.
+  - `source`, `goal`: Start and target vertex indices in `0 ..< g.n_nodes`.
+  - `heuristic`: Heuristic callback `(node) -> Double`.
+- **Returns:** `Some((total_cost, path))` if `goal` is reachable from `source`, or `None` otherwise.
+- **Raises:** `@numeric.OutOfRange` if `source` or `goal` is out of bounds; `@numeric.InvalidInput` if a negative edge weight is encountered during expansion.
+
+```moonbit
+// Zero heuristic reduces A* to goal-directed Dijkstra
+let res = @graph.astar(g, 0, 2, fn(_v) { 0.0 })
+```
+
+---
+
+### Connectivity, Ordering & Spanning Trees
+
+#### `connected_components`
+
+```moonbit
+pub fn connected_components(g : Graph) -> (Int, Array[Int])
+```
+
+Computes connected components for undirected graphs, or **weakly** connected components (ignoring edge orientation) for directed graphs.
+
+- **Parameters:** `g` — input graph.
+- **Returns:** `(n_components, labels)` where `labels[i]` is the 0-based component ID (`0 ..< n_components`) of vertex `i`.
+
+```moonbit
+let (n_comp, labels) = @graph.connected_components(g)
+```
+
+#### `strongly_connected_components`
+
+```moonbit
+pub fn strongly_connected_components(g : Graph) -> Array[Array[Int]]
+```
+
+Computes all strongly connected components (SCCs) of a directed graph in $\mathcal{O}(V + E)$ time using an iterative (explicit-stack) Tarjan algorithm that cannot overflow the call stack on large chain graphs.
+
+- **Parameters:** `g` — directed (or undirected) graph.
+- **Returns:** Array of SCCs in reverse topological order of the condensation DAG, where each SCC is an `Array[Int]` of vertex indices.
+
+```moonbit
+let dg = @graph.Graph::new(4, directed=true)
+dg.add_edge(0, 1)
+dg.add_edge(1, 0)
+dg.add_edge(1, 2)
+dg.add_edge(2, 3)
+let sccs = @graph.strongly_connected_components(dg) // 3 SCCs: {3}, {2}, {0, 1}
+```
+
+#### `topological_sort`
+
+```moonbit
+pub fn topological_sort(g : Graph) -> Array[Int] raise @numeric.NumericError
+```
+
+Computes a topological ordering of all vertices in a directed acyclic graph (DAG) via Kahn's in-degree algorithm, ensuring that for every directed edge $u \to v$, vertex `u` appears before `v`.
+
+- **Parameters:** `g` — directed graph.
+- **Returns:** Permutation of `0 ..< g.n_nodes` in valid topological order.
+- **Raises:** `@numeric.InvalidInput` if `g` contains a directed cycle (or any undirected edge pair forming a 2-cycle).
+
+```moonbit
+let dag = @graph.Graph::new(3, directed=true)
+dag.add_edge(0, 1)
+dag.add_edge(1, 2)
+let order = @graph.topological_sort(dag) // [0, 1, 2]
+```
+
+#### `minimum_spanning_tree`
+
+```moonbit
+pub fn minimum_spanning_tree(g : Graph) -> (Double, Array[WeightedEdge])
+```
+
+Computes a minimum spanning tree (or minimum spanning forest if `g` is disconnected) via Kruskal's algorithm with path-compressed union-by-rank Disjoint Set Union. For undirected graphs, deduplicates symmetric edges by keeping `u < e.to`; edges are sorted in ascending weight order.
+
+- **Parameters:** `g` — weighted graph.
+- **Returns:** `(total_weight, edges)` where `edges` contains at most `n_nodes - 1` `WeightedEdge` entries in increasing weight order.
+
+```moonbit
+let (total_w, tree_edges) = @graph.minimum_spanning_tree(g)
+```
+
+---
+
+### Optimal Bipartite Assignment
+
+#### `linear_sum_assignment`
+
+```moonbit
+pub fn linear_sum_assignment(
+  cost : @matrix.Matrix,
+  maximize? : Bool = false,
+) -> AssignmentResult raise @numeric.NumericError
+```
+
+Solves the rectangular linear sum assignment problem on an $n_r \times n_c$ finite cost matrix `cost`: finds $k = \min(n_r, n_c)$ pairwise disjoint entries $(\text{row\_ind}[i], \text{col\_ind}[i])$ minimizing (or maximizing when `maximize=true`)
+
+$$
+\sum_{i=0}^{k-1} \text{cost}[\text{row\_ind}[i],\, \text{col\_ind}[i]]
+$$
+
+Implements Jonker–Volgenant (1987) initialization (column reduction, reduction transfer, and 2-pass augmenting row reduction) for square matrices and greedy row reduction for rectangular matrices, followed by shortest augmenting path completion. Matches `scipy.optimize.linear_sum_assignment` with `row_ind` sorted ascending. Empty matrices (`0` rows or `0` columns) return empty indices and `total_cost = 0.0`.
+
+- **Parameters:**
+  - `cost`: Rectangular `@matrix.Matrix` with all finite entries.
+  - `maximize` *(default `false`)*: Set `true` to find the maximum-weight matching instead of minimum-cost matching.
+- **Returns:** `AssignmentResult` with `row_ind`, `col_ind`, and `total_cost`.
+- **Raises:** `@numeric.InvalidInput` if any entry of `cost` is `NaN` or `±Inf`.
+
+```moonbit
+let rewards = @matrix.Matrix::from_2d([
+  [10.0, 2.0, 8.0],
+  [3.0, 9.0, 4.0],
+])
+let best = @graph.linear_sum_assignment(rewards, maximize=true)
+// row_ind = [0, 1], col_ind = [0, 1], total_cost = 19.0
+```

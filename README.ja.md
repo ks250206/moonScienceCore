@@ -1,18 +1,18 @@
 # moonScienceCore
 
-[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) の基盤となる **Pure MoonBit 科学技術計算ライブラリ（全 29 パッケージ）** です。
+[`ks250206/moonMatlib`](https://github.com/ks250206/moonMatlib) の基盤となる **Pure MoonBit 科学技術計算ライブラリ（全 30 パッケージ）** です。
 
-外部ランタイム依存ゼロ（`moonbitlang/core` のみ）で **SciPy・NumPy・nalgebra・lmfit・pybaselines・Optuna** の核となる機能群を統合し、**Wasm-GC / Wasm / JS / Native** の全ターゲットに対応します。
+外部ランタイム依存ゼロ（`moonbitlang/core` のみ）で **SciPy・NumPy・nalgebra・lmfit・pybaselines・scikit-learn・PyTorch/JAX 自動微分・python-control・Optuna** の核となる機能群を統合し、**Wasm-GC / Wasm / JS / Native** の全ターゲットに対応します。
 
 📖 **[リファレンスガイド & API ドキュメント（Astro Starlight）](https://ks250206.github.io/moonScienceCore/ja/)**
 
 ---
 
-## 全 29 パッケージ構成
+## 全 30 パッケージ構成
 
 - **Layer 1（6 パッケージ）**: `numeric`, `complex`, `vector`, `matrix`（`ComplexMatrix` 含む）, `geometry`, `units`
-- **Layer 2（14 パッケージ）**: `linalg`（複素線形代数含む）, `blas`, `sparse`（`eigsh`/`svds` 含む）, `optimize`（`cma_es`/`nsga2` 含む）, `fft`（`czt`/`dct`/`dst`/`hilbert`/`rfft2` 含む）, `signal`, `interpolate`（`RegularGridInterpolator`/`Akima1DInterpolator`/`UnivariateSpline` 含む）, `special`（倍精度 Bessel・球面調和関数・Debye・Fermi-Dirac・Lambert W 含む）, `integrate`, `roots`（多項式・`poly_roots`・Chebyshev 含む）, `spatial`（3D LLL 格子簡約含む）, `stats`（各種確率分布・Ridge/Lasso/ElasticNet/PLS・K-Means++/DBSCAN/GMM 含む）, `random`, `graph`（Dijkstra/A*/SCC/MST/`linear_sum_assignment`）
-- **Layer 3（7 パッケージ）**: `fit`, `autodiff`（`jvp`/`vjp`/`sparse_jacobian` 含む）, `uncertainty`, `bayes`（多目的 BO 2D EHVI / ParEGO 含む）, `ode`（`radau`/`solve_bvp`/`solve_dae` 含む）, `mesh`, `pde`（Cahn-Hilliard / Allen-Cahn / 非線形拡散 / 2D 弾性体 FEM 含む）
-- **Phase 6（2 パッケージ）**: `tensor`（NDArray・ブロードキャスト・バッチ `matmul`・`tensordot`・`einsum`）, `io`（NumPy `.npy` v1.0/v2.0 バイナリ & 科学技術 CSV/TSV）
+- **Layer 2（14 パッケージ）**: `linalg`（複素線形代数・`logm`・`polar`・Sylvester/Lyapunov/CARE/DARE 含む）, `blas`, `sparse`（`eigsh`/`svds`・Matrix-free `lobpcg`/`davidson_complex` 含む）, `optimize`（`SgdOptimizer`/`AdamOptimizer`/`RmspropOptimizer`/`LrSchedule`/`cma_es`/`nsga2` 含む）, `fft`（`rfft3`/`fft_split`/`czt`/`dct`/`dst`/`hilbert` 含む）, `signal`（SOS IIR・`LockInAmplifier`・`HampelFilter`・`unwrap_phase_2d` 含む）, `interpolate`（`RegularGridInterpolator`/`Akima1DInterpolator`/`UnivariateSpline` 含む）, `special`（倍精度 Bessel・実/複素球面調和・Boys 関数・Wigner 3j・Clebsch-Gordan・Gaunt 係数・Debye・Fermi-Dirac・Lambert W 含む）, `integrate`（Gauss-Laguerre/Hermite・Clenshaw-Curtis・Lebedev 球面求積含む）, `roots`（多項式・`poly_roots`・Chebyshev・SCF Anderson/Broyden/Kerker ミキシング含む）, `spatial`（3D LLL 格子簡約・`pdist`/`cdist`・`kernel_matrix` 含む）, `stats`（各種単変量/多変量分布・NMF・FastICA・KRR・ロジスティック回帰・スケーラ・K-Fold・ML 指標・オンライン統計含む）, `random`（多変量正規/Dirichlet/Wishart 含む）, `graph`（Dijkstra/A*/SCC/MST/`linear_sum_assignment`）
+- **Layer 3（8 パッケージ）**: `fit`（HMC / NUTS サンプラー含む）, `autodiff`（`jvp`/`vjp`/`sparse_jacobian`・N 次元 Reverse-mode `TensorTape` 含む）, `uncertainty`, `bayes`（多目的 BO 2D EHVI / ParEGO 含む）, `control`（**v0.3.0 新設**: PID・Kalman/EKF/UKF/RTS スムーザ・状態空間離散化/Bode/Step・LQR/DLQR/LQE）, `ode`（`radau`/`solve_bvp`/`solve_dae` 含む）, `mesh`, `pde`（Cahn-Hilliard / Allen-Cahn / 非線形拡散 / 2D 弾性体 FEM 含む）
+- **Phase 6（2 パッケージ）**: `tensor`（NDArray・ブロードキャスト・`einsum`・活性化/損失/`conv1d`/`conv2d`/Pooling/`gather`/`scatter_add`）, `io`（NumPy `.npy` v1.0/v2.0 バイナリ & 科学技術 CSV/TSV）
 
 各パッケージの詳細 API・数式・コード例は [リファレンスガイド](https://ks250206.github.io/moonScienceCore/ja/) および [README.md](README.md) をご覧ください。

@@ -9,15 +9,21 @@ import {
 }
 
 // Values
+pub fn anderson_mixing((Array[Double]) -> Array[Double], Array[Double], m? : Int32, beta? : Double, tol? : Double, max_iter? : Int32) -> MixingResult raise @numeric.NumericError
+
 pub fn bisect((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult raise @numeric.NumericError
 
 pub fn brentq((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int32) -> RootResult raise @numeric.NumericError
 
 pub fn broyden((Array[Double]) -> Array[Double], Array[Double], tol? : Double, max_iter? : Int32) -> MultiRootResult raise @numeric.NumericError
 
+pub fn broyden_mixing((Array[Double]) -> Array[Double], Array[Double], beta? : Double, w0? : Double, max_history? : Int32, tol? : Double, max_iter? : Int32) -> MixingResult raise @numeric.NumericError
+
 pub fn chebyshev_eval(Array[Double], Double, a? : Double, b? : Double) -> Double raise @numeric.NumericError
 
 pub fn chebyshev_fit((Double) -> Double, Int32, a? : Double, b? : Double) -> Array[Double] raise @numeric.NumericError
+
+pub fn kerker_precondition(Array[@complex.Complex], Array[Double], q0? : Double, alpha? : Double) -> Array[@complex.Complex]
 
 pub fn newton((Double) -> Double, Double, df? : (Double) -> Double, tol? : Double, max_iter? : Int32) -> RootResult
 
@@ -46,6 +52,34 @@ pub fn secant((Double) -> Double, Double, Double, tol? : Double, max_iter? : Int
 // Errors
 
 // Types and methods
+pub struct AndersonMixer {
+  m : Int32
+  beta : Double
+  reg : Double
+  // private fields
+}
+pub fn AndersonMixer::new(m? : Int32, beta? : Double, reg? : Double) -> Self raise @numeric.NumericError
+pub fn AndersonMixer::reset(Self) -> Unit
+pub fn AndersonMixer::step(Self, Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub struct BroydenMixer {
+  beta : Double
+  w0 : Double
+  max_history : Int32
+  // private fields
+}
+pub fn BroydenMixer::new(beta? : Double, w0? : Double, max_history? : Int32) -> Self raise @numeric.NumericError
+pub fn BroydenMixer::reset(Self) -> Unit
+pub fn BroydenMixer::step(Self, Array[Double], Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct MixingResult {
+  x : Array[Double]
+  residual_norm : Double
+  iterations : Int32
+  converged : Bool
+}
+
 #derive(@debug.Debug)
 pub struct MultiRootResult {
   x : Array[Double]
