@@ -1290,6 +1290,1002 @@ const WGSL_CSR_SPMV : String =
   #|}
 
 ///|
+/// 3D Explicit Heat Diffusion `u_new = u + r * lap3d(u)` (7-point stencil).
+/// bc: 0=Neumann, 1=Periodic, 2=Dirichlet
+const WGSL_HEAT3D_STEP : String =
+  #|struct Params {
+  #|  nx : u32,
+  #|  ny : u32,
+  #|  nz : u32,
+  #|  r_bits : u32,
+  #|  bc : u32,
+  #|  dir_bits : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> src : array<f32>;
+  #|@group(0) @binding(1) var<storage, read_write> dst : array<f32>;
+  #|@group(0) @binding(2) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(8, 8, 4)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let x = gid.x; let y = gid.y; let z = gid.z;
+  #|  if (x >= p.nx || y >= p.ny || z >= p.nz) { return; }
+  #|  let plane = p.nx * p.ny;
+  #|  let idx = z * plane + y * p.nx + x;
+  #|  if (p.bc == 2u && (x == 0u || y == 0u || z == 0u || x + 1u == p.nx || y + 1u == p.ny || z + 1u == p.nz)) {
+  #|    dst[idx] = bitcast<f32>(p.dir_bits);
+  #|    return;
+  #|  }
+  #|  var xm : u32; var xp : u32;
+  #|  var ym : u32; var yp : u32;
+  #|  var zm : u32; var zp : u32;
+  #|  if (p.bc == 1u) {
+  #|    xm = (x + p.nx - 1u) % p.nx; xp = (x + 1u) % p.nx;
+  #|    ym = (y + p.ny - 1u) % p.ny; yp = (y + 1u) % p.ny;
+  #|    zm = (z + p.nz - 1u) % p.nz; zp = (z + 1u) % p.nz;
+  #|  } else {
+  #|    xm = select(x - 1u, 0u, x == 0u);
+  #|    xp = select(x + 1u, p.nx - 1u, x + 1u >= p.nx);
+  #|    ym = select(y - 1u, 0u, y == 0u);
+  #|    yp = select(y + 1u, p.ny - 1u, y + 1u >= p.ny);
+  #|    zm = select(z - 1u, 0u, z == 0u);
+  #|    zp = select(z + 1u, p.nz - 1u, z + 1u >= p.nz);
+  #|  }
+  #|  let c = src[idx];
+  #|  let lap = src[z * plane + y * p.nx + xm] + src[z * plane + y * p.nx + xp]
+  #|          + src[z * plane + ym * p.nx + x] + src[z * plane + yp * p.nx + x]
+  #|          + src[zm * plane + y * p.nx + x] + src[zp * plane + y * p.nx + x]
+  #|          - 6.0 * c;
+  #|  dst[idx] = fma(bitcast<f32>(p.r_bits), lap, c);
+  #|}
+
+///|
+/// 3D Phase-Field Allen-Cahn equation:
+/// `phi_new = phi + dt_m * (eps2_inv_dx2 * lap3d(phi) - (phi^3 - phi))`.
+const WGSL_ALLEN_CAHN3D_STEP : String =
+  #|struct Params {
+  #|  nx : u32,
+  #|  ny : u32,
+  #|  nz : u32,
+  #|  dt_m_bits : u32,
+  #|  eps2_dx2_bits : u32,
+  #|  bc : u32,
+  #|  dir_bits : u32,
+  #|  pad0 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> src : array<f32>;
+  #|@group(0) @binding(1) var<storage, read_write> dst : array<f32>;
+  #|@group(0) @binding(2) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(8, 8, 4)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let x = gid.x; let y = gid.y; let z = gid.z;
+  #|  if (x >= p.nx || y >= p.ny || z >= p.nz) { return; }
+  #|  let plane = p.nx * p.ny;
+  #|  let idx = z * plane + y * p.nx + x;
+  #|  if (p.bc == 2u && (x == 0u || y == 0u || z == 0u || x + 1u == p.nx || y + 1u == p.ny || z + 1u == p.nz)) {
+  #|    dst[idx] = bitcast<f32>(p.dir_bits);
+  #|    return;
+  #|  }
+  #|  var xm : u32; var xp : u32;
+  #|  var ym : u32; var yp : u32;
+  #|  var zm : u32; var zp : u32;
+  #|  if (p.bc == 1u) {
+  #|    xm = (x + p.nx - 1u) % p.nx; xp = (x + 1u) % p.nx;
+  #|    ym = (y + p.ny - 1u) % p.ny; yp = (y + 1u) % p.ny;
+  #|    zm = (z + p.nz - 1u) % p.nz; zp = (z + 1u) % p.nz;
+  #|  } else {
+  #|    xm = select(x - 1u, 0u, x == 0u);
+  #|    xp = select(x + 1u, p.nx - 1u, x + 1u >= p.nx);
+  #|    ym = select(y - 1u, 0u, y == 0u);
+  #|    yp = select(y + 1u, p.ny - 1u, y + 1u >= p.ny);
+  #|    zm = select(z - 1u, 0u, z == 0u);
+  #|    zp = select(z + 1u, p.nz - 1u, z + 1u >= p.nz);
+  #|  }
+  #|  let phi = src[idx];
+  #|  let lap = src[z * plane + y * p.nx + xm] + src[z * plane + y * p.nx + xp]
+  #|          + src[z * plane + ym * p.nx + x] + src[z * plane + yp * p.nx + x]
+  #|          + src[zm * plane + y * p.nx + x] + src[zp * plane + y * p.nx + x]
+  #|          - 6.0 * phi;
+  #|  let rhs = bitcast<f32>(p.eps2_dx2_bits) * lap - (phi * phi * phi - phi);
+  #|  dst[idx] = fma(bitcast<f32>(p.dt_m_bits), rhs, phi);
+  #|}
+
+///|
+/// 3D Yee Maxwell FDTD magnetic field update (Hx, Hy, Hz from Ex, Ey, Ez).
+const WGSL_FDTD3D_H : String =
+  #|struct Params {
+  #|  nx : u32,
+  #|  ny : u32,
+  #|  nz : u32,
+  #|  cfl_bits : u32,
+  #|  src_x : u32,
+  #|  src_y : u32,
+  #|  src_z : u32,
+  #|  src_val_bits : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> ex : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> ey : array<f32>;
+  #|@group(0) @binding(2) var<storage, read> ez : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> hx : array<f32>;
+  #|@group(0) @binding(4) var<storage, read_write> hy : array<f32>;
+  #|@group(0) @binding(5) var<storage, read_write> hz : array<f32>;
+  #|@group(0) @binding(6) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(8, 8, 4)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let x = gid.x; let y = gid.y; let z = gid.z;
+  #|  if (x >= p.nx || y >= p.ny || z >= p.nz) { return; }
+  #|  let plane = p.nx * p.ny;
+  #|  let idx = z * plane + y * p.nx + x;
+  #|  let c = bitcast<f32>(p.cfl_bits);
+  #|  if (y + 1u < p.ny && z + 1u < p.nz) {
+  #|    let dez_dy = ez[idx + p.nx] - ez[idx];
+  #|    let dey_dz = ey[idx + plane] - ey[idx];
+  #|    hx[idx] = hx[idx] - c * (dez_dy - dey_dz);
+  #|  }
+  #|  if (x + 1u < p.nx && z + 1u < p.nz) {
+  #|    let dex_dz = ex[idx + plane] - ex[idx];
+  #|    let dez_dx = ez[idx + 1u] - ez[idx];
+  #|    hy[idx] = hy[idx] - c * (dex_dz - dez_dx);
+  #|  }
+  #|  if (x + 1u < p.nx && y + 1u < p.ny) {
+  #|    let dey_dx = ey[idx + 1u] - ey[idx];
+  #|    let dex_dy = ex[idx + p.nx] - ex[idx];
+  #|    hz[idx] = hz[idx] - c * (dey_dx - dex_dy);
+  #|  }
+  #|}
+
+///|
+/// 3D Yee Maxwell FDTD electric field update (Ex, Ey, Ez from Hx, Hy, Hz + PEC + optional Ez point source).
+const WGSL_FDTD3D_E : String =
+  #|struct Params {
+  #|  nx : u32,
+  #|  ny : u32,
+  #|  nz : u32,
+  #|  cfl_bits : u32,
+  #|  src_x : u32,
+  #|  src_y : u32,
+  #|  src_z : u32,
+  #|  src_val_bits : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> hx : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> hy : array<f32>;
+  #|@group(0) @binding(2) var<storage, read> hz : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> ex : array<f32>;
+  #|@group(0) @binding(4) var<storage, read_write> ey : array<f32>;
+  #|@group(0) @binding(5) var<storage, read_write> ez : array<f32>;
+  #|@group(0) @binding(6) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(8, 8, 4)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let x = gid.x; let y = gid.y; let z = gid.z;
+  #|  if (x >= p.nx || y >= p.ny || z >= p.nz) { return; }
+  #|  let plane = p.nx * p.ny;
+  #|  let idx = z * plane + y * p.nx + x;
+  #|  if (x == 0u || y == 0u || z == 0u || x + 1u == p.nx || y + 1u == p.ny || z + 1u == p.nz) {
+  #|    ex[idx] = 0.0;
+  #|    ey[idx] = 0.0;
+  #|    ez[idx] = 0.0;
+  #|    return;
+  #|  }
+  #|  let c = bitcast<f32>(p.cfl_bits);
+  #|  ex[idx] = ex[idx] + c * ((hz[idx] - hz[idx - p.nx]) - (hy[idx] - hy[idx - plane]));
+  #|  ey[idx] = ey[idx] + c * ((hx[idx] - hx[idx - plane]) - (hz[idx] - hz[idx - 1u]));
+  #|  var ez_v = ez[idx] + c * ((hy[idx] - hy[idx - 1u]) - (hx[idx] - hx[idx - p.nx]));
+  #|  if (x == p.src_x && y == p.src_y && z == p.src_z) {
+  #|    ez_v = ez_v + bitcast<f32>(p.src_val_bits);
+  #|  }
+  #|  ez[idx] = ez_v;
+  #|}
+
+///|
+/// Double-float (`vec2<f32>` hi+lo) AXPY `out = alpha * a + b` (~14-digit precision in pure WebGPU f32).
+const WGSL_DF_AXPY : String =
+  #|struct Params {
+  #|  n : u32,
+  #|  alpha_hi_bits : u32,
+  #|  alpha_lo_bits : u32,
+  #|  z_mask : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> a_hi : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> a_lo : array<f32>;
+  #|@group(0) @binding(2) var<storage, read> b_hi : array<f32>;
+  #|@group(0) @binding(3) var<storage, read> b_lo : array<f32>;
+  #|@group(0) @binding(4) var<storage, read_write> out_hi : array<f32>;
+  #|@group(0) @binding(5) var<storage, read_write> out_lo : array<f32>;
+  #|@group(0) @binding(6) var<uniform> p : Params;
+  #|
+  #|fn opq(x : f32) -> f32 {
+  #|  return bitcast<f32>(bitcast<u32>(x) | p.z_mask);
+  #|}
+  #|fn two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let v = opq(s - a);
+  #|  let e = opq(a - opq(s - v)) + opq(b - v);
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn quick_two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let e = opq(b - opq(s - a));
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn split_f32(a : f32) -> vec2<f32> {
+  #|  let c = opq(4097.0 * a);
+  #|  let hi = opq(c - opq(c - a));
+  #|  let lo = opq(a - hi);
+  #|  return vec2<f32>(hi, lo);
+  #|}
+  #|fn two_prod(a : f32, b : f32) -> vec2<f32> {
+  #|  let pr = opq(a * b);
+  #|  let sa = split_f32(a);
+  #|  let sb = split_f32(b);
+  #|  let e = opq(opq(opq(sa.x * sb.x - pr) + sa.x * sb.y) + sa.y * sb.x) + sa.y * sb.y;
+  #|  return vec2<f32>(pr, e);
+  #|}
+  #|fn df_add(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let s = two_sum(a.x, b.x);
+  #|  let t = two_sum(a.y, b.y);
+  #|  let c = opq(s.y + t.x);
+  #|  let v = quick_two_sum(s.x, c);
+  #|  let w = opq(t.y + v.y);
+  #|  return quick_two_sum(v.x, w);
+  #|}
+  #|fn df_mul(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let pr = two_prod(a.x, b.x);
+  #|  let err = opq(a.x * b.y) + opq(a.y * b.x) + pr.y;
+  #|  return quick_two_sum(pr.x, err);
+  #|}
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let i = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  if (i >= p.n) { return; }
+  #|  let alpha = vec2<f32>(bitcast<f32>(p.alpha_hi_bits), bitcast<f32>(p.alpha_lo_bits));
+  #|  let av = vec2<f32>(a_hi[i], a_lo[i]);
+  #|  let bv = vec2<f32>(b_hi[i], b_lo[i]);
+  #|  let res = df_add(df_mul(alpha, av), bv);
+  #|  out_hi[i] = res.x;
+  #|  out_lo[i] = res.y;
+  #|}
+
+///|
+/// Double-float (`vec2<f32>`) shared-memory tiled Matrix Multiplication `C = A * B` (~14-digit precision).
+const WGSL_DF_MATMUL : String =
+  #|struct Params {
+  #|  m : u32,
+  #|  n : u32,
+  #|  k : u32,
+  #|  z_mask : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> a_hi : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> a_lo : array<f32>;
+  #|@group(0) @binding(2) var<storage, read> b_hi : array<f32>;
+  #|@group(0) @binding(3) var<storage, read> b_lo : array<f32>;
+  #|@group(0) @binding(4) var<storage, read_write> c_hi : array<f32>;
+  #|@group(0) @binding(5) var<storage, read_write> c_lo : array<f32>;
+  #|@group(0) @binding(6) var<uniform> p : Params;
+  #|
+  #|var<workgroup> tileA_hi : array<f32, 256>;
+  #|var<workgroup> tileA_lo : array<f32, 256>;
+  #|var<workgroup> tileB_hi : array<f32, 256>;
+  #|var<workgroup> tileB_lo : array<f32, 256>;
+  #|
+  #|fn opq(x : f32) -> f32 {
+  #|  return bitcast<f32>(bitcast<u32>(x) | p.z_mask);
+  #|}
+  #|fn two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let v = opq(s - a);
+  #|  let e = opq(a - opq(s - v)) + opq(b - v);
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn quick_two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let e = opq(b - opq(s - a));
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn split_f32(a : f32) -> vec2<f32> {
+  #|  let c = opq(4097.0 * a);
+  #|  let hi = opq(c - opq(c - a));
+  #|  let lo = opq(a - hi);
+  #|  return vec2<f32>(hi, lo);
+  #|}
+  #|fn two_prod(a : f32, b : f32) -> vec2<f32> {
+  #|  let pr = opq(a * b);
+  #|  let sa = split_f32(a);
+  #|  let sb = split_f32(b);
+  #|  let e = opq(opq(opq(sa.x * sb.x - pr) + sa.x * sb.y) + sa.y * sb.x) + sa.y * sb.y;
+  #|  return vec2<f32>(pr, e);
+  #|}
+  #|fn df_add(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let s = two_sum(a.x, b.x);
+  #|  let t = two_sum(a.y, b.y);
+  #|  let c = opq(s.y + t.x);
+  #|  let v = quick_two_sum(s.x, c);
+  #|  let w = opq(t.y + v.y);
+  #|  return quick_two_sum(v.x, w);
+  #|}
+  #|fn df_mul(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let pr = two_prod(a.x, b.x);
+  #|  let err = opq(a.x * b.y) + opq(a.y * b.x) + pr.y;
+  #|  return quick_two_sum(pr.x, err);
+  #|}
+  #|
+  #|@compute @workgroup_size(16, 16, 1)
+  #|fn main(
+  #|  @builtin(global_invocation_id) gid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|) {
+  #|  let row = gid.y; let col = gid.x;
+  #|  let lr = lid.y; let lc = lid.x;
+  #|  var acc = vec2<f32>(0.0, 0.0);
+  #|  let num_tiles = (p.k + 15u) / 16u;
+  #|  for (var t : u32 = 0u; t < num_tiles; t = t + 1u) {
+  #|    let ac = t * 16u + lc;
+  #|    let br = t * 16u + lr;
+  #|    let li = lr * 16u + lc;
+  #|    if (row < p.m && ac < p.k) {
+  #|      tileA_hi[li] = a_hi[row * p.k + ac];
+  #|      tileA_lo[li] = a_lo[row * p.k + ac];
+  #|    } else {
+  #|      tileA_hi[li] = 0.0; tileA_lo[li] = 0.0;
+  #|    }
+  #|    if (br < p.k && col < p.n) {
+  #|      tileB_hi[li] = b_hi[br * p.n + col];
+  #|      tileB_lo[li] = b_lo[br * p.n + col];
+  #|    } else {
+  #|      tileB_hi[li] = 0.0; tileB_lo[li] = 0.0;
+  #|    }
+  #|    workgroupBarrier();
+  #|    for (var i : u32 = 0u; i < 16u; i = i + 1u) {
+  #|      let av = vec2<f32>(tileA_hi[lr * 16u + i], tileA_lo[lr * 16u + i]);
+  #|      let bv = vec2<f32>(tileB_hi[i * 16u + lc], tileB_lo[i * 16u + lc]);
+  #|      acc = df_add(acc, df_mul(av, bv));
+  #|    }
+  #|    workgroupBarrier();
+  #|  }
+  #|  if (row < p.m && col < p.n) {
+  #|    c_hi[row * p.n + col] = acc.x;
+  #|    c_lo[row * p.n + col] = acc.y;
+  #|  }
+  #|}
+
+///|
+/// Double-float (`vec2<f32>`) 2D explicit Heat diffusion step (~14-digit precision in WebGPU f32).
+const WGSL_DF_HEAT2D_STEP : String =
+  #|struct Params {
+  #|  nx : u32,
+  #|  ny : u32,
+  #|  r_hi_bits : u32,
+  #|  r_lo_bits : u32,
+  #|  bc : u32,
+  #|  dir_hi_bits : u32,
+  #|  dir_lo_bits : u32,
+  #|  z_mask : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> src_hi : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> src_lo : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> dst_hi : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> dst_lo : array<f32>;
+  #|@group(0) @binding(4) var<uniform> p : Params;
+  #|
+  #|fn opq(x : f32) -> f32 {
+  #|  return bitcast<f32>(bitcast<u32>(x) | p.z_mask);
+  #|}
+  #|fn two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let v = opq(s - a);
+  #|  let e = opq(a - opq(s - v)) + opq(b - v);
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn quick_two_sum(a : f32, b : f32) -> vec2<f32> {
+  #|  let s = opq(a + b);
+  #|  let e = opq(b - opq(s - a));
+  #|  return vec2<f32>(s, e);
+  #|}
+  #|fn split_f32(a : f32) -> vec2<f32> {
+  #|  let c = opq(4097.0 * a);
+  #|  let hi = opq(c - opq(c - a));
+  #|  let lo = opq(a - hi);
+  #|  return vec2<f32>(hi, lo);
+  #|}
+  #|fn two_prod(a : f32, b : f32) -> vec2<f32> {
+  #|  let pr = opq(a * b);
+  #|  let sa = split_f32(a);
+  #|  let sb = split_f32(b);
+  #|  let e = opq(opq(opq(sa.x * sb.x - pr) + sa.x * sb.y) + sa.y * sb.x) + sa.y * sb.y;
+  #|  return vec2<f32>(pr, e);
+  #|}
+  #|fn df_add(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let s = two_sum(a.x, b.x);
+  #|  let t = two_sum(a.y, b.y);
+  #|  let c = opq(s.y + t.x);
+  #|  let v = quick_two_sum(s.x, c);
+  #|  let w = opq(t.y + v.y);
+  #|  return quick_two_sum(v.x, w);
+  #|}
+  #|fn df_mul(a : vec2<f32>, b : vec2<f32>) -> vec2<f32> {
+  #|  let pr = two_prod(a.x, b.x);
+  #|  let err = opq(a.x * b.y) + opq(a.y * b.x) + pr.y;
+  #|  return quick_two_sum(pr.x, err);
+  #|}
+  #|
+  #|@compute @workgroup_size(16, 16, 1)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let x = gid.x; let y = gid.y;
+  #|  if (x >= p.nx || y >= p.ny) { return; }
+  #|  let idx = y * p.nx + x;
+  #|  if (p.bc == 2u && (x == 0u || y == 0u || x + 1u == p.nx || y + 1u == p.ny)) {
+  #|    dst_hi[idx] = bitcast<f32>(p.dir_hi_bits);
+  #|    dst_lo[idx] = bitcast<f32>(p.dir_lo_bits);
+  #|    return;
+  #|  }
+  #|  var xm : u32; var xp : u32; var ym : u32; var yp : u32;
+  #|  if (p.bc == 1u) {
+  #|    xm = (x + p.nx - 1u) % p.nx; xp = (x + 1u) % p.nx;
+  #|    ym = (y + p.ny - 1u) % p.ny; yp = (y + 1u) % p.ny;
+  #|  } else {
+  #|    xm = select(x - 1u, 0u, x == 0u);
+  #|    xp = select(x + 1u, p.nx - 1u, x + 1u >= p.nx);
+  #|    ym = select(y - 1u, 0u, y == 0u);
+  #|    yp = select(y + 1u, p.ny - 1u, y + 1u >= p.ny);
+  #|  }
+  #|  let c  = vec2<f32>(src_hi[idx], src_lo[idx]);
+  #|  let il = y * p.nx + xm; let ir = y * p.nx + xp;
+  #|  let iu = ym * p.nx + x; let id = yp * p.nx + x;
+  #|  let sum_lr = df_add(vec2<f32>(src_hi[il], src_lo[il]), vec2<f32>(src_hi[ir], src_lo[ir]));
+  #|  let sum_ud = df_add(vec2<f32>(src_hi[iu], src_lo[iu]), vec2<f32>(src_hi[id], src_lo[id]));
+  #|  let sum4 = df_add(sum_lr, sum_ud);
+  #|  let neg4c = vec2<f32>(-4.0 * c.x, -4.0 * c.y);
+  #|  let lap = df_add(sum4, neg4c);
+  #|  let r = vec2<f32>(bitcast<f32>(p.r_hi_bits), bitcast<f32>(p.r_lo_bits));
+  #|  let res = df_add(c, df_mul(r, lap));
+  #|  dst_hi[idx] = res.x;
+  #|  dst_lo[idx] = res.y;
+  #|}
+
+///|
+/// Batched elementwise complex multiplication (for Bluestein arbitrary-length FFT & spectral filters).
+/// mode: 0 = a*b, 1 = a*conj(b), 2 = a*b_broadcast(mod n), 3 = a*conj(b_broadcast(mod n))
+const WGSL_COMPLEX_MUL : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  n : u32,
+  #|  mode : u32,
+  #|  scale_bits : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> a : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> b : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> out : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let idx = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  let total = p.batch * p.n;
+  #|  if (idx >= total) { return; }
+  #|  let ai = idx * 2u;
+  #|  let bi = select(idx, idx % p.n, p.mode >= 2u) * 2u;
+  #|  let ar = a[ai]; let aim = a[ai + 1u];
+  #|  let br = b[bi];
+  #|  let bim = select(b[bi + 1u], -b[bi + 1u], (p.mode & 1u) == 1u);
+  #|  let sc = bitcast<f32>(p.scale_bits);
+  #|  out[ai] = sc * (ar * br - aim * bim);
+  #|  out[ai + 1u] = sc * (ar * bim + aim * br);
+  #|}
+
+///|
+/// Bluestein pad-and-chirp kernel: copies length-`n` complex rows into zero-padded length-`m` rows
+/// while multiplying by chirp `w[k]` (or extracts `n` bins from length-`m` rows when `mode == 1`).
+const WGSL_BLUESTEIN_PAD_EXTRACT : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  n : u32,
+  #|  m : u32,
+  #|  mode : u32,
+  #|  scale_bits : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|  pad2 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> src : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> chirp : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> dst : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let tid = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  if (p.mode == 0u) {
+  #|    let total = p.batch * p.m;
+  #|    if (tid >= total) { return; }
+  #|    let b = tid / p.m;
+  #|    let k = tid % p.m;
+  #|    let di = tid * 2u;
+  #|    if (k < p.n) {
+  #|      let si = (b * p.n + k) * 2u;
+  #|      let ci = k * 2u;
+  #|      let sr = src[si]; let sim = src[si + 1u];
+  #|      let cr = chirp[ci]; let cim = chirp[ci + 1u];
+  #|      dst[di] = sr * cr - sim * cim;
+  #|      dst[di + 1u] = sr * cim + sim * cr;
+  #|    } else {
+  #|      dst[di] = 0.0;
+  #|      dst[di + 1u] = 0.0;
+  #|    }
+  #|  } else {
+  #|    let total = p.batch * p.n;
+  #|    if (tid >= total) { return; }
+  #|    let b = tid / p.n;
+  #|    let k = tid % p.n;
+  #|    let si = (b * p.m + k) * 2u;
+  #|    let ci = k * 2u;
+  #|    let di = tid * 2u;
+  #|    let sc = bitcast<f32>(p.scale_bits);
+  #|    let sr = src[si]; let sim = src[si + 1u];
+  #|    let cr = chirp[ci]; let cim = chirp[ci + 1u];
+  #|    dst[di] = sc * (sr * cr - sim * cim);
+  #|    dst[di + 1u] = sc * (sr * cim + sim * cr);
+  #|  }
+  #|}
+
+///|
+/// Real FFT unpack: converts length-`(n/2)` complex FFT `Z` of packed even real input into
+/// `n/2 + 1` Hermitian frequency bins `X[0..n/2]` (half-size FFT optimization for `rfft`).
+const WGSL_RFFT_UNPACK : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  half_n : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> z : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> tw : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> out : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let m = p.half_n;
+  #|  let out_bins = m + 1u;
+  #|  let tid = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  let total = p.batch * out_bins;
+  #|  if (tid >= total) { return; }
+  #|  let b = tid / out_bins;
+  #|  let k = tid % out_bins;
+  #|  let zb = b * m;
+  #|  let di = (b * out_bins + k) * 2u;
+  #|  if (k == 0u) {
+  #|    let z0r = z[zb * 2u];
+  #|    let z0i = z[zb * 2u + 1u];
+  #|    out[di] = z0r + z0i;
+  #|    out[di + 1u] = 0.0;
+  #|    return;
+  #|  }
+  #|  if (k == m) {
+  #|    let z0r = z[zb * 2u];
+  #|    let z0i = z[zb * 2u + 1u];
+  #|    out[di] = z0r - z0i;
+  #|    out[di + 1u] = 0.0;
+  #|    return;
+  #|  }
+  #|  let i1 = (zb + k) * 2u;
+  #|  let i2 = (zb + (m - k)) * 2u;
+  #|  let z1r = z[i1]; let z1i = z[i1 + 1u];
+  #|  let z2r = z[i2]; let z2i = z[i2 + 1u];
+  #|  let even_r = 0.5 * (z1r + z2r);
+  #|  let even_i = 0.5 * (z1i - z2i);
+  #|  let odd_r = 0.5 * (z1i + z2i);
+  #|  let odd_i = -0.5 * (z1r - z2r);
+  #|  let wr = tw[k * 2u];
+  #|  let wi = tw[k * 2u + 1u];
+  #|  out[di] = even_r + wr * odd_r - wi * odd_i;
+  #|  out[di + 1u] = even_i + wr * odd_i + wi * odd_r;
+  #|}
+
+///|
+/// Inverse Real FFT pack: converts `n/2 + 1` Hermitian frequency bins `X[0..n/2]` into
+/// length-`(n/2)` complex spectrum `Z` whose IFFT yields the interleaved even/odd real samples.
+const WGSL_IRFFT_PACK : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  half_n : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> x : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> tw : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> z : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let m = p.half_n;
+  #|  let in_bins = m + 1u;
+  #|  let tid = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  let total = p.batch * m;
+  #|  if (tid >= total) { return; }
+  #|  let b = tid / m;
+  #|  let k = tid % m;
+  #|  let xb = b * in_bins;
+  #|  let di = (b * m + k) * 2u;
+  #|  if (k == 0u) {
+  #|    let x0 = x[xb * 2u];
+  #|    let xm = x[(xb + m) * 2u];
+  #|    z[di] = 0.5 * (x0 + xm);
+  #|    z[di + 1u] = 0.5 * (x0 - xm);
+  #|    return;
+  #|  }
+  #|  let i1 = (xb + k) * 2u;
+  #|  let i2 = (xb + (m - k)) * 2u;
+  #|  let x1r = x[i1]; let x1i = x[i1 + 1u];
+  #|  let x2r = x[i2]; let x2i = x[i2 + 1u];
+  #|  let even_r = 0.5 * (x1r + x2r);
+  #|  let even_i = 0.5 * (x1i - x2i);
+  #|  let diff_r = 0.5 * (x1r - x2r);
+  #|  let diff_i = 0.5 * (x1i + x2i);
+  #|  let wr = tw[k * 2u];
+  #|  let wi = tw[k * 2u + 1u];
+  #|  let rot_r = wr * diff_r - wi * diff_i;
+  #|  let rot_i = wr * diff_i + wi * diff_r;
+  #|  z[di] = even_r - rot_i;
+  #|  z[di + 1u] = even_i + rot_r;
+  #|}
+
+///|
+/// Batched 2D real `f32` matrix transpose `[batch, rows, cols] -> [batch, cols, rows]`.
+const WGSL_TRANSPOSE_F32 : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  rows : u32,
+  #|  cols : u32,
+  #|  pad0 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> src : array<f32>;
+  #|@group(0) @binding(1) var<storage, read_write> dst : array<f32>;
+  #|@group(0) @binding(2) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(16, 16, 1)
+  #|fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
+  #|  let c = gid.x; let r = gid.y; let b = gid.z;
+  #|  if (b >= p.batch || r >= p.rows || c >= p.cols) { return; }
+  #|  let plane = p.rows * p.cols;
+  #|  dst[b * plane + c * p.rows + r] = src[b * plane + r * p.cols + c];
+  #|}
+
+///|
+/// NCHW 2D Convolution backward w.r.t. input `dX` from `dY` and `W`.
+const WGSL_CONV2D_BWD_INPUT : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  c_in : u32,
+  #|  h_in : u32,
+  #|  w_in : u32,
+  #|  c_out : u32,
+  #|  kh : u32,
+  #|  kw : u32,
+  #|  sh : u32,
+  #|  sw : u32,
+  #|  ph : u32,
+  #|  pw : u32,
+  #|  h_out : u32,
+  #|  w_out : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|  pad2 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> dy : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> w : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> dx : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let idx = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  let total = p.batch * p.c_in * p.h_in * p.w_in;
+  #|  if (idx >= total) { return; }
+  #|  let ix = idx % p.w_in;
+  #|  let t1 = idx / p.w_in;
+  #|  let iy = t1 % p.h_in;
+  #|  let t2 = t1 / p.h_in;
+  #|  let ci = t2 % p.c_in;
+  #|  let n = t2 / p.c_in;
+  #|  var acc : f32 = 0.0;
+  #|  let dy_n = n * p.c_out * p.h_out * p.w_out;
+  #|  let w_stride_co = p.c_in * p.kh * p.kw;
+  #|  let w_ci_off = ci * p.kh * p.kw;
+  #|  for (var co : u32 = 0u; co < p.c_out; co = co + 1u) {
+  #|    let dy_co = dy_n + co * p.h_out * p.w_out;
+  #|    let w_co = co * w_stride_co + w_ci_off;
+  #|    for (var ky : u32 = 0u; ky < p.kh; ky = ky + 1u) {
+  #|      let num_y = i32(iy) + i32(p.ph) - i32(ky);
+  #|      if (num_y < 0 || (num_y % i32(p.sh)) != 0) { continue; }
+  #|      let oy = u32(num_y / i32(p.sh));
+  #|      if (oy >= p.h_out) { continue; }
+  #|      let dy_row = dy_co + oy * p.w_out;
+  #|      let w_row = w_co + ky * p.kw;
+  #|      for (var kx : u32 = 0u; kx < p.kw; kx = kx + 1u) {
+  #|        let num_x = i32(ix) + i32(p.pw) - i32(kx);
+  #|        if (num_x < 0 || (num_x % i32(p.sw)) != 0) { continue; }
+  #|        let ox = u32(num_x / i32(p.sw));
+  #|        if (ox >= p.w_out) { continue; }
+  #|        acc = fma(dy[dy_row + ox], w[w_row + kx], acc);
+  #|      }
+  #|    }
+  #|  }
+  #|  dx[idx] = acc;
+  #|}
+
+///|
+/// NCHW 2D Convolution backward w.r.t. weight `dW` from `X` and `dY`.
+const WGSL_CONV2D_BWD_WEIGHT : String =
+  #|struct Params {
+  #|  batch : u32,
+  #|  c_in : u32,
+  #|  h_in : u32,
+  #|  w_in : u32,
+  #|  c_out : u32,
+  #|  kh : u32,
+  #|  kw : u32,
+  #|  sh : u32,
+  #|  sw : u32,
+  #|  ph : u32,
+  #|  pw : u32,
+  #|  h_out : u32,
+  #|  w_out : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|  pad2 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> x : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> dy : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> dw : array<f32>;
+  #|@group(0) @binding(3) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let idx = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  let total = p.c_out * p.c_in * p.kh * p.kw;
+  #|  if (idx >= total) { return; }
+  #|  let kx = idx % p.kw;
+  #|  let t1 = idx / p.kw;
+  #|  let ky = t1 % p.kh;
+  #|  let t2 = t1 / p.kh;
+  #|  let ci = t2 % p.c_in;
+  #|  let co = t2 / p.c_in;
+  #|  var acc : f32 = 0.0;
+  #|  for (var n : u32 = 0u; n < p.batch; n = n + 1u) {
+  #|    let x_base = (n * p.c_in + ci) * p.h_in * p.w_in;
+  #|    let dy_base = (n * p.c_out + co) * p.h_out * p.w_out;
+  #|    for (var oy : u32 = 0u; oy < p.h_out; oy = oy + 1u) {
+  #|      let iy = i32(oy * p.sh + ky) - i32(p.ph);
+  #|      if (iy < 0 || iy >= i32(p.h_in)) { continue; }
+  #|      let x_row = x_base + u32(iy) * p.w_in;
+  #|      let dy_row = dy_base + oy * p.w_out;
+  #|      for (var ox : u32 = 0u; ox < p.w_out; ox = ox + 1u) {
+  #|        let ix = i32(ox * p.sw + kx) - i32(p.pw);
+  #|        if (ix >= 0 && ix < i32(p.w_in)) {
+  #|          acc = fma(x[x_row + u32(ix)], dy[dy_row + ox], acc);
+  #|        }
+  #|      }
+  #|    }
+  #|  }
+  #|  dw[idx] = acc;
+  #|}
+
+///|
+/// Row-wise LayerNorm backward w.r.t. input `dX` (1 workgroup of 64 threads per row).
+const WGSL_LAYER_NORM_BWD : String =
+  #|struct Params {
+  #|  rows : u32,
+  #|  cols : u32,
+  #|  eps_bits : u32,
+  #|  pad0 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> x : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> dy : array<f32>;
+  #|@group(0) @binding(2) var<storage, read> gamma : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> dx : array<f32>;
+  #|@group(0) @binding(4) var<uniform> p : Params;
+  #|
+  #|var<workgroup> sh_a : array<f32, 64>;
+  #|var<workgroup> sh_b : array<f32, 64>;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let row = wid.y * nwg.x + wid.x;
+  #|  if (row >= p.rows) { return; }
+  #|  let tid = lid.x;
+  #|  let base = row * p.cols;
+  #|  let inv_cols = 1.0 / f32(p.cols);
+  #|  var s : f32 = 0.0;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) { s = s + x[base + c]; }
+  #|  sh_a[tid] = s;
+  #|  workgroupBarrier();
+  #|  for (var st : u32 = 32u; st > 0u; st = st >> 1u) {
+  #|    if (tid < st) { sh_a[tid] = sh_a[tid] + sh_a[tid + st]; }
+  #|    workgroupBarrier();
+  #|  }
+  #|  let mean = sh_a[0] * inv_cols;
+  #|  var v : f32 = 0.0;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) {
+  #|    let d = x[base + c] - mean;
+  #|    v = fma(d, d, v);
+  #|  }
+  #|  sh_b[tid] = v;
+  #|  workgroupBarrier();
+  #|  for (var st : u32 = 32u; st > 0u; st = st >> 1u) {
+  #|    if (tid < st) { sh_b[tid] = sh_b[tid] + sh_b[tid + st]; }
+  #|    workgroupBarrier();
+  #|  }
+  #|  let inv_std = inverseSqrt(sh_b[0] * inv_cols + bitcast<f32>(p.eps_bits));
+  #|  workgroupBarrier();
+  #|  var s_dy : f32 = 0.0;
+  #|  var s_dy_xhat : f32 = 0.0;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) {
+  #|    let xhat = (x[base + c] - mean) * inv_std;
+  #|    let gdy = dy[base + c] * gamma[c];
+  #|    s_dy = s_dy + gdy;
+  #|    s_dy_xhat = fma(gdy, xhat, s_dy_xhat);
+  #|  }
+  #|  sh_a[tid] = s_dy;
+  #|  sh_b[tid] = s_dy_xhat;
+  #|  workgroupBarrier();
+  #|  for (var st : u32 = 32u; st > 0u; st = st >> 1u) {
+  #|    if (tid < st) {
+  #|      sh_a[tid] = sh_a[tid] + sh_a[tid + st];
+  #|      sh_b[tid] = sh_b[tid] + sh_b[tid + st];
+  #|    }
+  #|    workgroupBarrier();
+  #|  }
+  #|  let m_dy = sh_a[0] * inv_cols;
+  #|  let m_dy_xhat = sh_b[0] * inv_cols;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) {
+  #|    let xhat = (x[base + c] - mean) * inv_std;
+  #|    let gdy = dy[base + c] * gamma[c];
+  #|    dx[base + c] = inv_std * (gdy - m_dy - xhat * m_dy_xhat);
+  #|  }
+  #|}
+
+///|
+/// Fused Softmax + Cross-Entropy forward loss and backward gradient `dLogits = (softmax - one_hot) / rows`.
+const WGSL_SOFTMAX_CE_BWD : String =
+  #|struct Params {
+  #|  rows : u32,
+  #|  cols : u32,
+  #|  pad0 : u32,
+  #|  pad1 : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read> logits : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> targets : array<u32>;
+  #|@group(0) @binding(2) var<storage, read_write> dlogits : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> losses : array<f32>;
+  #|@group(0) @binding(4) var<uniform> p : Params;
+  #|
+  #|var<workgroup> sh_max : array<f32, 64>;
+  #|var<workgroup> sh_sum : array<f32, 64>;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let row = wid.y * nwg.x + wid.x;
+  #|  if (row >= p.rows) { return; }
+  #|  let tid = lid.x;
+  #|  let base = row * p.cols;
+  #|  var mx : f32 = -3.4028234e38;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) { mx = max(mx, logits[base + c]); }
+  #|  sh_max[tid] = mx;
+  #|  workgroupBarrier();
+  #|  for (var st : u32 = 32u; st > 0u; st = st >> 1u) {
+  #|    if (tid < st) { sh_max[tid] = max(sh_max[tid], sh_max[tid + st]); }
+  #|    workgroupBarrier();
+  #|  }
+  #|  let rmax = sh_max[0];
+  #|  var sm : f32 = 0.0;
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) { sm = sm + exp(logits[base + c] - rmax); }
+  #|  sh_sum[tid] = sm;
+  #|  workgroupBarrier();
+  #|  for (var st : u32 = 32u; st > 0u; st = st >> 1u) {
+  #|    if (tid < st) { sh_sum[tid] = sh_sum[tid] + sh_sum[tid + st]; }
+  #|    workgroupBarrier();
+  #|  }
+  #|  let sum_exp = sh_sum[0];
+  #|  let inv_sum = 1.0 / sum_exp;
+  #|  let inv_rows = 1.0 / f32(p.rows);
+  #|  let tgt = targets[row];
+  #|  if (tid == 0u) {
+  #|    losses[row] = -(logits[base + tgt] - rmax - log(sum_exp));
+  #|  }
+  #|  for (var c : u32 = tid; c < p.cols; c = c + 64u) {
+  #|    let prob = exp(logits[base + c] - rmax) * inv_sum;
+  #|    let g = select(prob, prob - 1.0, c == tgt);
+  #|    dlogits[base + c] = g * inv_rows;
+  #|  }
+  #|}
+
+///|
+/// Fused GPU-resident AdamW optimizer step (updates `params`, `m`, `v` in-place in one pass).
+const WGSL_ADAMW_STEP : String =
+  #|struct Params {
+  #|  n : u32,
+  #|  lr_bits : u32,
+  #|  beta1_bits : u32,
+  #|  beta2_bits : u32,
+  #|  eps_bits : u32,
+  #|  wd_bits : u32,
+  #|  bc1_inv_bits : u32,
+  #|  bc2_inv_bits : u32,
+  #|};
+  #|@group(0) @binding(0) var<storage, read_write> param : array<f32>;
+  #|@group(0) @binding(1) var<storage, read> grad : array<f32>;
+  #|@group(0) @binding(2) var<storage, read_write> m_buf : array<f32>;
+  #|@group(0) @binding(3) var<storage, read_write> v_buf : array<f32>;
+  #|@group(0) @binding(4) var<uniform> p : Params;
+  #|
+  #|@compute @workgroup_size(64, 1, 1)
+  #|fn main(
+  #|  @builtin(workgroup_id) wid : vec3<u32>,
+  #|  @builtin(local_invocation_id) lid : vec3<u32>,
+  #|  @builtin(num_workgroups) nwg : vec3<u32>,
+  #|) {
+  #|  let i = (wid.y * nwg.x + wid.x) * 64u + lid.x;
+  #|  if (i >= p.n) { return; }
+  #|  let lr = bitcast<f32>(p.lr_bits);
+  #|  let b1 = bitcast<f32>(p.beta1_bits);
+  #|  let b2 = bitcast<f32>(p.beta2_bits);
+  #|  let eps = bitcast<f32>(p.eps_bits);
+  #|  let wd = bitcast<f32>(p.wd_bits);
+  #|  let bc1_inv = bitcast<f32>(p.bc1_inv_bits);
+  #|  let bc2_inv = bitcast<f32>(p.bc2_inv_bits);
+  #|  let g = grad[i];
+  #|  let m_new = b1 * m_buf[i] + (1.0 - b1) * g;
+  #|  let v_new = b2 * v_buf[i] + (1.0 - b2) * g * g;
+  #|  m_buf[i] = m_new;
+  #|  v_buf[i] = v_new;
+  #|  let m_hat = m_new * bc1_inv;
+  #|  let v_hat = v_new * bc2_inv;
+  #|  let w = param[i] * (1.0 - lr * wd);
+  #|  param[i] = w - lr * m_hat / (sqrt(v_hat) + eps);
+  #|}
+
+///|
 /// Returns the built-in WGSL shader source by canonical name, or `None` if unknown.
 /// Useful for inspecting shaders or exporting them to custom browser JS/WASM WebGPU pipelines.
 pub fn wgsl_shader(name : String) -> String? {
@@ -1319,12 +2315,29 @@ pub fn wgsl_shader(name : String) -> String? {
     "mcmc_gaussian" => Some(WGSL_MCMC_GAUSSIAN)
     "batch_fit_gauss1d" => Some(WGSL_BATCH_FIT_GAUSS1D)
     "csr_spmv" => Some(WGSL_CSR_SPMV)
+    "heat3d_step" => Some(WGSL_HEAT3D_STEP)
+    "allen_cahn3d_step" => Some(WGSL_ALLEN_CAHN3D_STEP)
+    "fdtd3d_h" => Some(WGSL_FDTD3D_H)
+    "fdtd3d_e" => Some(WGSL_FDTD3D_E)
+    "df_axpy" => Some(WGSL_DF_AXPY)
+    "df_matmul" => Some(WGSL_DF_MATMUL)
+    "df_heat2d_step" => Some(WGSL_DF_HEAT2D_STEP)
+    "complex_mul" => Some(WGSL_COMPLEX_MUL)
+    "bluestein_pad_extract" => Some(WGSL_BLUESTEIN_PAD_EXTRACT)
+    "rfft_unpack" => Some(WGSL_RFFT_UNPACK)
+    "irfft_pack" => Some(WGSL_IRFFT_PACK)
+    "transpose_f32" => Some(WGSL_TRANSPOSE_F32)
+    "conv2d_bwd_input" => Some(WGSL_CONV2D_BWD_INPUT)
+    "conv2d_bwd_weight" => Some(WGSL_CONV2D_BWD_WEIGHT)
+    "layer_norm_bwd" => Some(WGSL_LAYER_NORM_BWD)
+    "softmax_ce_bwd" => Some(WGSL_SOFTMAX_CE_BWD)
+    "adamw_step" => Some(WGSL_ADAMW_STEP)
     _ => None
   }
 }
 
 ///|
-/// Lists all 25 built-in WGSL compute shader names shipped in `gpu`.
+/// Lists all 42 built-in WGSL compute shader names shipped in `gpu`.
 pub fn wgsl_shader_names() -> Array[String] {
   [
     "matmul_tiled",
@@ -1352,5 +2365,22 @@ pub fn wgsl_shader_names() -> Array[String] {
     "mcmc_gaussian",
     "batch_fit_gauss1d",
     "csr_spmv",
+    "heat3d_step",
+    "allen_cahn3d_step",
+    "fdtd3d_h",
+    "fdtd3d_e",
+    "df_axpy",
+    "df_matmul",
+    "df_heat2d_step",
+    "complex_mul",
+    "bluestein_pad_extract",
+    "rfft_unpack",
+    "irfft_pack",
+    "transpose_f32",
+    "conv2d_bwd_input",
+    "conv2d_bwd_weight",
+    "layer_norm_bwd",
+    "softmax_ce_bwd",
+    "adamw_step",
   ]
 }

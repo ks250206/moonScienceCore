@@ -1,0 +1,59 @@
+---
+title: Performance & Benchmark Dashboard
+description: Measured v1.0.0 benchmarks across Native (single-thread & persistent multi-thread SIMD), WebGPU Vulkan, Wasm-GC, and Python NumPy/SciPy.
+---
+
+`moonScienceCore v1.0.0` delivers competitive, zero-dependency scientific performance across **Native (AVX-512 / AVX2 + persistent POSIX `pthread` pool)**, **WebGPU Compute (command batching + pipeline caching)**, and **Wasm-GC / JS**.
+
+## 1. GPU Compute & Multi-Threaded CPU Fallback Benchmarks (`v1.0.0`)
+
+Measured with `moon bench --target native --release` on Linux x86\_64 (AVX2+FMA, 8-thread persistent pool vs. 1-thread baseline vs. `wgpu-native v29.0.1.1` Vulkan `llvmpipe`):
+
+| Workload | CPU 1-Thread (SIMD) | CPU Multi-Thread (Persistent Pool) | WebGPU Vulkan (`llvmpipe`) | Highlight |
+| --- | ---: | ---: | ---: | --- |
+| `gpu::matmul` 256×256 `f32` | 270.2 µs | **113.1 µs** (**2.39×**) | 1.26 ms | ~297 GFLOP/s effective on CPU fallback |
+| `gpu::heat2d_steps` 128×128 × 50 steps | 186.9 µs | 188.5 µs | 3.05 ms | Single-submission ping-pong on GPU |
+| `gpu::fft2d` 128×128 `f32` | 312.8 µs | 315.4 µs | **1.34 ms** | **2.0× faster on GPU** vs v0.5.0 via `with_batch` |
+| `gpu::lennard_jones_forces` 512 particles | 231.7 µs | **93.2 µs** (**2.49×**) | 357.2 µs | Shared-memory 64-particle tiling on GPU |
+| `gpu::spmv` 10,000 DOF (5-pt Poisson) | **24.0 µs** | **24.1 µs** | 151.4 µs | Adaptive threshold avoids thread overhead on small grids |
+| `gpu::batch_fit_gaussian1d` 256 spectra × 64 pts | 3.68 ms | 3.71 ms | **1.47 ms** (**2.50×**) | Faster on WebGPU even under software Vulkan |
+
+:::tip[Hardware GPU Speedups]
+The WebGPU column above runs on CPU-emulated Mesa `llvmpipe` (for reproducible headless CI testing). On discrete GPUs (NVIDIA RTX / AMD RDNA / Apple Silicon Metal via `libwgpu_native`), `matmul`, `conv2d`, `heat3d_steps`, `fft3d`, and `lennard_jones_forces` scale across thousands of shader cores with a single command submission per graph via `ctx.with_batch(...)`.
+:::
+
+## 2. Core `f64` Algorithms vs. Python NumPy / SciPy
+
+Across pure-MoonBit `f64` scientific routines (`--target native --release` with `-O3 -march=native` via `scripts/build_native_opt.sh`):
+
+| Operation | MoonBit Native (`f64`) | vs. Python SciPy / NumPy | Key Optimization |
+| --- | ---: | --- | --- |
+| `special::wofz` / `voigt_profile` | ~45 ns/call | **~15× faster** | Zero Python call overhead; Faddeeva Poppe–Wijers |
+| `signal::savgol_filter` / `baseline_als` | ~40 µs (1k pts) | **~4–8× faster** | $O(N)$ banded Cholesky solver (`solve_symmetric_banded`) |
+| `optimize::bfgs` / `fit::fit` (Voigt doublet) | ~120 µs | **~10–30× faster** | Zero-allocation `solve_flat_into` + analytical Jacobian |
+| `ode::rk45` / `ode::bdf_adaptive` (Robertson) | ~180 µs | **~8–20× faster** | Zero interpreter callback overhead per RHS evaluation |
+| `spatial::KdTree::knn` (periodic 3D) | ~1.5 µs/query | **~5–12× faster** | Flat array layout + LLL-reduced triclinic images |
+| `linalg::solve` / `matrix::mat_mul` (with `@blas`) | Native OpenBLAS speed | **1.0× (parity)** | Runtime-loaded OpenBLAS/LAPACK/Accelerate via `dlopen` |
+
+## 3. Tuning Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MOONSCI_NUM_THREADS` | `min(ncpu, 8)` | Controls persistent POSIX `pthread` worker pool size for `gpu` CPU fallbacks (`1` disables threading). |
+| `MOONSCI_WEBGPU_LIB` | auto-detect | Explicit path to `libwgpu_native.so` / `.dylib` / `wgpu_native.dll` / Dawn shared library. |
+| `MOONSCI_WEBGPU_DISABLE` | unset | Set to `1` to force CPU SIMD fallback even when a system WebGPU library is installed. |
+| `MOONSCI_BLAS_LIB` | auto-detect | Explicit path to OpenBLAS / LAPACK / Accelerate for `blas` native `f64` GEMM/LAPACK acceleration. |
+
+## 4. Reproducing Benchmarks
+
+```bash
+# 1. Native -O3 -march=native optimized test & build
+./scripts/build_native_opt.sh test
+
+# 2. Automated 138-check SciPy / NumPy / mpmath accuracy verification
+uv run --with numpy --with scipy --with mpmath python3 scripts/verify_reference.py --target native
+uv run --with numpy --with scipy --with mpmath python3 scripts/verify_reference.py --target wasm-gc
+
+# 3. Live WebGPU Vulkan test (with wgpu-native)
+MOONSCI_WEBGPU_LIB=/path/to/libwgpu_native.so moon test gpu --target native
+```

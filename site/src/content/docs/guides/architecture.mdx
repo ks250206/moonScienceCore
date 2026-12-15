@@ -1,35 +1,45 @@
 ---
 title: Design Principles & Architecture
-description: Architectural rationale, 31-package 4-layer acyclic dependency graph, error conventions, and v0.5.0 package structure for moonScienceCore.
+description: Architectural rationale, 31-package 4-layer acyclic dependency graph, GPU/SIMD execution architecture, error conventions, and v1.0.0 package structure for moonScienceCore.
 ---
 
 ## Architecture Philosophy
 
-In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` builds bottom-up across **31 packages in 4 clean layers**:
+In MoonBit, standard arrays (`Array[Double]` and `FixedArray[Double]`) compile to tight unboxed loops across Wasm-GC, linear Wasm, JS, and Native targets. `moonScienceCore` **v1.0.0** builds bottom-up across **31 packages in 4 clean layers**:
 
 1. **Layer 1 (6 packages)** — Compact, strongly-typed mathematical primitives (`numeric`, `complex`, `vector`, `matrix`, `geometry`, `units`).
 2. **Layer 2 (14 packages)** — High-precision numerical algorithms (`linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph`).
 3. **Layer 3 (8 packages)** — Advanced scientific modeling, control, autograd & physics (`fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde`).
-4. **Layer 4 (3 packages)** — General N-dimensional tensors, NN ops, scientific I/O & WebGPU compute (`tensor`, `io`, `gpu`).
+4. **Layer 4 (3 packages)** — General N-dimensional tensors, NN ops, scientific I/O (`.csv`/`.npy`/`.npz`/`.safetensors`) & WebGPU compute (`tensor`, `io`, `gpu`).
 
 ## Core Design Principles
 
-| Principle | Implementation in `moonScienceCore` |
+| Principle | Implementation in `moonScienceCore` v1.0.0 |
 | --- | --- |
-| **Zero Build-Time External Deps** | Depends strictly on `moonbitlang/core` (optional runtime-loaded BLAS/WebGPU on `native` with automatic Pure MoonBit/SIMD fallback). |
-| **Float64 First (with GPU `f32`)** | Core scientific kernels operate in IEEE-754 `Double`; `gpu` provides GPU-resident `f32` compute and mixed-precision `f64` refinement. |
-| **Static Typing First** | Concrete, monomorphic value types (`Complex`, `Vec3`, `Mat3`, `Matrix`, `Tensor`, `GpuBuffer`, `GpuTensor`); no dynamic dtype erasure. |
-| **Explicit Allocation** | Immutable functional public APIs paired with explicit in-place kernels (`mat_mul_into`, `solve_flat_into`, `invert_flat_into`, `axpy_in_place`, `fft_in_place`). |
-| **Numerical Diagnostics** | Every solver returns structured convergence status, residual/gradient norms, rank/condition numbers, covariance, AIC/BIC, and confidence/credible intervals. |
-| **Cross-Platform** | Verified on `wasm-gc`, `wasm`, `js`, and `native` with `--deny-warn`. |
+| **Zero Build-Time External Deps** | Depends strictly on `moonbitlang/core` (optional runtime-loaded OpenBLAS/LAPACK/Accelerate and `wgpu-native`/Dawn WebGPU on `native` with automatic multi-threaded SIMD/Pure MoonBit fallback). |
+| **Float64 First (with GPU `f32` & Double-Float)** | Core scientific kernels operate in IEEE-754 `Double`; `gpu` provides GPU-resident `f32` compute, mixed-precision `f64` iterative refinement, and Dekker/Knuth **double-float (`hi + lo`)** GPU emulation (`GpuDoubleFloatBuffer`) delivering ~13–14 digit accuracy on standard `f32` WebGPU hardware. |
+| **Static Typing First** | Concrete, monomorphic value types (`Complex`, `Vec3`, `Mat3`, `Matrix`, `Tensor`, `SafeTensorEntry`, `GpuBuffer`, `GpuDoubleFloatBuffer`, `GpuTensor`); no dynamic dtype erasure. |
+| **Explicit Allocation & Batching** | Immutable functional public APIs paired with explicit in-place kernels (`mat_mul_into`, `solve_flat_into`, `invert_flat_into`, `axpy_in_place`, `fft_in_place`) and multi-pass WebGPU command batching (`begin_batch` / `end_batch` / `with_batch`). |
+| **Numerical Diagnostics** | Every solver returns structured convergence status, residual/gradient norms, rank/condition numbers, covariance, AIC/BIC, confidence/credible/BCa bootstrap intervals, and MCMC diagnostics. |
+| **Cross-Platform** | Verified on `wasm-gc`, `wasm`, `js`, and `native` with `--deny-warn`, plus browser/Deno WebGPU execution via `web/moonsci_webgpu_bridge.js`. |
 
-## Layer Architecture Overview (All 31 Packages)
+## Layer Architecture Overview (All 31 Packages — v1.0.0)
 
-| Layer | Scope | Packages | Status |
+| Layer | Scope | Packages | v1.0.0 Ecosystem Highlights |
 | --- | --- | --- | --- |
-| **Layer 1** | Mathematical Data Types & Units | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | ✅ Complete |
-| **Layer 2** | Numerical Algorithms & Solvers | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | ✅ Complete |
-| **Layer 3** | Advanced Modeling, Control & Simulation | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | ✅ Complete |
-| **Layer 4** | Tensors, NN Ops, Scientific I/O & WebGPU | `tensor`, `io`, `gpu` | ✅ Complete |
+| **Layer 1** | Mathematical Data Types & Units | `numeric`, `complex`, `vector`, `matrix`, `geometry`, `units` | `NumericError`, Kahan/Neumaier sums, `ComplexMatrix`, `MatrixView`, `Quaternion`, CODATA SI units |
+| **Layer 2** | Numerical Algorithms & Solvers | `linalg`, `blas`, `sparse`, `optimize`, `fft`, `signal`, `interpolate`, `special`, `integrate`, `roots`, `spatial`, `stats`, `random`, `graph` | `linalg` (`rsvd`, `qz`); `signal` (`lomb_scargle`, 1D NUFFT, 2D morphology/Otsu/connected components); `stats` (`adjust_pvalues_bh`, `adjust_pvalues_holm`, `bootstrap_bca_ci`) |
+| **Layer 3** | Advanced Modeling, Control & Simulation | `fit`, `autodiff`, `uncertainty`, `bayes`, `control`, `ode`, `mesh`, `pde` | `bayes` (`SparseGaussianProcess`, `constrained_bo` EFI, `suggest_batch_kriging_believer`); HMC/NUTS; `TensorTape`; Radau/BVP/DAE; FEM/spectral PDEs |
+| **Layer 4** | Tensors, NN Ops, Scientific I/O & WebGPU | `tensor`, `io`, `gpu` | `io` (`.npy`, `.npz` + `crc32`, `.safetensors`); `gpu` (**42 WGSL shaders**, command batching, double-float GPU, multi-threaded SIMD CPU fallback) |
+
+## GPU, Multi-Threaded SIMD & Browser WebGPU Architecture (v1.0.0)
+
+The `gpu` package and `internal/webgpu` runtime layer provide a unified execution model across every target:
+
+- **42 Built-In WGSL Shaders (`@gpu.wgsl_shader` / `@gpu.wgsl_shader_names`)**: Covers tiled `f32` GEMM, batched matmul, Conv2D/LayerNorm/MatMul forward & backward, AdamW, 2D/3D Heat, Allen–Cahn, Cahn–Hilliard, Wave, and FDTD PDEs, batched 1D/2D/3D complex & real FFTs, Lennard–Jones & Coulomb particle forces, PCG32 RNG, parallel MCMC, batch Levenberg–Marquardt fitting, CSR SpMV, CG/BiCGSTAB with mixed-precision `f64` refinement, and double-float (`df_axpy`, `df_matmul`, `df_heat2d_steps`) compute.
+- **Multi-Pass Command Batching**: `GpuContext::begin_batch`, `end_batch`, and `with_batch` record consecutive dispatches and buffer copies onto a single `WGPUCommandEncoder`, submitting once on the outermost `end_batch` to eliminate per-pass CPU–GPU synchronization overhead.
+- **Double-Float GPU Emulation**: `GpuDoubleFloatBuffer` splits IEEE-754 `Double` arrays into `(hi, lo)` `f32` storage buffer pairs and executes error-free TwoSum/TwoProd WGSL shaders for ~13–14 digit accuracy without requiring hardware `f64` shader extensions.
+- **Multi-Threaded CPU Fallback**: On `native`, when no WebGPU library (`wgpu-native` / Dawn) is present or `prefer_gpu=false`, `internal/webgpu` automatically dispatches to runtime-detected **AVX-512 / AVX2+FMA / C99 restrict** kernels parallelized across cores with POSIX **`pthreads`** (falling back cleanly to pure MoonBit on `wasm-gc`, `wasm`, and `js`).
+- **Browser & Deno WebGPU Bridge (`web/moonsci_webgpu_bridge.js`)**: `GpuContext::is_browser_gpu_present()` detects `navigator.gpu` on the `js` target, and the standalone zero-dependency ES module `MoonSciWebGpuBridge` compiles, caches, and executes any `@gpu.wgsl_shader(name)` pipeline (including single-submission ping-pong PDE stepping via `dispatchPingPong`) directly in Chrome, Edge, Safari, Firefox Nightly, or Deno.
 
 > **Cross-layer note:** Layer 3's `autodiff` imports Layer 4's `tensor` specifically for N-D reverse-mode `TensorTape` automatic differentiation. The package dependency graph remains strictly acyclic (`tensor` does not import `autodiff`).

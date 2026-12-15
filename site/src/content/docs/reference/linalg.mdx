@@ -1,11 +1,11 @@
 ---
-title: linalg — Real & Complex Factorizations, Eigen/Schur, Matrix Functions & Equations
-description: Complete API reference for ks250206/moonScienceCore/linalg covering blocked LU, Cholesky, Householder QR, Golub-Kahan SVD, symmetric/Hermitian & generalized eigh, Real Schur & general eig, pinv/lstsq/rank/cond/null_space, O(N) banded solvers, expm/sqrtm/logm, real & complex polar decomposition, Sylvester/Lyapunov/CARE/DARE matrix equations, and full complex linear algebra.
+title: linalg — Real & Complex Factorizations, Randomized SVD, Eigen/Schur/QZ, Matrix Functions & Equations
+description: Complete API reference for ks250206/moonScienceCore/linalg covering blocked LU, Cholesky, Householder QR, Golub-Kahan SVD, randomized SVD (rsvd), symmetric/Hermitian & generalized eigh, Real Schur, Generalized Real Schur (qz), general eig, pinv/lstsq/rank/cond/null_space, O(N) banded solvers, expm/sqrtm/logm, real & complex polar decomposition, Sylvester/Lyapunov/CARE/DARE matrix equations, and full complex linear algebra.
 ---
 
 **Package:** `ks250206/moonScienceCore/linalg`
 
-The `linalg` package provides comprehensive real and complex dense linear algebra, $O(N)$ banded solvers, transcendental matrix functions, polar decompositions, and control/electronic-structure matrix equation solvers in pure MoonBit with zero BLAS/LAPACK FFI dependencies. It implements Level-3 blocked LU and Cholesky, Householder QR, Chan's R-SVD / Golub–Kahan implicit-shift bidiagonal SVD, Householder tridiagonalization + implicit-shift QL symmetric/Hermitian eigendecomposition (`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`), canonical Real Schur (`schur`) and general non-symmetric eigensolvers (`eig_values`, `eig`), Moore–Penrose pseudoinverse / SVD least-squares / rank / condition number / null space, Higham adaptive Padé `expm`, Björck–Hammarling `sqrtm`, inverse scaling-and-squaring `logm`, real and complex SVD `polar` decompositions, Bartels–Stewart `solve_sylvester`, continuous & discrete Lyapunov (`solve_lyapunov`, `solve_discrete_lyapunov`), and Algebraic Riccati Equation solvers (`solve_care`, `solve_dare`).
+The `linalg` package provides comprehensive real and complex dense linear algebra, $O(N)$ banded solvers, transcendental matrix functions, polar decompositions, and control/electronic-structure matrix equation solvers in pure MoonBit with zero BLAS/LAPACK FFI dependencies. It implements Level-3 blocked LU and Cholesky, Householder QR, Chan's R-SVD / Golub–Kahan implicit-shift bidiagonal SVD, Halko–Martinsson–Tropp randomized low-rank SVD (`rsvd`), Householder tridiagonalization + implicit-shift QL symmetric/Hermitian eigendecomposition (`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`), canonical Real Schur (`schur`), Moler–Stewart Generalized Real Schur (`qz`), and general non-symmetric eigensolvers (`eig_values`, `eig`), Moore–Penrose pseudoinverse / SVD least-squares / rank / condition number / null space, Higham adaptive Padé `expm`, Björck–Hammarling `sqrtm`, inverse scaling-and-squaring `logm`, real and complex SVD `polar` decompositions, Bartels–Stewart `solve_sylvester`, continuous & discrete Lyapunov (`solve_lyapunov`, `solve_discrete_lyapunov`), and Algebraic Riccati Equation solvers (`solve_care`, `solve_dare`).
 
 ## Target & OS Support
 
@@ -19,8 +19,8 @@ The `linalg` package provides comprehensive real and complex dense linear algebr
 ## Mathematical & Algorithmic Overview
 
 - **Blocked Level-3 LU & Cholesky:** `lu` and `cholesky` switch to Level-3 right-looking blocked factorizations ($n_b = 32$) calling `@matrix.dgemm_raw` for $n \ge 128$ (LU) / $n \ge 64$ (Cholesky), with scale-invariant partial pivoting in LU and unit-stride row-major multi-RHS triangular solves in `solve_matrix` and `inv`.
-- **Tridiagonal QL & Bidiagonal Golub–Kahan QR:** Both real (`eigh`, `svd`) and complex (`eigh_complex`, `svd_complex`) spectral decompositions reduce to real tridiagonal / upper bidiagonal form via row-major Householder reflectors and backward orthogonal/unitary accumulation, then apply real Givens rotations directly to contiguous transposed rows.
-- **Canonical Real Schur & Non-Symmetric `eig`:** `schur` reduces $A$ to upper Hessenberg form and runs Francis implicit double-shift QR with `dlanv2`-style $2\times 2$ canonicalization ($t_{11} = t_{22}$, $t_{12} t_{21} < 0$). `eig` solves upper-quasi-triangular back-substitutions in unboxed real/complex arithmetic and transforms all vectors via a single batched GEMM $V = Z Y$.
+- **Tridiagonal QL, Bidiagonal Golub–Kahan QR & Randomized SVD:** Both real (`eigh`, `svd`) and complex (`eigh_complex`, `svd_complex`) spectral decompositions reduce to real tridiagonal / upper bidiagonal form via row-major Householder reflectors and backward orthogonal/unitary accumulation, then apply real Givens rotations directly to contiguous transposed rows. `rsvd` implements the Halko–Martinsson–Tropp randomized range finder with a deterministic SplitMix64 + Xoshiro256** Box–Muller Gaussian test matrix, `n_iter` QR-stabilized subspace power iterations, and exact projected thin SVD.
+- **Canonical Real Schur, Generalized Real Schur (QZ) & Non-Symmetric `eig`:** `schur` reduces $A$ to upper Hessenberg form and runs Francis implicit double-shift QR with `dlanv2`-style $2\times 2$ canonicalization ($t_{11} = t_{22}$, $t_{12} t_{21} < 0$). `qz` implements the Moler–Stewart QZ algorithm on a general real matrix pair $(A, B)$: Householder QR reduction of $B$, Givens Hessenberg–triangular reduction, and implicit Francis single/double-shift QZ iterations yielding $A = Q S Z^T$, $B = Q T Z^T$ with exact handling of singular $B$ (infinite generalized eigenvalues $\beta_i = 0$). `eig` solves upper-quasi-triangular back-substitutions in unboxed real/complex arithmetic and transforms all vectors via a single batched GEMM $V = Z Y$.
 - **Matrix Functions & Polar Decomposition:**
   - `expm`: Higham (2005) adaptive scaling-and-squaring with diagonal Padé(3/5/7/9/13) approximants.
   - `sqrtm`: Symmetric eigendecomposition fast path, or Björck–Hammarling on Real Schur form with inline $1\times 1$ / $2\times 1$ / $1\times 2$ / $2\times 2$ Sylvester blocks.
@@ -67,11 +67,11 @@ This package defines no package-level constants or custom error types. All falli
 
 | Variant | Trigger Condition in `linalg` |
 | :--- | :--- |
-| `@numeric.InvalidDimension(String)` | Non-square matrix where square is required (`lu`, `cholesky`, `det`, `inv`, `eigh`, `eig_values`, `schur`, `eig`, `expm`, `sqrtm`, `logm`, `solve_care`, `solve_dare`, etc.), mismatched RHS or multi-RHS shapes, underdetermined `qr_solve`, or inconsistent band lengths in `solve_tridiagonal` / `solve_symmetric_pentadiagonal`. |
+| `@numeric.InvalidDimension(String)` | Non-square matrix where square is required (`lu`, `cholesky`, `det`, `inv`, `eigh`, `eig_values`, `schur`, `qz`, `eig`, `expm`, `sqrtm`, `logm`, `solve_care`, `solve_dare`, etc.), empty matrix in `rsvd`, mismatched RHS or multi-RHS shapes, underdetermined `qr_solve`, or inconsistent band lengths in `solve_tridiagonal` / `solve_symmetric_pentadiagonal`. |
 | `@numeric.SingularMatrix(String)` | Zero or numerically singular pivot in `lu`, `solve`, `inv`, `lu_solve`, `qr_solve`, `solve_complex`, `inv_complex`, `solve_tridiagonal`, or singular block in `sqrtm` / `solve_sylvester` / `solve_discrete_lyapunov`. |
 | `@numeric.NotPositiveDefinite(String)` | Non-positive pivot in `cholesky`, `cholesky_complex`, `eigh_generalized`, `eigh_complex_generalized`, or `solve_symmetric_pentadiagonal`. |
-| `@numeric.InvalidInput(String)` | Non-positive real eigenvalue in `logm`, negative real eigenvalue in `sqrtm`, or degenerate $2\times 2$ Schur block. |
-| `@numeric.NonConvergence(String)` | Exceeding `max_iter` / `max_sweeps` in `eigh`, `svd`, `eigh_complex`, `svd_complex`, `eig_values`, `schur`, `eig`, or 60 SDA iterations in `solve_dare`. |
+| `@numeric.InvalidInput(String)` | Invalid `rank`, `oversampling`, or `n_iter` in `rsvd`, non-positive real eigenvalue in `logm`, negative real eigenvalue in `sqrtm`, or degenerate $2\times 2$ Schur block. |
+| `@numeric.NonConvergence(String)` | Exceeding `max_iter` / `max_sweeps` in `eigh`, `svd`, `eigh_complex`, `svd_complex`, `eig_values`, `schur`, `qz`, `eig`, or 60 SDA iterations in `solve_dare`. |
 | `@numeric.NumericalInstability(String)` | Hamiltonian matrix in `solve_care` lacks an $n$-dimensional stable invariant subspace ($\operatorname{Re}\lambda < 0$). |
 
 ---
@@ -205,6 +205,33 @@ pub struct SchurResult {
 | `t` | `@matrix.Matrix` | Canonical upper quasi-triangular Real Schur form ($1\times 1$ real and $2\times 2$ complex-conjugate diagonal blocks). |
 | `z` | `@matrix.Matrix` | Orthogonal Schur transformation matrix ($Z^T Z = I$). |
 | `eigenvalues` | `Array[@complex.Complex]` | Complex eigenvalues extracted in top-down Schur block order. |
+
+### `QzResult`
+
+Result of Generalized Real Schur Decomposition (`qz`, Moler–Stewart QZ decomposition) of a real square matrix pair $(A, B)$ satisfying $A = Q S Z^T$ and $B = Q T Z^T$.
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QzResult {
+  s : @matrix.Matrix
+  t : @matrix.Matrix
+  q : @matrix.Matrix
+  z : @matrix.Matrix
+  alpha_re : Array[Double]
+  alpha_im : Array[Double]
+  beta : Array[Double]
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `s` | `@matrix.Matrix` | Upper quasi-triangular real matrix ($1\times 1$ real and $2\times 2$ complex-conjugate diagonal blocks) in $A = Q S Z^T$. |
+| `t` | `@matrix.Matrix` | Upper triangular real matrix in $B = Q T Z^T$. |
+| `q` | `@matrix.Matrix` | Left orthogonal transformation matrix ($Q^T Q = I$). |
+| `z` | `@matrix.Matrix` | Right orthogonal transformation matrix ($Z^T Z = I$). |
+| `alpha_re` | `Array[Double]` | Real parts $\alpha_{\text{re}}[i]$ of generalized eigenvalue numerators (length $n$). |
+| `alpha_im` | `Array[Double]` | Imaginary parts $\alpha_{\text{im}}[i]$ of generalized eigenvalue numerators (length $n$; non-zero in conjugate pairs for $2\times 2$ blocks). |
+| `beta` | `Array[Double]` | Non-negative real denominators $\beta[i]$ (length $n$). Finite generalized eigenvalues are $\lambda_i = (\alpha_{\text{re}}[i] + i \alpha_{\text{im}}[i]) / \beta[i]$; **`beta[i] == 0.0` indicates an infinite generalized eigenvalue** (arising when $B$ is singular). |
 
 ### `EigResult`
 
@@ -460,6 +487,32 @@ pub fn svd(
 
 Thin Singular Value Decomposition $A = U \operatorname{diag}(s) V^T$ for any $m \times n$ matrix via Chan's R-SVD / Householder bidiagonalization + Golub–Kahan implicit-shift QR. Singular values are non-negative and descending. Raises `@numeric.NonConvergence` if QR iterations exceed `max_sweeps`.
 
+#### `rsvd`
+
+```moonbit
+pub fn rsvd(
+  a : @matrix.Matrix,
+  rank : Int,
+  oversampling? : Int = 10,
+  n_iter? : Int = 2,
+  seed? : UInt64 = 42UL,
+) -> SvdResult raise @numeric.NumericError
+```
+
+Randomized Singular Value Decomposition (Halko–Martinsson–Tropp 2011) computing a truncated rank-`rank` approximation $A \approx U \operatorname{diag}(s) V^T$ in $O(m n \cdot l)$ time where $l = \min(\text{rank} + \text{oversampling}, \min(m, n))$:
+
+- Draws a deterministic $n \times l$ Gaussian test matrix $\Omega$ using SplitMix64-seeded Xoshiro256** and Box–Muller transforms (reproducible across all targets for a given `seed`).
+- Forms range sketch $Y = A \Omega$, orthogonalizes via thin QR, and runs `n_iter` QR-stabilized subspace power iterations ($Z = A^T Q$, $Q_z = \operatorname{qr}(Z).q$, $Y = A Q_z$, $Q = \operatorname{qr}(Y).q$) for high accuracy on slowly decaying singular spectra.
+- Projects $B = Q^T A$ ($l \times n$), computes exact thin `svd(B)`, and truncates to `rank`: `u` ($m \times \text{rank}$, orthonormal columns), `s` (length `rank`, non-negative descending), and `vt` ($\text{rank} \times n$, orthonormal rows).
+
+Raises `@numeric.InvalidDimension` if `a` is empty ($m = 0$ or $n = 0$), `@numeric.InvalidInput` if `rank <= 0`, `rank > min(m, n)`, `oversampling < 0`, or `n_iter < 0`, or `@numeric.NonConvergence` if the projected SVD fails to converge.
+
+```moonbit
+// Rank-5 randomized SVD of a 60 x 40 matrix (deterministic across targets)
+let approx = @linalg.rsvd(a, 5, oversampling=8, n_iter=2, seed=42UL)
+// approx.u : [60, 5], approx.s : len 5, approx.vt : [5, 40]
+```
+
 #### `pinv`
 
 ```moonbit
@@ -560,6 +613,43 @@ pub fn schur(
 ```
 
 Canonical Real Schur decomposition $A = Z T Z^T$ with orthogonal `z` and upper quasi-triangular `t` ($1\times 1$ real and canonical $2\times 2$ complex-conjugate blocks). Raises `@numeric.InvalidDimension` or `@numeric.NonConvergence`.
+
+#### `qz`
+
+```moonbit
+pub fn qz(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> QzResult raise @numeric.NumericError
+```
+
+Generalized Real Schur Decomposition (Moler–Stewart 1973 QZ algorithm) of a real square matrix pencil $(A, B)$:
+
+$$A = Q S Z^T, \qquad B = Q T Z^T$$
+
+where `q` and `z` are orthogonal ($Q^T Q = I$, $Z^T Z = I$), `t` is upper triangular, and `s` is upper quasi-triangular ($1\times 1$ real blocks and $2\times 2$ complex-conjugate blocks). Reduces $B$ via Householder QR, transforms $(S, T)$ to Hessenberg–triangular form using Givens rotations, runs implicit Francis single/double-shift QZ iterations with deflation, and extracts the generalized eigenvalues in top-down block order as `(alpha_re[i], alpha_im[i], beta[i])`:
+
+- **Finite generalized eigenvalues:** $\lambda_i = (\alpha_{\text{re}}[i] + i \alpha_{\text{im}}[i]) / \beta[i]$ when `beta[i] > 0.0`.
+- **Singular `B` / infinite eigenvalues:** Handled cleanly without inverting `B`; zero diagonal entries of `T` produce `beta[i] == 0.0` (representing $\lambda_i = \infty$).
+
+Supports general non-symmetric pairs $(A, B)$ (such as descriptor systems / DAE pencils and generalized control problems) as well as $0 \times 0$ and $1 \times 1$ edge cases. Raises `@numeric.InvalidDimension` if `a` or `b` is non-square or their dimensions differ, or `@numeric.NonConvergence` if QZ iterations fail to converge.
+
+```moonbit
+// Generalized Real Schur decomposition of a matrix pencil (A, B), including singular B
+let res = @linalg.qz(a, b)
+// Verify reconstruction: A ~= Q * S * Z^T, B ~= Q * T * Z^T
+let a_rec = res.q.mat_mul(res.s).mat_mul(res.z.transpose())
+let b_rec = res.q.mat_mul(res.t).mat_mul(res.z.transpose())
+for i = 0; i < res.beta.length(); i = i + 1 {
+  if res.beta[i] == 0.0 {
+    println("eigenvalue[\{i}] = infinity (alpha = \{res.alpha_re[i]})")
+  } else {
+    let re = res.alpha_re[i] / res.beta[i]
+    let im = res.alpha_im[i] / res.beta[i]
+    println("eigenvalue[\{i}] = \{re} + \{im}i")
+  }
+}
+```
 
 #### `eig`
 

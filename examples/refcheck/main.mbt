@@ -456,6 +456,81 @@ fn run_refcheck() -> String raise @numeric.NumericError {
   sb.write_string("    \{q}wishart_logpdf\{q}: \{wish_lp},\n")
   sb.write_string("    \{q}c2d_zoh_a\{q}: \{json_matrix(ss_disc.a)},\n")
   sb.write_string("    \{q}c2d_zoh_b\{q}: \{json_matrix(ss_disc.b)}\n")
+  sb.write_string("  },\n")
+
+  // 13. v1.0 additions: eigsh(sigma), rsvd, qz, lomb_scargle, nufft, BH/Holm, .npz, .safetensors
+  let n_p = 40
+  let p_coo = @sparse.CooMatrix::new(n_p, n_p)
+  for i = 0; i < n_p; i = i + 1 {
+    p_coo.push(i, i, 2.0)
+    if i > 0 { p_coo.push(i, i - 1, -1.0) }
+    if i + 1 < n_p { p_coo.push(i, i + 1, -1.0) }
+  }
+  let p_csr = p_coo.to_csr()
+  let eig_si = @sparse.eigsh(p_csr, 3, sigma=1.8)
+
+  let rsvd_m = @matrix.Matrix::from_fn(24, 16, fn(i, j) {
+    let fi = i.to_double()
+    let fj = j.to_double()
+    3.0 * @math.sin(0.3 * fi) * @math.cos(0.4 * fj) +
+    1.5 * @math.cos(0.5 * fi) * @math.sin(0.2 * fj) +
+    0.4 * @math.sin(0.9 * fi + 0.1) * @math.cos(0.7 * fj - 0.2)
+  })
+  let rsvd_res = @linalg.rsvd(rsvd_m, 3, oversampling=6, n_iter=2, seed=42UL)
+
+  let qz_a = @matrix.Matrix::from_rows([
+    [3.0, -2.0, 0.5, 1.0],
+    [2.0, 3.0, -1.0, 0.2],
+    [0.1, 0.4, 4.0, -0.5],
+    [-0.3, 0.2, 0.8, 2.5],
+  ])
+  let qz_b = @matrix.Matrix::from_rows([
+    [2.0, 0.3, -0.1, 0.2],
+    [0.1, 1.8, 0.4, -0.2],
+    [-0.2, 0.1, 2.5, 0.3],
+    [0.0, -0.3, 0.2, 1.5],
+  ])
+  let qz_res = @linalg.qz(qz_a, qz_b)
+  let qz_eigs : Array[@complex.Complex] = Array::makei(4, fn(i) {
+    @complex.Complex::new(
+      qz_res.alpha_re[i] / qz_res.beta[i],
+      qz_res.alpha_im[i] / qz_res.beta[i],
+    )
+  })
+
+  let ls_t = [0.0, 0.3, 0.85, 1.2, 1.9, 2.4, 3.1, 3.7, 4.5, 5.2, 6.0, 6.8]
+  let ls_y = ls_t.map(fn(t) { 1.5 * @math.sin(2.0 * t + 0.4) + 0.5 * @math.cos(0.7 * t) })
+  let ls_w = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+  let ls_pow = @signal.lomb_scargle(ls_t, ls_y, ls_w, precenter=true, normalize=false)
+
+  let nu_x = [-2.5, -1.3, -0.4, 0.2, 0.9, 1.7, 2.8]
+  let nu_re = [1.0, -0.5, 0.8, 2.1, -1.2, 0.4, 0.9]
+  let nu_im = [0.3, 1.1, -0.6, 0.2, 0.7, -0.9, 0.5]
+  let (nu1_re, nu1_im) = @signal.nufft1d_type1(nu_x, nu_re, nu_im, 8, sign=-1, eps=1.0e-12)
+  let nu1_cplx = Array::makei(8, fn(i) { @complex.Complex::new(nu1_re[i], nu1_im[i]) })
+
+  let pvals = [0.001, 0.04, 0.03, 0.2, 0.008, 0.6]
+  let p_bh = @stats.adjust_pvalues_bh(pvals)
+  let p_holm = @stats.adjust_pvalues_holm(pvals)
+
+  let npz_t1 = @tensor.Tensor::new([2, 2], [1.5, -2.25, 3.0, 4.5])
+  let npz_t2 = @tensor.Tensor::new([3], [10.0, 20.0, 30.0])
+  let npz_hex = bytes_to_hex(@io.encode_npz([("a", npz_t1), ("b", npz_t2)]))
+
+  let st_e1 = @io.SafeTensorEntry::from_f64("weights", [2, 2], [1.25, -0.5, 2.75, 4.0])
+  let st_e2 = @io.SafeTensorEntry::from_i32("ids", [3], [7, -42, 1024])
+  let st_hex = bytes_to_hex(@io.encode_safetensors([st_e1, st_e2], metadata=[("format", "msc")]))
+
+  sb.write_string("  \{q}v10\{q}: {\n")
+  sb.write_string("    \{q}eigsh_sigma\{q}: \{json_array(eig_si.values)},\n")
+  sb.write_string("    \{q}rsvd_s\{q}: \{json_array(rsvd_res.s)},\n")
+  sb.write_string("    \{q}qz_eigs\{q}: \{json_complex_array(qz_eigs)},\n")
+  sb.write_string("    \{q}lomb_scargle\{q}: \{json_array(ls_pow)},\n")
+  sb.write_string("    \{q}nufft1\{q}: \{json_complex_array(nu1_cplx)},\n")
+  sb.write_string("    \{q}p_bh\{q}: \{json_array(p_bh)},\n")
+  sb.write_string("    \{q}p_holm\{q}: \{json_array(p_holm)},\n")
+  sb.write_string("    \{q}npz_hex\{q}: \{q}\{npz_hex}\{q},\n")
+  sb.write_string("    \{q}safetensors_hex\{q}: \{q}\{st_hex}\{q}\n")
   sb.write_string("  }\n")
   sb.write_string("}\n")
   sb.to_string()

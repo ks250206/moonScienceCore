@@ -14,7 +14,7 @@ export default defineConfig({
     starlight({
       title: 'moonScienceCore',
       description:
-        'Pure MoonBit scientific computing foundation (31 packages): mathematical data types, real/complex linear algebra & Riccati/Lyapunov/logm/polar, sparse solvers & matrix-free LOBPCG/Davidson, optimization (LM/TRF/BFGS/AdamW/CMA-ES/NSGA-II), 1D/2D/3D FFT/RFFT3/DCT/DST/CZT, real-time SOS/Lock-In/Hampel signal processing, ND interpolation, Gauss-Laguerre/Hermite/Lebedev quadrature, SCF Anderson/Broyden mixing, spatial geometry & distance/kernel matrices, ML & multivariate stats (NMF/ICA/KRR/Logistic), Tensor reverse-mode autodiff, HMC/NUTS & BayesOpt, ODE/Radau/BVP/DAE, PDE/FEM, graph algorithms, control (PID/Kalman/EKF/UKF/RTS/LQR/DLQR/LQE), N-D tensors, WebGPU compute (25 WGSL shaders + SIMD fallback), and NumPy .npy / CSV I/O.',
+        'Pure MoonBit scientific computing foundation (v1.0.0, 31 packages): mathematical data types, real/complex linear algebra (QZ/rSVD/Riccati/Lyapunov/logm/polar), sparse solvers (shift-and-invert eigsh/svds/LOBPCG/Davidson), optimization (LM/TRF/BFGS/AdamW/CMA-ES/NSGA-II), 1D/2D/3D FFT/RFFT3/DCT/DST/CZT, signal processing (SOS/Lock-In/Hampel/Lomb-Scargle/NUFFT/2D morphology), ND interpolation, Gauss-Laguerre/Hermite/Lebedev quadrature, SCF Anderson/Broyden mixing, spatial geometry & distance/kernel matrices, ML & stats (NMF/ICA/KRR/Logistic/BH/Holm/BCa), Tensor reverse-mode autodiff, HMC/NUTS & Sparse/Constrained/Batch BayesOpt, ODE/Radau/BVP/DAE, PDE/FEM, graph algorithms, control (PID/Kalman/EKF/UKF/RTS/LQR/DLQR/LQE), N-D tensors, WebGPU compute (42 WGSL shaders, 3D PDEs, double-float, GPU backward/AdamW, batched commands, multi-threaded SIMD fallback), and .npy / .npz / .safetensors / CSV I/O.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -53,6 +53,16 @@ export default defineConfig({
               label: 'Design Principles & Architecture',
               translations: { ja: '設計原則・アーキテクチャ' },
               slug: 'guides/architecture',
+            },
+            {
+              label: 'Performance & Benchmark Dashboard',
+              translations: { ja: 'パフォーマンス・ベンチマーク一覧' },
+              slug: 'guides/benchmarks',
+            },
+            {
+              label: 'Interactive Browser WebGPU Demo',
+              translations: { ja: 'インタラクティブ WebGPU デモ' },
+              slug: 'guides/webgpu-demo',
             },
           ],
         },
@@ -224,13 +234,13 @@ export default defineConfig({
               slug: 'reference/tensor',
             },
             {
-              label: 'gpu — WebGPU Compute (25 WGSL Shaders, PDE/FFT/MD/SpMV & SIMD Fallback)',
-              translations: { ja: 'gpu — WebGPU コンピュート（25 WGSL・PDE/FFT/MD/SpMV & SIMD フォールバック）' },
+              label: 'gpu — WebGPU Compute (42 WGSL Shaders, 3D PDE, Double-Float & Training)',
+              translations: { ja: 'gpu — WebGPU コンピュート（42 WGSL・3D PDE・擬似倍精度・学習）' },
               slug: 'reference/gpu',
             },
             {
-              label: 'io — Pure MoonBit NumPy .npy & Scientific CSV/TSV',
-              translations: { ja: 'io — 純 MoonBit NumPy .npy & 科学技術 CSV/TSV' },
+              label: 'io — Pure MoonBit .npy, .npz, .safetensors & Scientific CSV/TSV',
+              translations: { ja: 'io — 純 MoonBit .npy / .npz / .safetensors & 科学技術 CSV/TSV' },
               slug: 'reference/io',
             },
           ],

@@ -1,11 +1,11 @@
 ---
-title: linalg — 実・複素行列分解・固有値/Schur・行列関数・行列方程式
-description: ks250206/moonScienceCore/linalg パッケージの完全 API リファレンス。ブロック LU・Cholesky・Householder QR・Golub-Kahan SVD、対称/エルミートおよび一般化 eigh、実 Schur 分解と一般 eig、pinv/lstsq/rank/cond/null_space、O(N) 帯行列ソルバ、expm/sqrtm/logm、実・複素極分解、Sylvester/Lyapunov/CARE/DARE 行列方程式、複素線形代数全般。
+title: linalg — 実・複素行列分解・乱択 SVD・固有値/Schur/QZ・行列関数・行列方程式
+description: ks250206/moonScienceCore/linalg パッケージの完全 API リファレンス。ブロック LU・Cholesky・Householder QR・Golub-Kahan SVD・乱択 SVD (rsvd)、対称/エルミートおよび一般化 eigh、実 Schur 分解・一般化実 Schur 分解 (qz)・一般 eig、pinv/lstsq/rank/cond/null_space、O(N) 帯行列ソルバ、expm/sqrtm/logm、実・複素極分解、Sylvester/Lyapunov/CARE/DARE 行列方程式、複素線形代数全般。
 ---
 
 **パッケージ:** `ks250206/moonScienceCore/linalg`
 
-`ks250206/moonScienceCore/linalg` は、BLAS/LAPACK 等の外部 C FFI を一切使わずに、実数・複素数の密行列線形代数、$O(N)$ 帯行列ソルバ、超越行列関数、極分解、および制御・電子状態計算向けの行列方程式ソルバを純粋 MoonBit で実装したパッケージです。Level-3 ブロック LU・Cholesky、Householder QR、Golub–Kahan 二重対角 SVD、Householder 三重対角化＋陰的シフト QL 対称/エルミート固有値分解（`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`）、正準実 Schur 分解（`schur`）と一般非対称固有値・固有ベクトル（`eig_values`, `eig`）、擬似逆行列・最小二乗・ランク・条件数・零空間、Higham 適応 Padé `expm`、Björck–Hammarling `sqrtm`、逆スケーリング平方根 `logm`、実・複素極分解（`polar`, `polar_complex`）、Bartels–Stewart `solve_sylvester`、連続・離散 Lyapunov（`solve_lyapunov`, `solve_discrete_lyapunov`）、および連続・離散代数 Riccati 方程式（`solve_care`, `solve_dare`）を網羅します。
+`ks250206/moonScienceCore/linalg` は、BLAS/LAPACK 等の外部 C FFI を一切使わずに、実数・複素数の密行列線形代数、$O(N)$ 帯行列ソルバ、超越行列関数、極分解、および制御・電子状態計算向けの行列方程式ソルバを純粋 MoonBit で実装したパッケージです。Level-3 ブロック LU・Cholesky、Householder QR、Golub–Kahan 二重対角 SVD、Halko–Martinsson–Tropp 乱択低ランク SVD（`rsvd`）、Householder 三重対角化＋陰的シフト QL 対称/エルミート固有値分解（`eigh`, `eigh_generalized`, `eigh_complex`, `eigh_complex_generalized`）、正準実 Schur 分解（`schur`）、Moler–Stewart 一般化実 Schur 分解（`qz`）、一般非対称固有値・固有ベクトル（`eig_values`, `eig`）、擬似逆行列・最小二乗・ランク・条件数・零空間、Higham 適応 Padé `expm`、Björck–Hammarling `sqrtm`、逆スケーリング平方根 `logm`、実・複素極分解（`polar`, `polar_complex`）、Bartels–Stewart `solve_sylvester`、連続・離散 Lyapunov（`solve_lyapunov`, `solve_discrete_lyapunov`）、および連続・離散代数 Riccati 方程式（`solve_care`, `solve_dare`）を網羅します。
 
 ## 対応ターゲット・対応 OS
 
@@ -19,8 +19,8 @@ description: ks250206/moonScienceCore/linalg パッケージの完全 API リフ
 ## 数理モデルとアルゴリズム
 
 - **Level-3 ブロック LU / Cholesky:** `lu`（$n \ge 128$）および `cholesky`（$n \ge 64$）は `@matrix.dgemm_raw` を用いるブロック幅 $n_b = 32$ の右向きブロック分解へ自動切替し、`solve_matrix` と `inv` は行優先マルチ右辺三角ソルブで高速化しています。
-- **三重対角 QL・二重対角 Golub–Kahan QR:** 実数（`eigh`, `svd`）および複素数（`eigh_complex`, `svd_complex`）いずれも Householder 変換＋後退直交/ユニタリ蓄積で実三重対角・実上二重対角へ帰着し、連続転置行へ直接実 Givens 回転を適用します。
-- **正準実 Schur 分解と一般非対称 `eig`:** `schur` は上 Hessenberg 化と Francis 陰的二重シフト QR、`dlanv2` 型 $2\times 2$ 正準化（$t_{11} = t_{22}, t_{12}t_{21} < 0$）を行います。`eig` は準上三角後退代入を非ボックス複素演算で行い、単一のバッチ GEMM $V = Z Y$ で右固有ベクトルを構成します。
+- **三重対角 QL・二重対角 Golub–Kahan QR・乱択 SVD:** 実数（`eigh`, `svd`）および複素数（`eigh_complex`, `svd_complex`）いずれも Householder 変換＋後退直交/ユニタリ蓄積で実三重対角・実上二重対角へ帰着し、連続転置行へ直接実 Givens 回転を適用します。`rsvd` は SplitMix64＋Xoshiro256** の決定論的 Box–Muller ガウス試験行列と `n_iter` 回の QR 安定化部分空間べき乗反復による Halko–Martinsson–Tropp 乱択 SVD を実行します。
+- **正準実 Schur 分解・一般化実 Schur 分解 (QZ)・一般非対称 `eig`:** `schur` は上 Hessenberg 化と Francis 陰的二重シフト QR、`dlanv2` 型 $2\times 2$ 正準化（$t_{11} = t_{22}, t_{12}t_{21} < 0$）を行います。`qz` は実正方行列対 $(A, B)$ に対する Moler–Stewart QZ アルゴリズム（$B$ の Householder QR、Givens 回転による Hessenberg–上三角化、陰的 Francis 単一／二重シフト QZ 反復）により $A = Q S Z^T$, $B = Q T Z^T$ を計算し、特異な $B$（$\beta_i = 0$ の無限大一般化固有値）も安全に扱います。`eig` は準上三角後退代入を非ボックス複素演算で行い、単一のバッチ GEMM $V = Z Y$ で右固有ベクトルを構成します。
 - **行列関数と極分解:**
   - `expm`: Higham (2005) 適応スケーリング＆2 乗法＋対角 Padé(3/5/7/9/13) 近似。
   - `sqrtm`: 対称高速パス、または実 Schur 形上の Björck–Hammarling 法。
@@ -67,11 +67,11 @@ fn linalg_demo() -> Unit raise @numeric.NumericError {
 
 | バリアント | `linalg` での発生条件 |
 | :--- | :--- |
-| `@numeric.InvalidDimension(String)` | 正方行列必須の関数へ非正方行列を渡した場合、右辺長・形状不一致、劣決定の `qr_solve`、帯行列ソルバの対角長不一致。 |
+| `@numeric.InvalidDimension(String)` | 正方行列必須の関数（`lu`, `cholesky`, `schur`, `qz` 等）へ非正方・次元不一致行列を渡した場合、`rsvd` への空行列、右辺長・形状不一致、劣決定の `qr_solve`、帯行列ソルバの対角長不一致。 |
 | `@numeric.SingularMatrix(String)` | `lu`/`solve`/`inv`/`lu_solve`/`qr_solve`/`solve_complex`/`inv_complex`/`solve_tridiagonal` の零ピボット、または `sqrtm`/`solve_sylvester`/`solve_discrete_lyapunov` の特異ブロック。 |
 | `@numeric.NotPositiveDefinite(String)` | `cholesky`/`cholesky_complex`/`eigh_generalized`/`eigh_complex_generalized`/`solve_symmetric_pentadiagonal` の非正ピボット。 |
-| `@numeric.InvalidInput(String)` | `logm` の非正実固有値、`sqrtm` の負実固有値、縮退 $2\times 2$ Schur ブロック。 |
-| `@numeric.NonConvergence(String)` | `eigh`/`svd`/`eigh_complex`/`svd_complex`/`eig_values`/`schur`/`eig` の反復上限超過、または `solve_dare` の SDA 60 回未収束。 |
+| `@numeric.InvalidInput(String)` | `rsvd` の不正な `rank`/`oversampling`/`n_iter`、`logm` の非正実固有値、`sqrtm` の負実固有値、縮退 $2\times 2$ Schur ブロック。 |
+| `@numeric.NonConvergence(String)` | `eigh`/`svd`/`eigh_complex`/`svd_complex`/`eig_values`/`schur`/`qz`/`eig` の反復上限超過、または `solve_dare` の SDA 60 回未収束。 |
 | `@numeric.NumericalInstability(String)` | `solve_care` のハミルトン行列が $n$ 次元安定不変部分空間（$\operatorname{Re}\lambda < 0$）を持たない場合。 |
 
 ---
@@ -205,6 +205,33 @@ pub struct SchurResult {
 | `t` | `@matrix.Matrix` | 正準準上三角行列（$1\times 1$ 実ブロックと $2\times 2$ 共役複素ブロック）。 |
 | `z` | `@matrix.Matrix` | 直交行列 $Z$（$Z^T Z = I$）。 |
 | `eigenvalues` | `Array[@complex.Complex]` | ブロック順に抽出された複素固有値。 |
+
+### `QzResult`
+
+一般化実 Schur 分解（`qz`、Moler–Stewart QZ 分解）の結果です。実正方行列対 $(A, B)$ に対し $A = Q S Z^T$ および $B = Q T Z^T$ を満たします。
+
+```moonbit
+#derive(@debug.Debug)
+pub struct QzResult {
+  s : @matrix.Matrix
+  t : @matrix.Matrix
+  q : @matrix.Matrix
+  z : @matrix.Matrix
+  alpha_re : Array[Double]
+  alpha_im : Array[Double]
+  beta : Array[Double]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `s` | `@matrix.Matrix` | $A = Q S Z^T$ における準上三角実行列（$1\times 1$ 実ブロックと $2\times 2$ 共役複素ブロック）。 |
+| `t` | `@matrix.Matrix` | $B = Q T Z^T$ における上三角実行列。 |
+| `q` | `@matrix.Matrix` | 左直交変換行列（$Q^T Q = I$）。 |
+| `z` | `@matrix.Matrix` | 右直交変換行列（$Z^T Z = I$）。 |
+| `alpha_re` | `Array[Double]` | 一般化固有値分子の実部 $\alpha_{\text{re}}[i]$（長さ $n$）。 |
+| `alpha_im` | `Array[Double]` | 一般化固有値分子の虚部 $\alpha_{\text{im}}[i]$（長さ $n$；$2\times 2$ ブロックでは共役対）。 |
+| `beta` | `Array[Double]` | 非負実分母 $\beta[i]$（長さ $n$）。有限一般化固有値は $\lambda_i = (\alpha_{\text{re}}[i] + i \alpha_{\text{im}}[i]) / \beta[i]$。**`beta[i] == 0.0` は無限大一般化固有値**（特異な $B$ に対応）を表します。 |
 
 ### `EigResult`
 
@@ -447,6 +474,32 @@ pub fn svd(
 
 任意の $m \times n$ 行列に対する薄型 SVD $A = U \operatorname{diag}(s) V^T$（Chan R-SVD / Householder 二重対角化＋Golub–Kahan QR）。
 
+#### `rsvd`
+
+```moonbit
+pub fn rsvd(
+  a : @matrix.Matrix,
+  rank : Int,
+  oversampling? : Int = 10,
+  n_iter? : Int = 2,
+  seed? : UInt64 = 42UL,
+) -> SvdResult raise @numeric.NumericError
+```
+
+Halko–Martinsson–Tropp（2011）アルゴリズムによる乱択特異値分解（Randomized SVD）を実行し、$l = \min(\text{rank} + \text{oversampling}, \min(m, n))$ の射影サイズで $O(m n \cdot l)$ 時間のランク `rank` 近似 $A \approx U \operatorname{diag}(s) V^T$ を計算します。
+
+- SplitMix64 でシード初期化した Xoshiro256** ＋ Box–Muller 変換により、全ターゲット間で完全再現可能な決定論的 $n \times l$ ガウス試験行列 $\Omega$ を生成。
+- レンジスケッチ $Y = A \Omega$ を薄型 QR で正規直交化し、減衰の緩やかな特異値スペクトルに対しても高精度を保つため `n_iter` 回の QR 安定化部分空間べき乗反復（$Z = A^T Q$, $Q_z = \operatorname{qr}(Z).q$, $Y = A Q_z$, $Q = \operatorname{qr}(Y).q$）を実行。
+- 射影行列 $B = Q^T A$（$l \times n$）の厳密薄型 `svd(B)` を求め、上位 `rank` 成分へ切り詰めた `u`（$m \times \text{rank}$、正規直交列）、`s`（長さ `rank`、降順非負）、`vt`（$\text{rank} \times n$、正規直交行）を返します。
+
+空行列で `@numeric.InvalidDimension`、`rank <= 0`・`rank > min(m, n)`・`oversampling < 0`・`n_iter < 0` で `@numeric.InvalidInput`、射影 SVD 未収束時に `@numeric.NonConvergence` を送出します。
+
+```moonbit
+// 60 x 40 行列に対するランク 5 乱択 SVD（同一 seed で全ターゲット完全一致）
+let approx = @linalg.rsvd(a, 5, oversampling=8, n_iter=2, seed=42UL)
+// approx.u : [60, 5], approx.s : 長さ 5, approx.vt : [5, 40]
+```
+
 #### `pinv`
 
 ```moonbit
@@ -547,6 +600,43 @@ pub fn schur(
 ```
 
 正準実 Schur 分解 $A = Z T Z^T$ を計算します。
+
+#### `qz`
+
+```moonbit
+pub fn qz(
+  a : @matrix.Matrix,
+  b : @matrix.Matrix,
+) -> QzResult raise @numeric.NumericError
+```
+
+実正方行列ペンシル $(A, B)$ に対する Moler–Stewart（1973）一般化実 Schur 分解（QZ 分解）を計算します。
+
+$$A = Q S Z^T, \qquad B = Q T Z^T$$
+
+`q`・`z` は直交行列（$Q^T Q = I, Z^T Z = I$）、`t` は上三角行列、`s` は準上三角行列（$1\times 1$ 実ブロックおよび $2\times 2$ 共役複素ブロック）です。$B$ を Householder QR で上三角化した後、Givens 回転で $(S, T)$ を Hessenberg–上三角化、さらにデフレーション付き陰的 Francis 単一／二重シフト QZ 反復を適用し、上から順に一般化固有値 `(alpha_re[i], alpha_im[i], beta[i])` を抽出します。
+
+- **有限一般化固有値:** `beta[i] > 0.0` のとき $\lambda_i = (\alpha_{\text{re}}[i] + i \alpha_{\text{im}}[i]) / \beta[i]$。
+- **特異な `B`・無限大固有値:** `B` の逆行列を取らずに処理し、`T` の零対角要素に対して `beta[i] == 0.0`（$\lambda_i = \infty$）を安全に返します。
+
+一般非対称行列ペンシル（ディスクリプタシステム／DAE 系・一般化制御問題など）および $0 \times 0$・$1 \times 1$ エッジケースに対応します。非正方または次元不一致で `@numeric.InvalidDimension`、QZ 反復未収束で `@numeric.NonConvergence` を送出します。
+
+```moonbit
+// 行列ペンシル (A, B) の一般化実 Schur 分解（特異な B にも対応）
+let res = @linalg.qz(a, b)
+// 再構成の検証: A ~= Q * S * Z^T, B ~= Q * T * Z^T
+let a_rec = res.q.mat_mul(res.s).mat_mul(res.z.transpose())
+let b_rec = res.q.mat_mul(res.t).mat_mul(res.z.transpose())
+for i = 0; i < res.beta.length(); i = i + 1 {
+  if res.beta[i] == 0.0 {
+    println("eigenvalue[\{i}] = infinity (alpha = \{res.alpha_re[i]})")
+  } else {
+    let re = res.alpha_re[i] / res.beta[i]
+    let im = res.alpha_im[i] / res.beta[i]
+    println("eigenvalue[\{i}] = \{re} + \{im}i")
+  }
+}
+```
 
 #### `eig`
 

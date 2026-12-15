@@ -38,6 +38,26 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq libopenblas0
           MOONSCI_EXPECT_BLAS=1 moon test blas --target native
 
+      - name: Cache wgpu-native v29.0.1.1 (Linux x86_64)
+        id: cache-wgpu
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wgpu-native-v29.0.1.1
+          key: wgpu-native-v29.0.1.1-linux-x86_64
+
+      - name: Test live WebGPU Vulkan compute (wgpu-native + Mesa llvmpipe)
+        run: |
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 unzip
+          if [ ! -f "$HOME/.cache/wgpu-native-v29.0.1.1/lib/libwgpu_native.so" ]; then
+            mkdir -p "$HOME/.cache/wgpu-native-v29.0.1.1"
+            curl -fsSL -o /tmp/wgpu.zip \
+              https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+            unzip -qo /tmp/wgpu.zip -d "$HOME/.cache/wgpu-native-v29.0.1.1"
+            rm -f /tmp/wgpu.zip
+          fi
+          MOONSCI_WEBGPU_LIB="$HOME/.cache/wgpu-native-v29.0.1.1/lib/libwgpu_native.so" \
+            moon test gpu --target native
+
       - name: Test native-opt (-O3 -march=native) release build
         run: ./scripts/build_native_opt.sh test
 

@@ -48,7 +48,7 @@ test "end-to-end scientific workflow: baseline -> smooth -> peak detect -> Voigt
 
 ///|
 test "cross-package smoke test: Layer 1 + Layer 2 integration" {
-  assert_eq(@moonScienceCore.version(), "0.5.0")
+  assert_eq(@moonScienceCore.version(), "1.0.0")
   // Quaternion rotation preserves vector norm & matches Mat3
   let q = @geometry.Quaternion::from_axis_angle(
     @vector.Vec3::new(1.0, 1.0, 1.0),
@@ -242,4 +242,76 @@ test "v0.3.0 end-to-end integration: Tensor AD + Adam, DFT Davidson + Anderson, 
   ga.destroy()
   gb.destroy()
   gc.destroy()
+}
+
+///|
+test "v1.0.0 end-to-end integration: GPU 3D/DF/Train + Shift-Invert eigsh + rSVD/QZ + NUFFT/Morphology + Sparse GP + BH/BCa + SafeTensors/NPZ" {
+  // 1. GPU double-float (~14-digit) + 3D heat + real FFT + AdamW
+  let gctx = @gpu.GpuContext::new()
+  let df_a = @gpu.GpuDoubleFloatBuffer::from_doubles(gctx, [1.0, 2.0])
+  let df_b = @gpu.GpuDoubleFloatBuffer::from_doubles(gctx, [-1.0, 3.0])
+  let df_y = @gpu.df_axpy(gctx, 1.000000001, df_a, df_b)
+  assert_true(@numeric.approx_eq(df_y.to_doubles()[0], 1.0e-9, atol=1.0e-13))
+  df_a.destroy(); df_b.destroy(); df_y.destroy()
+
+  let r_sig = @gpu.GpuBuffer::from_doubles(gctx, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  let r_spec = @gpu.rfft1d_batch(gctx, r_sig, 1, 6)
+  let r_back = @gpu.irfft1d_batch(gctx, r_spec, 1, 6)
+  assert_true(@numeric.approx_eq(r_back.to_doubles()[3], 4.0, atol=1.0e-4))
+  r_sig.destroy(); r_spec.destroy(); r_back.destroy()
+
+  // 2. Sparse shift-and-invert eigsh + linalg rsvd & qz
+  let coo = @sparse.CooMatrix::new(12, 12)
+  for i = 0; i < 12; i = i + 1 {
+    coo.push(i, i, 2.0)
+    if i > 0 { coo.push(i, i - 1, -1.0) }
+    if i + 1 < 12 { coo.push(i, i + 1, -1.0) }
+  }
+  let eig_res = @sparse.eigsh(coo.to_csr(), 2, sigma=1.5)
+  assert_eq(eig_res.values.length(), 2)
+  let m_lr = @matrix.Matrix::from_fn(10, 8, fn(i, j) {
+    (i + 1).to_double() * (j + 1).to_double()
+  })
+  let rs = @linalg.rsvd(m_lr, 1)
+  assert_eq(rs.s.length(), 1)
+  let qz_r = @linalg.qz(
+    @matrix.Matrix::from_rows([[2.0, 1.0], [0.0, 3.0]]),
+    @matrix.Matrix::identity(2),
+  )
+  assert_eq(qz_r.beta.length(), 2)
+
+  // 3. Signal Lomb-Scargle, NUFFT, Otsu + Connected Components
+  let ls = @signal.lomb_scargle([0.0, 0.5, 1.3, 2.1, 3.0], [0.0, 0.9, 0.2, -0.8, 0.1], [1.0, 2.0])
+  assert_eq(ls.length(), 2)
+  let cc = @signal.connected_components2d([true, false, false, true], 2, 2)
+  assert_eq(cc.num_components, 2)
+
+  // 4. Bayes Sparse GP & Stats BH + BCa
+  let sgp = @bayes.SparseGaussianProcess::fit_kmeans(
+    [[0.0], [1.0], [2.0], [3.0], [4.0]],
+    [0.0, 1.0, 4.0, 9.0, 16.0],
+    3,
+  )
+  let (mu, std) = sgp.predict_one([2.0])
+  assert_true((mu - 4.0).abs() < 0.5 && std >= 0.0)
+  let adj = @stats.adjust_pvalues_bh([0.01, 0.04, 0.2])
+  assert_eq(adj.length(), 3)
+  let bca = @stats.bootstrap_bca_ci(
+    [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    fn(xs) {
+      let mut s = 0.0
+      for x in xs { s += x }
+      s / xs.length().to_double()
+    },
+    n_resamples=200,
+  )
+  assert_true(bca.lower < bca.estimate && bca.estimate < bca.upper)
+
+  // 5. IO SafeTensors & NPZ round-trip
+  let st = @io.encode_safetensors([@io.SafeTensorEntry::from_f64("x", [2], [1.5, -2.5])])
+  let st_dec = @io.decode_safetensors(st)
+  assert_eq(st_dec.tensors.length(), 1)
+  let npz = @io.encode_npz([("v", @tensor.Tensor::new([2], [3.0, 4.0]))])
+  let npz_dec = @io.decode_npz(npz)
+  assert_eq(npz_dec.length(), 1)
 }

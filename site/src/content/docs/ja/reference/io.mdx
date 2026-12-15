@@ -1,13 +1,13 @@
 ---
-title: io — 科学 CSV/TSV・NumPy .npy バイナリ I/O
-description: ks250206/moonScienceCore/io パッケージの完全 API リファレンス。RFC-4180 対応 CSV/TSV 行列・テーブルパーサ＆フォーマッタ、および純粋 MoonBit による NumPy .npy（v1.0/v2.0/v3.0）実数・複素数バイナリエンコーダ／デコーダ。
+title: io — 科学 CSV/TSV・NumPy .npy/.npz・SafeTensors バイナリ I/O
+description: ks250206/moonScienceCore/io パッケージの完全 API リファレンス。RFC-4180 対応 CSV/TSV 行列・テーブルパーサ＆フォーマッタ、純粋 MoonBit による NumPy .npy（v1.0/v2.0/v3.0）実数・複素数 I/O、v1.0.0 NumPy .npz ZIP アーカイブ＆CRC-32、および v1.0.0 HuggingFace .safetensors バイナリエンコーダ／デコーダ。
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 **パッケージ:** `ks250206/moonScienceCore/io`
 
-`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）、汎用科学 XY・多列 ASCII データパーサ（`parse_xy_columns`, `parse_numeric_columns`）、および `@tensor.Tensor`・`@matrix.Matrix`・`@matrix.ComplexMatrix` を `numpy.save` / `numpy.load` と 100% バイト互換に読み書きする **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）を提供します。
+`ks250206/moonScienceCore/io` は、外部 C/Python FFI を一切使わずに純粋 MoonBit で実装された科学データ入出力パッケージです。RFC-4180 クォート・コメント行・カスタム区切り文字に対応した単一パス CSV/TSV パーサ＆フォーマッタ（`parse_csv_matrix`, `parse_csv_table`, `format_csv_matrix`）、汎用科学 XY・多列 ASCII データパーサ（`parse_xy_columns`, `parse_numeric_columns`）、`numpy.save` / `numpy.load` と 100% バイト互換な **NumPy `.npy`（v1.0 / v2.0 / v3.0）** バイナリエンコーダ／デコーダ（`encode_npy_*` / `decode_npy_*`、C 順序・Fortran 順序両対応）、**NumPy `.npz` マルチ配列 ZIP アーカイブ**（`crc32`, `encode_npz`, `decode_npz`, `encode_npz_matrices`, `decode_npz_matrices`, v1.0.0）、および公式仕様準拠の **HuggingFace `.safetensors`** バイナリエンコーダ／デコーダ（`SafeTensorDtype`, `SafeTensorEntry`, `SafeTensorsFile`, `encode_safetensors`, `decode_safetensors`, v1.0.0）を提供します。
 
 ## 対応ターゲット・対応 OS
 
@@ -45,6 +45,18 @@ import { Aside } from '@astrojs/starlight/components';
 <Aside type="note">
 不正・過大な `.npy` データから保護するため、デコーダはヘッダ長上限 **16 MiB**（`16,777,216` バイト）および総要素数上限 **$2^{28}$**（`268,435,456` 要素）を検証します。0 次元スカラー形状 `()` の `.npy` は `@tensor.Tensor` へのデコード時に 1 次元形状 `[1]` へ昇格されます。
 </Aside>
+
+### NumPy `.npz` アーカイブ仕様（v1.0.0）
+
+- **Python `numpy.savez` / `numpy.load` 完全互換:** 無圧縮 ZIP（圧縮方式 `0` / STORE）・IEEE 802.3 CRC-32 チェックサム（多項式 `0xEDB88320`）・非 ASCII ファイル名時の UTF-8 ビット（`0x0800`）・Local File Header・Central Directory・EOCD レコードを純粋 MoonBit で読み書きします。
+- **厳格な整合性検証:** `decode_npz` は末尾から EOCD（最大 65,535 バイトのコメント対応）を探索し、単一ディスク構成・STORE 方式・ヘッダ/ペイロード境界・全エントリの CRC-32 チェックサムを検証した上で各 `.npy` ペイロードをデコードします。
+- **拡張子処理・上限保護:** `encode_npz` は `.npy` 拡張子が未付与なら自動付与し、`decode_npz` は末尾の `.npy` を自動除去してキー名を復元します。標準 ZIP エントリ数上限（65,535）および 1 GiB アーカイブサイズ上限を強制します。
+
+### HuggingFace `.safetensors` バイナリ仕様（v1.0.0）
+
+- **公式 SafeTensors 仕様準拠:** 8 バイトのリトルエンディアン `uint64` ヘッダ長 $N$ ＋ $N$ バイトの UTF-8 JSON ヘッダ（エンコード時は 8 バイト境界へ空白パディング、`{"dtype","shape","data_offsets"}` および任意 `"__metadata__"` 文字列マップ）＋ `[0, total_bytes]` を隙間・重複なく連続配置したリトルエンディアン生ペイロード。
+- **対応データ型:** `F64`（`Double`, 8 B）、`F32`（`Float`, 4 B）、`I32`（`Int`, 4 B）、`I64`（`Int64`, 8 B）、`U8`（`Byte`, 1 B）。
+- **厳格なセキュリティ検証:** 公式仕様に従いヘッダ長 `0` または `> 100 MB`、不正 UTF-8/JSON、重複テンソル名・メタデータキー、予約名 `"__metadata__"`、`shape * dtype` バイト長不一致、範囲外・重複・隙間のある `data_offsets`、および 1 GiB 超のエンコードペイロードを拒否します。
 
 ## クイックスタート
 
@@ -100,8 +112,9 @@ pub(all) suberror NumericError {
 
 | バリアント | `io` での発生条件 |
 | :--- | :--- |
-| `InvalidInput(String)` | `parse_csv_matrix` / `parse_csv_table` での浮動小数点パース失敗や数値行不在、`parse_xy_columns` / `parse_numeric_columns` での負の列インデックス・`min_cols < 1`・有効な有限数値行の不在、`decode_npy_*` でのマジックバイト不正（`\x93NUMPY` 不一致）・未対応バージョン・ヘッダ／ペイロード途中終了・ヘッダ 16 MiB 超過・`descr` / `shape` 欠損・未対応 dtype。 |
-| `InvalidDimension(String)` | `parse_csv_matrix` の行間列数不一致、`parse_csv_table` のヘッダ列数との不一致、`format_csv_matrix` の `headers.length() != m.cols()`、`decode_npy_*` の負次元・要素数 $2^{28}$ 超過、および `decode_npy_matrix` / `decode_npy_complex_matrix` での非 2 次元・非正次元。 |
+| `InvalidInput(String)` | `parse_csv_matrix` / `parse_csv_table` での浮動小数点パース失敗や数値行不在、`parse_xy_columns` / `parse_numeric_columns` での負の列インデックス・`min_cols < 1`・有効な有限数値行の不在、`decode_npy_*` でのマジックバイト不正・未対応バージョン・ヘッダ／ペイロード途中終了・ヘッダ 16 MiB 超過・`descr` / `shape` 欠損・未対応 dtype、`encode_npz*`/`decode_npz*` での ZIP/EOCD/Central Directory/Local Header 不正・非 STORE 圧縮方式・CRC-32 不一致・空/重複エントリ名・65535 エントリ超過、`encode_safetensors`/`decode_safetensors`/`SafeTensorEntry::to_*` でのヘッダ長不正（`0` または `> 100 MB`）・UTF-8/JSON 破損・未対応 dtype・予約名 `"__metadata__"`・重複キー・重複/隙間 `data_offsets`・dtype 不一致。 |
+| `InvalidDimension(String)` | `parse_csv_matrix` の行間列数不一致、`parse_csv_table` のヘッダ列数との不一致、`format_csv_matrix` の `headers.length() != m.cols()`、`decode_npy_*`/`SafeTensorEntry::from_*`/`decode_safetensors` の負次元・要素数 $2^{28}$ 超過、`decode_npy_matrix`/`decode_npy_complex_matrix`/`decode_npz_matrices` の非 2 次元・非正次元、配列長と形状積や `shape * dtype` バイト長の不一致、および 1 GiB サイズ上限超過。 |
+| `BoundsError(String)` | `decode_safetensors` での範囲外 `data_offsets`（`start < 0`、`end < start`、または `end > payload_len`）。 |
 
 ---
 
@@ -123,6 +136,74 @@ pub struct CsvTable {
 | :--- | :--- | :--- |
 | `headers` | `Array[String]` | 最初の非空・非コメント行から抽出・アンエスケープされた列名配列。 |
 | `data` | `@matrix.Matrix` | 後続の全データ行を格納した形状 `(n_rows, headers.length())` の数値行列。 |
+
+### `SafeTensorDtype`（v1.0.0）
+
+SafeTensors バイナリ形式で対応する要素データ型です（`Eq`・`Show`・`#derive(Debug)` 実装済み）。
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) enum SafeTensorDtype {
+  F64
+  F32
+  F16
+  BF16
+  I64
+  I32
+  I16
+  I8
+  U16
+  U8
+  BOOL
+}
+```
+
+| バリアント | JSON 表記 | 要素幅 | MoonBit 型 / 生バイト |
+| :--- | :--- | :---: | :--- |
+| `F64` | `"F64"` | 8 バイト（LE IEEE-754） | `Double`（`from_f64` / `to_f64`） |
+| `F32` | `"F32"` | 4 バイト（LE IEEE-754） | `Float`（`from_f32` / `to_f32`） |
+| `F16` / `BF16` | `"F16"` / `"BF16"` | 2 バイト（LE） | 生 `Bytes`（HuggingFace モデル互換） |
+| `I64` / `I32` | `"I64"` / `"I32"` | 8 / 4 バイト（LE 符号付き） | `Int64` / `Int`（`from_i64`/`i32`） |
+| `I16` / `U16` | `"I16"` / `"U16"` | 2 バイト（LE） | 生 `Bytes` |
+| `I8` / `U8` / `BOOL` | `"I8"` / `"U8"` / `"BOOL"` | 1 バイト | `Byte`（`from_u8`/`to_u8` または生 `Bytes`） |
+
+### `SafeTensorEntry`（v1.0.0）
+
+`.safetensors` ファイルに格納される名前付き単一テンソルです。
+
+```moonbit
+#derive(Debug)
+pub(all) struct SafeTensorEntry {
+  name : String
+  dtype : SafeTensorDtype
+  shape : Array[Int]
+  data : Bytes
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `name` | `String` | テンソル名（予約キー `"__metadata__"` は不可）。 |
+| `dtype` | `SafeTensorDtype` | 要素データ型（`F64`, `F32`, `I32`, `I64`, `U8`）。 |
+| `shape` | `Array[Int]` | 非負の形状配列（C 連続・行優先）。 |
+| `data` | `Bytes` | リトルエンディアン連続生データ（`要素数 * sizeof(dtype)` バイト）。 |
+
+### `SafeTensorsFile`（v1.0.0）
+
+`decode_safetensors` が返すデコード済み SafeTensors ファイル構造体です。
+
+```moonbit
+#derive(Debug)
+pub struct SafeTensorsFile {
+  tensors : Array[SafeTensorEntry]
+  metadata : Array[(String, String)]
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `tensors` | `Array[SafeTensorEntry]` | ヘッダ記載順のデコード済みテンソルエントリ配列。 |
+| `metadata` | `Array[(String, String)]` | 任意の `"__metadata__"` 文字列キー値ペア配列（未設定時は `[]`）。 |
 
 ---
 
@@ -349,4 +430,170 @@ pub fn decode_npy_complex_matrix(
 
 ```moonbit
 let cm = @io.decode_npy_complex_matrix(c_bytes)
+```
+
+---
+
+### NumPy `.npz` マルチ配列アーカイブ I/O（v1.0.0）
+
+#### `crc32`
+
+```moonbit
+pub fn crc32(data : Bytes) -> UInt
+```
+
+256 エントリの事前計算テーブルを用いて `data` の標準 IEEE 802.3 CRC-32 チェックサム（反転多項式 `0xEDB88320`）を計算します。
+
+- **引数:** `data` — 任意のバイト列。
+- **戻り値:** 符号なし 32 ビット CRC-32 チェックサム（`UInt`）。
+
+#### `encode_npz` & `decode_npz`
+
+```moonbit
+pub fn encode_npz(
+  entries : Array[(String, @tensor.Tensor)],
+) -> Bytes raise @numeric.NumericError
+
+pub fn decode_npz(
+  bytes : Bytes,
+) -> Array[(String, @tensor.Tensor)] raise @numeric.NumericError
+```
+
+名前付き `(name, @tensor.Tensor)` 配列を無圧縮 NumPy `.npz` ZIP アーカイブ（STORE 方式 `0` ＋ IEEE 802.3 CRC-32）としてエンコード・デコードします（Python `numpy.savez` / `numpy.load` と 100% バイト互換）。
+- `encode_npz` は `.npy` 拡張子がないエントリ名に自動で `.npy` を付加し、各テンソルを `encode_npy_tensor` でエンコードします（非 ASCII ファイル名時は UTF-8 ビット `0x0800` を設定）。
+- `decode_npz` は EOCD・Central Directory・Local File Header・STORE 方式（`0`）・全エントリの CRC-32 チェックサムを検証し、各エントリを `decode_npy_tensor` でデコードしたのち末尾 `.npy` を取り除いた名前で返します。
+
+- **送出エラー:**
+  - `encode_npz`: エントリ数 `> 65535`・空名・`.npy` 正規化後の重複名・ファイル名 65535 バイト超過で `@numeric.InvalidInput`、アーカイブ総サイズ 1 GiB 超過で `@numeric.InvalidDimension`。
+  - `decode_npz`: 22 バイト未満・EOCD/CD/Local Header 不正・マルチディスク ZIP・非 STORE 圧縮方式・CRC-32 不一致・内部 `.npy` 破損で `@numeric.InvalidInput`。
+
+#### `encode_npz_matrices` & `decode_npz_matrices`
+
+```moonbit
+pub fn encode_npz_matrices(
+  entries : Array[(String, @matrix.Matrix)],
+) -> Bytes raise @numeric.NumericError
+
+pub fn decode_npz_matrices(
+  bytes : Bytes,
+) -> Array[(String, @matrix.Matrix)] raise @numeric.NumericError
+```
+
+2 次元 `@matrix.Matrix` 配列に対する `encode_npz` / `decode_npz` の便利ラッパーです。`decode_npz_matrices` は格納配列のいずれかが 2 次元でない場合 `@numeric.InvalidDimension` を送出します。
+
+```moonbit
+fn npz_example() -> Unit raise @numeric.NumericError {
+  let weights = @matrix.Matrix::from_2d([[1.0, 2.0], [3.0, 4.0]])
+  let bias = @matrix.Matrix::from_2d([[0.5, -0.5]])
+  let archive = @io.encode_npz_matrices([("weights", weights), ("bias", bias)])
+  let checksum = @io.crc32(archive)
+  let loaded = @io.decode_npz_matrices(archive)
+  println("NPZ エントリ数=\{loaded.length()}, 先頭=\{loaded[0].0}, crc32=\{checksum}")
+}
+```
+
+---
+
+### HuggingFace `.safetensors` バイナリ I/O（v1.0.0）
+
+#### `SafeTensorEntry::from_*` コンストラクタ
+
+```moonbit
+pub fn SafeTensorEntry::from_f64(
+  name : String,
+  shape : Array[Int],
+  values : Array[Double],
+) -> SafeTensorEntry raise @numeric.NumericError
+
+pub fn SafeTensorEntry::from_f32(
+  name : String,
+  shape : Array[Int],
+  values : Array[Float],
+) -> SafeTensorEntry raise @numeric.NumericError
+
+pub fn SafeTensorEntry::from_i32(
+  name : String,
+  shape : Array[Int],
+  values : Array[Int],
+) -> SafeTensorEntry raise @numeric.NumericError
+
+pub fn SafeTensorEntry::from_i64(
+  name : String,
+  shape : Array[Int],
+  values : Array[Int64],
+) -> SafeTensorEntry raise @numeric.NumericError
+
+pub fn SafeTensorEntry::from_u8(
+  name : String,
+  shape : Array[Int],
+  values : Array[Byte],
+) -> SafeTensorEntry raise @numeric.NumericError
+```
+
+`values` をリトルエンディアン連続バイナリへエンコードして型付き `SafeTensorEntry` を構築します。`shape` の非負性・総要素数 $\le 2^{28}$（`268,435,456`）・`values.length()` と形状積の一致を検証します。
+
+- **送出エラー:** 負の次元・総要素数 $2^{28}$ 超過・配列長と形状積の不一致で `@numeric.InvalidDimension`。
+
+#### `SafeTensorEntry::to_*` 型付きデコーダ
+
+```moonbit
+pub fn SafeTensorEntry::to_f64(self : SafeTensorEntry) -> Array[Double] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_f32(self : SafeTensorEntry) -> Array[Float] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_i32(self : SafeTensorEntry) -> Array[Int] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_i64(self : SafeTensorEntry) -> Array[Int64] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_u8(self : SafeTensorEntry) -> Array[Byte] raise @numeric.NumericError
+```
+
+`SafeTensorEntry` のリトルエンディアン生バイト列を対応する MoonBit 配列へデコードします。
+
+- **送出エラー:** `self.dtype` がメソッドと一致しないか、`self.data.length()` が要素バイト幅の倍数でない場合 `@numeric.InvalidInput`。
+
+#### `encode_safetensors`
+
+```moonbit
+pub fn encode_safetensors(
+  tensors : Array[SafeTensorEntry],
+  metadata? : Array[(String, String)] = [],
+) -> Bytes raise @numeric.NumericError
+```
+
+`tensors` と任意の文字列 `metadata` を公式 HuggingFace SafeTensors バイナリ形式（8 バイト LE `uint64` ヘッダ長＋8 バイト整列空白パディング UTF-8 JSON ヘッダ＋連続リトルエンディアンテンソル生データ）へエンコードします。
+
+- **引数:**
+  - `tensors`: 重複しない非予約名（`name != "__metadata__"`）の `SafeTensorEntry` 配列。
+  - `metadata` *（既定値 `[]`）*: `"__metadata__"` へ格納する重複しない文字列 `(key, value)` ペア配列。
+- **戻り値:** Python の `safetensors.numpy.load_file` / `safetensors.torch.load_file` でそのまま読める `.safetensors` バイト列。
+- **送出エラー:** 予約名 `"__metadata__"`・重複テンソル名・重複メタデータキーで `@numeric.InvalidInput`、不正形状・`shape * dtype` バイト長不一致・総ペイロード 1 GiB 超過で `@numeric.InvalidDimension`。
+
+#### `decode_safetensors`
+
+```moonbit
+pub fn decode_safetensors(
+  bytes : Bytes,
+) -> SafeTensorsFile raise @numeric.NumericError
+```
+
+SafeTensors バイナリを `SafeTensorsFile` へデコードします。ヘッダ長（`1 .. 100,000,000` バイト）・UTF-8/JSON 構文・対応 dtype・非負形状・`shape * dtype` バイト幅・`[0, payload_len]` を隙間/重複なく覆う `data_offsets` を厳密検証します。
+
+- **引数:** `bytes` — 生の `.safetensors` バイト列。
+- **戻り値:** ヘッダ記載順の `tensors` と `metadata` を含む `SafeTensorsFile`。
+- **送出エラー:** データ不足・ヘッダ長不正・UTF-8/JSON 破損・重複キー・未対応 dtype・重複/隙間/未終端 `data_offsets` で `@numeric.InvalidInput`、範囲外 `data_offsets` で `@numeric.BoundsError`、形状オーバーフローまたはバイト幅不一致で `@numeric.InvalidDimension`。
+
+```moonbit
+fn safetensors_example() -> Unit raise @numeric.NumericError {
+  let w = @io.SafeTensorEntry::from_f64("layer0.weight", [2, 2], [1.0, 2.0, 3.0, 4.0])
+  let b = @io.SafeTensorEntry::from_f32(
+    "layer0.bias",
+    [2],
+    [Float::from_double(0.25), Float::from_double(-0.5)],
+  )
+  let ids = @io.SafeTensorEntry::from_i32("layer0.ids", [3], [10, 20, 30])
+  let raw = @io.encode_safetensors(
+    [w, b, ids],
+    metadata=[("format", "moonsci"), ("version", "1.0.0")],
+  )
+  let file = @io.decode_safetensors(raw)
+  let w_vals = file.tensors[0].to_f64()
+  println("decoded=\{file.tensors.length()}, meta=\{file.metadata.length()}, w[0]=\{w_vals[0]}")
+}
 ```

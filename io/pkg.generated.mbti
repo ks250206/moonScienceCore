@@ -9,17 +9,31 @@ import {
 }
 
 // Values
+pub fn crc32(Bytes) -> UInt32
+
 pub fn decode_npy_complex_matrix(Bytes) -> @matrix.ComplexMatrix raise @numeric.NumericError
 
 pub fn decode_npy_matrix(Bytes) -> @matrix.Matrix raise @numeric.NumericError
 
 pub fn decode_npy_tensor(Bytes) -> @tensor.Tensor raise @numeric.NumericError
 
+pub fn decode_npz(Bytes) -> Array[(String, @tensor.Tensor)] raise @numeric.NumericError
+
+pub fn decode_npz_matrices(Bytes) -> Array[(String, @matrix.Matrix)] raise @numeric.NumericError
+
+pub fn decode_safetensors(Bytes) -> SafeTensorsFile raise @numeric.NumericError
+
 pub fn encode_npy_complex_matrix(@matrix.ComplexMatrix) -> Bytes
 
 pub fn encode_npy_matrix(@matrix.Matrix) -> Bytes
 
 pub fn encode_npy_tensor(@tensor.Tensor) -> Bytes
+
+pub fn encode_npz(Array[(String, @tensor.Tensor)]) -> Bytes raise @numeric.NumericError
+
+pub fn encode_npz_matrices(Array[(String, @matrix.Matrix)]) -> Bytes raise @numeric.NumericError
+
+pub fn encode_safetensors(Array[SafeTensorEntry], metadata? : Array[(String, String)]) -> Bytes raise @numeric.NumericError
 
 pub fn format_csv_matrix(@matrix.Matrix, delimiter? : String, headers? : Array[String]) -> String raise @numeric.NumericError
 
@@ -38,6 +52,46 @@ pub fn parse_xy_columns(String, x_col? : Int32, y_col? : Int32) -> (Array[Double
 pub struct CsvTable {
   headers : Array[String]
   data : @matrix.Matrix
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SafeTensorDtype {
+  F64
+  F32
+  F16
+  BF16
+  I64
+  I32
+  I16
+  I8
+  U16
+  U8
+  BOOL
+}
+pub impl Show for SafeTensorDtype
+
+#derive(@debug.Debug)
+pub(all) struct SafeTensorEntry {
+  name : String
+  dtype : SafeTensorDtype
+  shape : Array[Int32]
+  data : Bytes
+}
+pub fn SafeTensorEntry::from_f32(String, Array[Int32], Array[Float]) -> Self raise @numeric.NumericError
+pub fn SafeTensorEntry::from_f64(String, Array[Int32], Array[Double]) -> Self raise @numeric.NumericError
+pub fn SafeTensorEntry::from_i32(String, Array[Int32], Array[Int32]) -> Self raise @numeric.NumericError
+pub fn SafeTensorEntry::from_i64(String, Array[Int32], Array[Int64]) -> Self raise @numeric.NumericError
+pub fn SafeTensorEntry::from_u8(String, Array[Int32], Array[Byte]) -> Self raise @numeric.NumericError
+pub fn SafeTensorEntry::to_f32(Self) -> Array[Float] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_f64(Self) -> Array[Double] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_i32(Self) -> Array[Int32] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_i64(Self) -> Array[Int64] raise @numeric.NumericError
+pub fn SafeTensorEntry::to_u8(Self) -> Array[Byte] raise @numeric.NumericError
+
+#derive(@debug.Debug)
+pub struct SafeTensorsFile {
+  tensors : Array[SafeTensorEntry]
+  metadata : Array[(String, String)]
 }
 
 // Type aliases

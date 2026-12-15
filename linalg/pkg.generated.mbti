@@ -68,7 +68,11 @@ pub fn qr_complex(@matrix.ComplexMatrix) -> ComplexQrResult raise @numeric.Numer
 
 pub fn qr_solve(QrResult, Array[Double]) -> Array[Double] raise @numeric.NumericError
 
+pub fn qz(@matrix.Matrix, @matrix.Matrix) -> QzResult raise @numeric.NumericError
+
 pub fn rank(@matrix.Matrix, rcond? : Double) -> Int32 raise @numeric.NumericError
+
+pub fn rsvd(@matrix.Matrix, Int32, oversampling? : Int32, n_iter? : Int32, seed? : UInt64) -> SvdResult raise @numeric.NumericError
 
 pub fn schur(@matrix.Matrix, max_iter? : Int32) -> SchurResult raise @numeric.NumericError
 
@@ -166,6 +170,17 @@ pub struct QrResult {
   r : @matrix.Matrix
 }
 pub fn QrResult::new(@matrix.Matrix, @matrix.Matrix) -> Self
+
+#derive(@debug.Debug)
+pub struct QzResult {
+  s : @matrix.Matrix
+  t : @matrix.Matrix
+  q : @matrix.Matrix
+  z : @matrix.Matrix
+  alpha_re : Array[Double]
+  alpha_im : Array[Double]
+  beta : Array[Double]
+}
 
 pub struct SchurResult {
   t : @matrix.Matrix

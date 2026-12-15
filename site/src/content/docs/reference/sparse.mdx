@@ -21,7 +21,7 @@ The `sparse` package implements large-scale sparse linear algebra and matrix-fre
 - **Sparse Formats & Arithmetic:** `CooMatrix` accumulates arbitrary `(row, col, val)` triplets and converts in $O(m + n + \text{nnz})$ via 2-pass counting scatter to sorted, duplicate-summed `CsrMatrix` or `CscMatrix`. `CsrMatrix::mat_mul` runs Gustavson's sparse accumulator (SPA) SpGEMM.
 - **Direct Solvers:** `sparse_cholesky` applies Minimum-Degree ordering (for $n > 8$ when `reorder=true`), builds the elimination tree with path compression, computes exact column counts, and performs up-looking numerical factorization $P A P^T = L L^T$ into flat CSC storage. `sparse_lu` applies column fill-reducing ordering $Q$ (for $n > 16$) and Gilbert–Peierls left-looking partial-pivoting LU $P A Q = L U$ with iterative DFS reachability.
 - **Preconditioned Krylov Solvers:** `cg` uses Jacobi diagonal scaling; `cg_ic0` / `cg_with_ic0` use zero-fill Incomplete Cholesky $M = L L^T$ (with safe diagonal damping for non-M-matrices); `bicgstab_ilu` and `gmres_ilu` use right-preconditioned zero-fill `ILU(0)`.
-- **Thick-Restart Sparse Eigensolvers & SVD:** `eigsh` runs Wu–Simon Thick-Restart Lanczos with double-MGS reorthogonalization and exact arrowhead restarts; providing `sigma` factorizes $A - \sigma I$ via `sparse_lu` for shift-invert interior eigenvalues. `svds` runs Baglama–Reichel IRLBA for the `k` largest singular triplets.
+- **Thick-Restart Sparse Eigensolvers & SVD:** `eigsh` runs Wu–Simon Thick-Restart Lanczos with double-MGS reorthogonalization and exact arrowhead restarts; providing `sigma` builds $A - \sigma I$ in a single $O(n + \text{nnz})$ CSR pass, factorizes it once into a reusable `SparseLuFactor` via `sparse_lu`, solves $(A - \sigma I)^{-1}$ inside Lanczos (`LargestMagnitude`), refines Ritz pairs via Rayleigh quotients $v^T A v$ with true residual checks $\|A v - \lambda v\|_2$, and returns the `k` interior eigenvalues sorted by $\lvert\lambda - \sigma\rvert$ ascending. `svds` runs Baglama–Reichel IRLBA for the `k` largest singular triplets.
 - **Matrix-Free DFT / Quantum Eigensolvers:**
   - `lobpcg` / `lobpcg_complex`: Ortho-LOBPCG maintaining a strictly orthonormal $[X, W, P]$ subspace via double-MGS, optional user preconditioner, soft-locking of converged eigenpairs, and periodic $A X$ refresh.
   - `davidson_complex`: Preconditioned Block Davidson for standard $H \psi = \varepsilon \psi$ or generalized $H \psi = \varepsilon S \psi$ (`b_matvec?`), using diagonal preconditioning $t_i = -r_i / (\text{diag}_H[i] - \varepsilon_j)$ (clamped at $|\Delta| \ge 0.05$) and automatic subspace collapse at `max_subspace`.
@@ -292,7 +292,7 @@ pub struct SparseEighResult {
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `values` | `Array[Double]` | `k` computed eigenvalues sorted in ascending algebraic order. |
+| `values` | `Array[Double]` | `k` computed eigenvalues sorted in ascending algebraic order (`lobpcg` and standard `eigsh` when `sigma` is omitted), or sorted by $\lvert\lambda - \sigma\rvert$ ascending when `eigsh` is called with `sigma`. |
 | `vectors` | `@matrix.Matrix` | $n \times k$ matrix whose columns are orthonormal eigenvectors. |
 | `n_iter` | `Int` | Number of restarts (`eigsh`) or iterations (`lobpcg`) performed. |
 | `converged` | `Bool` | `true` if all `k` requested eigenpairs met `tol`. |
@@ -834,11 +834,20 @@ pub fn eigsh(
 ) -> SparseEighResult raise @numeric.NumericError
 ```
 
-Computes `k` extreme or interior eigenpairs of a real symmetric sparse matrix `a`. Uses direct dense `@linalg.eigh` when $n \le 32$ or $k \ge n - 1$; otherwise runs Wu–Simon Thick-Restart Lanczos with Krylov subspace size `ncv` (default `min(n, max(2*k + 10, 24))`). When `sigma` is supplied, runs shift-invert Lanczos using `sparse_lu(A - sigma * I)` to accurately find the `k` eigenvalues closest to `sigma`. Returned eigenvalues are sorted ascending. Raises `@numeric.InvalidDimension`, `@numeric.InvalidInput`, or `@numeric.SingularMatrix`.
+Computes `k` extreme or interior eigenpairs of a real symmetric sparse matrix `a`. Uses direct dense `@linalg.eigh` when $n \le 32$ or $k \ge n - 1$; otherwise runs Wu–Simon Thick-Restart Lanczos with Krylov subspace size `ncv` (default `min(n, max(2*k + 10, 24))`).
+
+- **Standard mode (`sigma` omitted):** Runs Lanczos directly on `a`, selecting `k` eigenvalues according to `which` and returning `values` sorted in **ascending algebraic order**.
+- **Shift-and-invert mode (`sigma? : Double` supplied, enhanced in v1.0.0):** Constructs $A - \sigma I$ in a single $O(n + \text{nnz})$ CSR pass, computes a single reusable `SparseLuFactor` via `sparse_lu(A - sigma * I)`, and runs Thick-Restart Lanczos on the shift-invert operator $(A - \sigma I)^{-1}$ (`LargestMagnitude`) using allocation-free factor solves. Ritz pairs are refined via exact Rayleigh quotients $\lambda_j = v_j^T A v_j$, verified against the true residual $\|A v_j - \lambda_j v_j\|_2$, and returned **sorted by $\lvert\lambda - \sigma\rvert$ ascending** (tie-breaking by $\lambda$ ascending). `which` is ignored in shift-and-invert mode.
+
+Columns of `vectors` ($n \times k$) are orthonormal. Raises `@numeric.InvalidDimension` (empty or non-square `a`), `@numeric.InvalidInput` (`k <= 0` or `k > n`), or `@numeric.SingularMatrix` (when $A - \sigma I$ is singular, i.e. `sigma` coincides with an exact eigenvalue).
 
 ```moonbit
-// Find 4 eigenvalues closest to sigma = 1.5
-let res = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
+// Standard mode: 3 largest algebraic eigenvalues (returned ascending)
+let res_top = @sparse.eigsh(a, 3, which=@sparse.EigenWhich::LargestAlgebraic, tol=1.0e-10)
+
+// Shift-and-invert mode: 4 interior eigenvalues closest to sigma = 1.5
+// Factorizes (A - 1.5 * I) once into a reusable SparseLuFactor and sorts by |lambda - 1.5| ascending
+let res_int = @sparse.eigsh(a, 4, sigma=1.5, tol=1.0e-10)
 ```
 
 #### `svds`

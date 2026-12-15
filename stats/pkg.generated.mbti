@@ -11,6 +11,10 @@ import {
 // Values
 pub fn accuracy_score(Array[Int32], Array[Int32]) -> Double raise @numeric.NumericError
 
+pub fn adjust_pvalues_bh(Array[Double]) -> Array[Double] raise @numeric.NumericError
+
+pub fn adjust_pvalues_holm(Array[Double]) -> Array[Double] raise @numeric.NumericError
+
 pub fn beta_cdf(Double, Double, Double) -> Double raise @numeric.NumericError
 
 pub fn beta_pdf(Double, Double, Double) -> Double raise @numeric.NumericError
@@ -20,6 +24,8 @@ pub fn beta_ppf(Double, Double, Double) -> Double raise @numeric.NumericError
 pub fn binomial_cdf(Int32, Int32, Double) -> Double raise @numeric.NumericError
 
 pub fn binomial_pmf(Int32, Int32, Double) -> Double raise @numeric.NumericError
+
+pub fn bootstrap_bca_ci(Array[Double], (Array[Double]) -> Double, alpha? : Double, n_resamples? : Int32, seed? : UInt64) -> BcaCiResult raise @numeric.NumericError
 
 pub fn chi2_cdf(Double, Double) -> Double raise @numeric.NumericError
 
@@ -156,6 +162,16 @@ pub fn wishart_logpdf(@matrix.Matrix, Double, @matrix.Matrix) -> Double raise @n
 // Errors
 
 // Types and methods
+#derive(@debug.Debug)
+pub struct BcaCiResult {
+  estimate : Double
+  lower : Double
+  upper : Double
+  bias_z0 : Double
+  acceleration : Double
+}
+pub impl Show for BcaCiResult
+
 #derive(@debug.Debug)
 pub struct EmaTracker {
   alpha : Double

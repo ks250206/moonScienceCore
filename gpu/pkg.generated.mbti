@@ -7,9 +7,13 @@ import {
 }
 
 // Values
+pub fn adamw_step(GpuContext, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, Int32, lr? : Double, beta1? : Double, beta2? : Double, eps? : Double, weight_decay? : Double) -> Unit raise @numeric.NumericError
+
 pub fn add(GpuContext, GpuTensor, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
 pub fn allen_cahn2d_steps(GpuContext, GpuBuffer, Int32, Int32, Double, Double, Double, Double, Int32, bc? : BoundaryCondition) -> GpuBuffer raise @numeric.NumericError
+
+pub fn allen_cahn3d_steps(GpuContext, GpuBuffer, Int32, Int32, Int32, Double, Double, Double, Double, Int32, bc? : BoundaryCondition) -> GpuBuffer raise @numeric.NumericError
 
 pub fn axpy(GpuContext, Double, GpuTensor, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
@@ -17,19 +21,29 @@ pub fn batch_fit_gaussian1d(GpuContext, GpuBuffer, GpuBuffer, Int32, Int32, GpuB
 
 pub fn batched_matmul(GpuContext, GpuTensor, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
-pub fn bicgstab_f32(GpuContext, GpuCsrMatrix, Array[Double], x0? : Array[Double]?, tol? : Double, max_iter? : Int32) -> GpuSolveResult raise @numeric.NumericError
+pub fn bicgstab_f32(GpuContext, GpuCsrMatrix, Array[Double], x0? : Array[Double]?, tol? : Double, max_iter? : Int32, precond? : Bool, check_interval? : Int32) -> GpuSolveResult raise @numeric.NumericError
 
 pub fn cahn_hilliard2d_steps(GpuContext, GpuBuffer, Int32, Int32, Double, Double, Double, Double, Int32) -> GpuBuffer raise @numeric.NumericError
 
-pub fn cg_f32(GpuContext, GpuCsrMatrix, Array[Double], x0? : Array[Double]?, tol? : Double, max_iter? : Int32) -> GpuSolveResult raise @numeric.NumericError
+pub fn cg_f32(GpuContext, GpuCsrMatrix, Array[Double], x0? : Array[Double]?, tol? : Double, max_iter? : Int32, precond? : Bool, check_interval? : Int32) -> GpuSolveResult raise @numeric.NumericError
 
 pub fn conv2d(GpuContext, GpuTensor, GpuTensor, bias? : GpuTensor?, stride_h? : Int32, stride_w? : Int32, pad_h? : Int32, pad_w? : Int32) -> GpuTensor raise @numeric.NumericError
 
+pub fn conv2d_backward(GpuContext, GpuTensor, GpuTensor, GpuTensor, stride_h? : Int32, stride_w? : Int32, pad_h? : Int32, pad_w? : Int32) -> (GpuTensor, GpuTensor, GpuTensor) raise @numeric.NumericError
+
 pub fn coulomb_forces(GpuContext, GpuBuffer, GpuBuffer, Int32, softening? : Double, k_e? : Double) -> ForceResult raise @numeric.NumericError
+
+pub fn df_axpy(GpuContext, Double, GpuDoubleFloatBuffer, GpuDoubleFloatBuffer) -> GpuDoubleFloatBuffer raise @numeric.NumericError
+
+pub fn df_heat2d_steps(GpuContext, GpuDoubleFloatBuffer, Int32, Int32, Double, Int32, bc? : BoundaryCondition) -> GpuDoubleFloatBuffer raise @numeric.NumericError
+
+pub fn df_matmul(GpuContext, GpuDoubleFloatBuffer, GpuDoubleFloatBuffer, Int32, Int32, Int32) -> GpuDoubleFloatBuffer raise @numeric.NumericError
 
 pub fn dot(GpuContext, GpuBuffer, GpuBuffer) -> Double raise @numeric.NumericError
 
 pub fn fdtd2d_steps(GpuContext, GpuBuffer, GpuBuffer, GpuBuffer, Int32, Int32, Double, Double, Int32, src_x? : Int32, src_y? : Int32, src_amp? : Double, src_freq? : Double) -> (GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError
+
+pub fn fdtd3d_steps(GpuContext, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, Int32, Int32, Int32, Double, Double, Int32, src_x? : Int32, src_y? : Int32, src_z? : Int32, src_amp? : Double, src_freq? : Double) -> (GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer) raise @numeric.NumericError
 
 pub fn fft1d_batch(GpuContext, GpuBuffer, Int32, Int32, inverse? : Bool) -> GpuBuffer raise @numeric.NumericError
 
@@ -43,15 +57,29 @@ pub fn gelu(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
 pub fn heat2d_steps(GpuContext, GpuBuffer, Int32, Int32, Double, Int32, bc? : BoundaryCondition) -> GpuBuffer raise @numeric.NumericError
 
+pub fn heat3d_steps(GpuContext, GpuBuffer, Int32, Int32, Int32, Double, Int32, bc? : BoundaryCondition) -> GpuBuffer raise @numeric.NumericError
+
 pub fn image_conv2d(GpuContext, GpuBuffer, Int32, Int32, GpuBuffer, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
 
+pub fn irfft1d_batch(GpuContext, GpuBuffer, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
+pub fn irfft2d(GpuContext, GpuBuffer, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
+pub fn irfft3d(GpuContext, GpuBuffer, Int32, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
 pub fn layer_norm(GpuContext, GpuTensor, GpuTensor, GpuTensor, eps? : Double) -> GpuTensor raise @numeric.NumericError
+
+pub fn layer_norm_backward(GpuContext, GpuTensor, GpuTensor, GpuTensor, eps? : Double) -> (GpuTensor, GpuTensor, GpuTensor) raise @numeric.NumericError
 
 pub fn lennard_jones_forces(GpuContext, GpuBuffer, Int32, epsilon? : Double, sigma? : Double, cutoff? : Double, box_len? : Double) -> ForceResult raise @numeric.NumericError
 
 pub fn matmul(GpuContext, GpuTensor, GpuTensor, alpha? : Double) -> GpuTensor raise @numeric.NumericError
 
-pub fn mixed_precision_cg_f64(GpuContext, Int32, Array[Int32], Array[Int32], Array[Double], Array[Double], tol? : Double, max_outer? : Int32, inner_iter? : Int32) -> GpuSolveResult raise @numeric.NumericError
+pub fn matmul_backward(GpuContext, GpuTensor, GpuTensor, GpuTensor) -> (GpuTensor, GpuTensor) raise @numeric.NumericError
+
+pub fn mixed_precision_bicgstab_f64(GpuContext, Int32, Array[Int32], Array[Int32], Array[Double], Array[Double], tol? : Double, max_outer? : Int32, inner_iter? : Int32, precond? : Bool) -> GpuSolveResult raise @numeric.NumericError
+
+pub fn mixed_precision_cg_f64(GpuContext, Int32, Array[Int32], Array[Int32], Array[Double], Array[Double], tol? : Double, max_outer? : Int32, inner_iter? : Int32, precond? : Bool) -> GpuSolveResult raise @numeric.NumericError
 
 pub fn mul(GpuContext, GpuTensor, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
@@ -69,6 +97,12 @@ pub fn reduce_sum(GpuContext, GpuTensor) -> Double raise @numeric.NumericError
 
 pub fn relu(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
+pub fn rfft1d_batch(GpuContext, GpuBuffer, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
+pub fn rfft2d(GpuContext, GpuBuffer, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
+pub fn rfft3d(GpuContext, GpuBuffer, Int32, Int32, Int32) -> GpuBuffer raise @numeric.NumericError
+
 pub fn scale(GpuContext, GpuTensor, Double) -> GpuTensor raise @numeric.NumericError
 
 pub fn sigmoid(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
@@ -77,11 +111,15 @@ pub fn silu(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
 pub fn softmax(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
+pub fn softmax_cross_entropy_backward(GpuContext, GpuTensor, Array[Int32]) -> (Double, GpuTensor) raise @numeric.NumericError
+
 pub fn spmv(GpuContext, GpuCsrMatrix, GpuBuffer) -> GpuBuffer raise @numeric.NumericError
 
 pub fn sub(GpuContext, GpuTensor, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
 pub fn tanh_act(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
+
+pub fn transpose2d(GpuContext, GpuTensor) -> GpuTensor raise @numeric.NumericError
 
 pub fn wave2d_steps(GpuContext, GpuBuffer, GpuBuffer, Int32, Int32, Double, Int32, damping? : Double) -> (GpuBuffer, GpuBuffer) raise @numeric.NumericError
 
@@ -113,6 +151,14 @@ pub struct ForceResult {
   potential_energy : Double
 }
 
+pub struct GpuAdamW {
+  // private fields
+}
+pub fn GpuAdamW::destroy(Self) -> Unit
+pub fn GpuAdamW::new(GpuContext, Int32, lr? : Double, beta1? : Double, beta2? : Double, eps? : Double, weight_decay? : Double) -> Self raise @numeric.NumericError
+pub fn GpuAdamW::step(Self, GpuContext, GpuBuffer, GpuBuffer) -> Unit raise @numeric.NumericError
+pub fn GpuAdamW::step_count(Self) -> Int32
+
 #derive(Eq, @debug.Debug)
 pub(all) enum GpuBackend {
   WebGpu
@@ -139,15 +185,18 @@ pub struct GpuContext {
   // private fields
 }
 pub fn GpuContext::backend(Self) -> GpuBackend
+pub fn GpuContext::begin_batch(Self) -> Unit raise @numeric.NumericError
 pub fn GpuContext::compile_wgsl(Self, String, entry_point? : String) -> ComputeKernel raise @numeric.NumericError
 pub fn GpuContext::device_info(Self) -> String
 pub fn GpuContext::dispatch(Self, ComputeKernel, Array[GpuBuffer], Int32, workgroups_y? : Int32, workgroups_z? : Int32) -> Unit raise @numeric.NumericError
+pub fn GpuContext::end_batch(Self) -> Unit raise @numeric.NumericError
 pub fn GpuContext::is_browser_gpu_present(Self) -> Bool
 pub fn GpuContext::is_gpu_available(Self) -> Bool
 pub fn GpuContext::last_error(Self) -> String
 pub fn GpuContext::load_native_library(String) -> Bool
 pub fn GpuContext::new(prefer_gpu? : Bool) -> Self
 pub fn GpuContext::set_force_cpu(Self, Bool) -> Unit
+pub fn[T] GpuContext::with_batch(Self, () -> T raise @numeric.NumericError) -> T raise @numeric.NumericError
 
 pub struct GpuCsrMatrix {
   // private fields
@@ -157,6 +206,16 @@ pub fn GpuCsrMatrix::ncols(Self) -> Int32
 pub fn GpuCsrMatrix::new(GpuContext, Int32, Int32, Array[Int32], Array[Int32], Array[Double]) -> Self raise @numeric.NumericError
 pub fn GpuCsrMatrix::nnz(Self) -> Int32
 pub fn GpuCsrMatrix::nrows(Self) -> Int32
+
+pub struct GpuDoubleFloatBuffer {
+  // private fields
+}
+pub fn GpuDoubleFloatBuffer::clone(Self, GpuContext) -> Self raise @numeric.NumericError
+pub fn GpuDoubleFloatBuffer::destroy(Self) -> Unit
+pub fn GpuDoubleFloatBuffer::from_doubles(GpuContext, Array[Double]) -> Self raise @numeric.NumericError
+pub fn GpuDoubleFloatBuffer::is_on_gpu(Self) -> Bool
+pub fn GpuDoubleFloatBuffer::length(Self) -> Int32
+pub fn GpuDoubleFloatBuffer::to_doubles(Self) -> Array[Double] raise @numeric.NumericError
 
 #derive(@debug.Debug)
 pub struct GpuSolveResult {
