@@ -174,6 +174,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     let bufA = null, bufB = null, staging = null, uHeat = null, uAC = null;
     let useGpu = false;
     let pendingUpload = false;
+    let editGen = 0;
     let busy = false;
 
     function initField() {
@@ -191,6 +192,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
           }
         }
       }
+      editGen++;
       pendingUpload = true;
     }
 
@@ -255,6 +257,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
           }
         }
       }
+      editGen++;
       pendingUpload = true;
     }
 
@@ -276,6 +279,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
         busy = true;
         const t0 = performance.now();
         if (useGpu) {
+          const genBefore = editGen;
           if (pendingUpload) {
             device.queue.writeBuffer(bufA, 0, fieldA);
             pendingUpload = false;
@@ -310,7 +314,10 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
           enc.copyBufferToBuffer(bufA, 0, staging, 0, N * 4);
           device.queue.submit([enc.finish()]);
           await staging.mapAsync(GPUMapMode.READ);
-          fieldA.set(new Float32Array(staging.getMappedRange()));
+          const mapped = new Float32Array(staging.getMappedRange());
+          if (editGen === genBefore) {
+            fieldA.set(mapped);
+          }
           staging.unmap();
         } else {
           pendingUpload = false;

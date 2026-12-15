@@ -210,18 +210,30 @@ pub fn bootstrap_bca_ci(
     jack.unsafe_set(i, statistic(jack_sample))
   }
   let theta_bar = mean(jack)
-  let mut sum_sq = 0.0
-  let mut sum_cube = 0.0
+  let mut max_abs_d = 0.0
   for i = 0; i < n; i = i + 1 {
-    let d = theta_bar - jack.unsafe_get(i)
-    let d2 = d * d
-    sum_sq += d2
-    sum_cube += d2 * d
+    let ad = (theta_bar - jack.unsafe_get(i)).abs()
+    if ad > max_abs_d {
+      max_abs_d = ad
+    }
   }
-  let accel = if sum_sq <= 1.0e-30 {
+  let accel = if max_abs_d == 0.0 {
     0.0
   } else {
-    sum_cube / (6.0 * sum_sq * sum_sq.sqrt())
+    let inv_scale = 1.0 / max_abs_d
+    let mut sum_sq = 0.0
+    let mut sum_cube = 0.0
+    for i = 0; i < n; i = i + 1 {
+      let u = (theta_bar - jack.unsafe_get(i)) * inv_scale
+      let u2 = u * u
+      sum_sq += u2
+      sum_cube += u2 * u
+    }
+    if sum_sq == 0.0 {
+      0.0
+    } else {
+      sum_cube / (6.0 * sum_sq * sum_sq.sqrt())
+    }
   }
 
   // Adjusted BCa quantiles
